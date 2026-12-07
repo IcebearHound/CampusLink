@@ -1,0 +1,46 @@
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][string]$PortableZip,
+    [string]$Compiler,
+    [string]$OutputDirectory = (Join-Path (Split-Path -Parent $PSScriptRoot) 'artifacts')
+)
+$ErrorActionPreference = 'Stop'
+$repo = Split-Path -Parent $PSScriptRoot
+$source = (Get-Item -LiteralPath $PortableZip).FullName
+$output = [IO.Path]::GetFullPath($OutputDirectory)
+[IO.Directory]::CreateDirectory($output) > $null
+$staging = Join-Path $output ('installer-stage-' + [guid]::NewGuid().ToString('N'))
+$payload = Join-Path $staging 'payload'
+[IO.Directory]::CreateDirectory($staging) > $null
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+[IO.Compression.ZipFile]::ExtractToDirectory($source, $payload)
+
+$manifest = Get-Content -Raw -LiteralPath (Join-Path $payload '.campuslink-install.json') | ConvertFrom-Json
+$version = $manifest.version
+if ($manifest.product -ne 'CampusLink.Windows' -or $version -notmatch '^\d+\.\d+\.\d+$' -or
+    (Split-Path -Leaf $source) -ne "CampusLink-$version-win-x64.zip") { throw 'This is not a versioned CampusLink portable package.' }
+$files = @($manifest.files) + '.campuslink-install.json'
+$actual = @(Get-ChildItem -LiteralPath $payload -File -Force -Recurse | ForEach-Object {
+    $_.FullName.Substring($payload.Length + 1).Replace('\', '/')
+})
+if ($files.Count -ne $actual.Count -or !(Test-Path -LiteralPath (Join-Path $payload 'CampusLink.exe')) -or
+    @(Compare-Object ($files | Sort-Object) ($actual | Sort-Object)).Count -ne 0) { throw 'The portable payload does not match its file list.' }
+
+$installer = Join-Path $output "CampusLink-$version-win-x64-Setup.exe"
+$tempInstaller = Join-Path $staging "CampusLink-$version-win-x64-Setup.exe"
+$legacyList = Join-Path $staging 'payload-files.txt'
+foreach ($file in $files) {
+    if ($file.Length -gt 240 -or $file -notmatch '^[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*$' -or
+        @($file -split '/' | Where-Object { $_ -in '.', '..' }).Count) { throw "Unsupported installer path: $file" }
+}
+# This inventory remains alongside the uninstaller, outside App. For automatic
+# updates the newer payload carries its own matching inventory.
+[IO.File]::WriteAllLines($legacyList, @($files | ForEach-Object { $_.Replace('/', '\') }), [Text.Encoding]::ASCII)
+if (!$Compiler) { $Compiler = & (Join-Path $PSScriptRoot 'get-nsis.ps1') }
+$Compiler = (Get-Item -LiteralPath $Compiler).FullName
+$template = Join-Path $repo 'installer/CampusLink.nsi'
+$icon = Join-Path $repo 'src/CampusLink.App/Assets/CampusLink.ico'
+& $Compiler /V2 /WX /INPUTCHARSET UTF8 "/DVERSION=$version" "/DPAYLOAD=$payload" "/DINVENTORY=$legacyList" "/DPRODUCT_ICON=$icon" "/DOUTPUT=$tempInstaller" $template | Out-Host
+if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $tempInstaller -PathType Leaf)) { throw 'NSIS installer compilation failed.' }
+Move-Item -LiteralPath $tempInstaller -Destination $installer -Force
+Get-Item -LiteralPath $installer

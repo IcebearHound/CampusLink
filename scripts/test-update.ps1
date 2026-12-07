@@ -59,9 +59,9 @@ function SwitchVersion([Diagnostics.Process]$parent, [string]$wanted, [bool]$rol
     return $next
 }
 
-& (Join-Path $PSScriptRoot 'package.ps1') -Dotnet $Dotnet -VersionOverride $target
+& (Join-Path $PSScriptRoot 'package.ps1') -Dotnet $Dotnet -VersionOverride $target -PortableOnly
 $sourceZip = Join-Path $artifacts "CampusLink-$source-win-x64.zip"
-if (!(Test-Path -LiteralPath $sourceZip)) { & (Join-Path $PSScriptRoot 'package.ps1') -Dotnet $Dotnet }
+if (!(Test-Path -LiteralPath $sourceZip)) { & (Join-Path $PSScriptRoot 'package.ps1') -Dotnet $Dotnet -PortableOnly }
 [IO.Compression.ZipFile]::ExtractToDirectory($sourceZip, $install)
 try {
     $null = Start-Process -FilePath $exe -WorkingDirectory $install -ArgumentList @('--profile', ('"' + $profile + '"')) -WindowStyle Hidden -PassThru

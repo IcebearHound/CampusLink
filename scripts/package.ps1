@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([string]$Dotnet = 'dotnet', [string]$VersionOverride)
+param([string]$Dotnet = 'dotnet', [string]$VersionOverride, [switch]$PortableOnly)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $artifacts = Join-Path $repo 'artifacts'
@@ -17,9 +17,13 @@ Copy-Item (Join-Path $repo 'docs') -Destination $stage -Recurse
 $files = @(Get-ChildItem -LiteralPath $stage -Recurse -File -Force | ForEach-Object {
     $_.FullName.Substring($stage.Length + 1).Replace('\', '/')
 } | Sort-Object)
+$files += '.campuslink-files.txt'
+$inventory = @($files + '.campuslink-install.json' | ForEach-Object { $_.Replace('/', '\') })
+[IO.File]::WriteAllLines((Join-Path $stage '.campuslink-files.txt'), $inventory, [Text.Encoding]::ASCII)
 $manifest = @{ product = 'CampusLink.Windows'; version = $version; files = $files } | ConvertTo-Json -Depth 3
 [IO.File]::WriteAllText((Join-Path $stage '.campuslink-install.json'), $manifest, [Text.UTF8Encoding]::new($false))
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip }
 [IO.Compression.ZipFile]::CreateFromDirectory($stage, $zip, [IO.Compression.CompressionLevel]::Optimal, $false)
 Get-Item -LiteralPath $zip
+if (!$PortableOnly) { & (Join-Path $PSScriptRoot 'package-installer.ps1') -PortableZip $zip -OutputDirectory $artifacts }
