@@ -154,10 +154,27 @@ public partial class MainWindow : Window
             var data = new DataObject();
             data.SetText(value);
             data.SetData("CampusLink.Clipboard.v1", "local-only");
-            data.SetData("CanIncludeInClipboardHistory", 0);
-            data.SetData("CanUploadToCloudClipboard", 0);
+            data.SetData("ExcludeClipboardContentFromMonitorProcessing", new MemoryStream(new byte[1]));
             Clipboard.SetDataObject(data, true);
             state.Say(notification);
+        }
+        catch (ExternalException) { state.Say("剪贴板正被其他应用占用，请重试。"); }
+    }
+
+    private void CopyInvitation(bool legacy)
+    {
+        if (state.InvitationForCopy(legacy) is { } value)
+            CopyPrivate(value, legacy ? "已复制旧版口令。请通过可信渠道发送。" : "已复制配对链接。请通过可信渠道发送。");
+    }
+
+    private void PasteInvitation(TextBox input, IDataObject? data = null)
+    {
+        try
+        {
+            var text = data is null ? Clipboard.GetText() : data.GetData(DataFormats.UnicodeText, true) as string;
+            state.ReadInvitation(text ?? "", true);
+            input.Focus();
+            input.CaretIndex = 0;
         }
         catch (ExternalException) { state.Say("剪贴板正被其他应用占用，请重试。"); }
     }
@@ -166,7 +183,7 @@ public partial class MainWindow : Window
     {
         var outer = new StackPanel();
         var pair = TwoColumns(outer);
-        var listen = Card(pair, "在此电脑监听", "生成一次性邀请，在另一台电脑上粘贴。");
+        var listen = Card(pair, "在此电脑监听", "复制一次性配对链接，发给另一台电脑。");
         Label(listen, "本机 IPv6");
         var addresses = Combo(listen, "本机 IPv6", nameof(state.Addresses), nameof(state.SelectedAddress));
         On(addresses, nameof(state.CanStart));
@@ -174,17 +191,35 @@ public partial class MainWindow : Window
         On(Input(listen, nameof(state.ListenPort), "监听端口", 5), nameof(state.CanStart));
         var listenActions = Actions(listen);
         On(Action(listenActions, "开始监听", state.StartListening, true), nameof(state.CanStart));
-        On(Action(listenActions, "生成新邀请", state.GenerateInvitation), nameof(state.CanInvite));
-        var invitation = new StackPanel();
-        listen.Children.Add(invitation);
-        ShowWhen(invitation, nameof(state.HasInvitation));
-        Action(invitation, "复制配对邀请", () => CopyPrivate(state.PairingCode, "已复制邀请。请通过可信渠道发送。"));
-        Label(invitation, "邀请有效期两分钟。请勿公开。", top: 3);
+        var invite = new StackPanel();
+        listen.Children.Add(invite);
+        ShowWhen(invite, nameof(state.CanInvite));
+        Action(invite, "复制配对链接", () => CopyInvitation(false), true);
+        BoundText(invite, nameof(state.InvitationAvailability));
+        var alternatives = Actions(invite);
+        Action(alternatives, "换新邀请", state.GenerateInvitation).ToolTip = "使先前的链接和口令失效";
+        Action(alternatives, "复制旧版口令", () => CopyInvitation(true));
 
-        var join = Card(pair, "加入设备", "首次用邀请；已配对时可直接重连。");
-        Label(join, "配对邀请");
-        On(Input(join, nameof(state.InvitationInput), "配对邀请", 256), nameof(state.CanStart));
-        On(Action(Actions(join), "使用邀请连接", async () => await state.JoinAsync(true), true), nameof(state.CanStart));
+        var join = Card(pair, "加入设备", "从可信渠道收到邀请后，粘贴并连接。");
+        Label(join, "配对链接或口令");
+        var input = Input(join, nameof(state.InvitationInput), "配对链接或口令", InvitationLink.MaxPasteLength);
+        On(input, nameof(state.CanStart));
+        DataObject.AddPastingHandler(input, (_, e) =>
+        {
+            e.CancelCommand();
+            PasteInvitation(input, e.SourceDataObject);
+        });
+        input.PreviewKeyDown += async (_, e) =>
+        {
+            if (e.Key != Key.Enter || !state.CanJoinInvitation) return;
+            e.Handled = true;
+            await state.JoinAsync(true);
+        };
+        var inviteActions = Actions(join);
+        On(Action(inviteActions, "粘贴邀请", () => PasteInvitation(input)), nameof(state.CanStart));
+        On(Action(inviteActions, "使用邀请连接", async () => await state.JoinAsync(true), true), nameof(state.CanJoinInvitation));
+        var preview = BoundText(join, nameof(state.InvitationPreview));
+        AutomationProperties.SetLiveSetting(preview, AutomationLiveSetting.Polite);
         Label(join, "已配对设备");
         On(Combo(join, "已配对设备", nameof(state.Devices), nameof(state.SelectedDevice), "Name"), nameof(state.CanStart));
         Label(join, "对端 IPv6 / 端口");

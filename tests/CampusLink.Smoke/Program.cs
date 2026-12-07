@@ -39,12 +39,18 @@ try
         var clock = new FakeClock();
         var expiring = new PairingGate(clock);
         var expired = expiring.Issue();
+        Check(expiring.Remaining == TimeSpan.FromMinutes(2), "fresh invitation countdown");
         clock.Now += TimeSpan.FromMinutes(2);
-        Check(!expiring.Consume(expired), "expired invitation rejected");
+        Check(expiring.Remaining == TimeSpan.Zero && !expiring.Consume(expired), "expired invitation rejected");
         var rateLimited = expiring.Issue();
         for (int i = 0; i < 5; i++) Check(!expiring.Consume(new string('0', 32)), "invalid invitation attempt");
         await Fail<InvalidOperationException>(() => Task.FromResult(expiring.Issue()));
         Check(!expiring.Consume(rateLimited), "pairing cooldown invalidates the invitation");
+        clock.Now += TimeSpan.FromSeconds(30);
+        var original = expiring.Issue();
+        var replacement = expiring.Issue();
+        Check(!expiring.Consume(original) && expiring.Consume(replacement) && expiring.Remaining == TimeSpan.Zero,
+            "reissuing an invitation replaces it; consuming clears the countdown");
 
         int port = ((IPEndPoint)tcp.LocalEndpoint).Port;
         var deviceA = new Device("Unit A", Peer.Pin(a), "::1", port);
@@ -70,17 +76,31 @@ try
         Check(approvals == 0, "TLS pin mismatch refused before pairing");
 
         var secret = gate.Issue();
+        var invite = new Invitation(deviceB.Address, deviceB.Port, deviceB.Pin, secret);
+        var link = InvitationLink.Create(invite);
+        Check(InvitationLink.Parse(link) == invite && InvitationLink.Parse("  " + invite + "\n") == invite,
+            "link and legacy CL1 resolve to the same invitation");
+        var imported = InvitationLink.Parse($"发你的链接：“{link}”");
+        Check(imported == invite && InvitationLink.Parse($"[配对]({link})") == invite, "recognize a link in chat and Markdown");
+        foreach (var invalid in new[] { link + "/extra", link + "?extra=1", link + "#extra", link + "%41",
+            link + "\n" + link, "https://example.test/?redirect=" + link, "campuslink://pair/_",
+            "campuslink://other/abcd", "campuslink://pair/" + new string('A', 257),
+            new string(' ', InvitationLink.MaxPasteLength) + link })
+            await Fail<FormatException>(() => Task.FromResult(InvitationLink.Parse(invalid)));
+        Check(InvitationLink.MayContainInvite("分享 " + link) && InvitationLink.MayContainInvite(invite.ToString()) &&
+            !InvitationLink.MayContainInvite("ordinary text"), "recognize sensitive invite text without blocking ordinary clipboard text");
         attempt = Accept();
         await Fail<AuthenticationException>(() => Peer.ConnectAsync(deviceB, new string('0', 32), a, "Unit A", ct));
         await Fail<AuthenticationException>(async () => { await attempt; });
         Check(approvals == 0, "wrong invitation cannot reach approval");
 
         attempt = Accept();
-        var firstA = await Peer.ConnectAsync(deviceB, secret, a, "Unit A", ct);
+        var firstA = await Peer.ConnectAsync(new("Unit B", imported.Pin, imported.Address, imported.Port),
+            imported.Secret, a, "Unit A", ct);
         var firstB = await attempt;
         trusted = true;
         Check(approvals == 1 && firstA.Device.Pin == deviceB.Pin && firstB.Device.Pin == deviceA.Pin &&
-            !gate.Consume(secret), "IPv6 mutual TLS pairing and single-use invitation");
+            !gate.Consume(secret), "imported link completes IPv6 mutual TLS and consumes the one-time invitation");
         Check(firstA.Encryption is "Tls13" or "Tls12", "TLS 1.2 or newer");
 
         var recvA = Path.Combine(sandbox, "A");

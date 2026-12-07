@@ -70,6 +70,7 @@ public sealed class ClipboardBridge : IDisposable
                     {
                         if (data.GetData(DataFormats.UnicodeText) is string { Length: > 0 } text)
                         {
+                            if (InvitationLink.MayContainInvite(text)) { feedback("配对邀请不会通过共享剪贴板自动发送。"); return; }
                             if (Encoding.UTF8.GetByteCount(text) > Wire.Chunk) { feedback("文本超过 1 MiB，未同步。"); return; }
                             change = new("clip-text", Encoding.UTF8.GetBytes(text));
                         }

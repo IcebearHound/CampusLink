@@ -19,6 +19,7 @@ public sealed class RelayState : INotifyPropertyChanged
     private readonly Dictionary<Guid, (Source Source, string Pin)> retries = [];
     private readonly Dictionary<Guid, TransferRow> rows = [];
     private readonly DispatcherTimer addressClock;
+    private readonly DispatcherTimer invitationClock;
     private Peer? peer;
     private Transfer? transfer;
     private TcpListener? listener;
@@ -27,7 +28,10 @@ public sealed class RelayState : INotifyPropertyChanged
     private CancellationTokenSource? clipboardBatch;
     private readonly HashSet<Guid> seenClips = [];
     private readonly Queue<Guid> clipOrder = [];
-    private bool clipOn, clipPaused, pairingVisible, closing;
+    private bool clipOn, clipPaused, closing;
+    private Invitation? outboundInvitation, inboundInvitation;
+    private string invitationInput = "";
+    private const string InvitationHelp = "支持配对链接和旧版 CL1 口令。";
     private string page = "Workspace";
     private string addressText = "";
     private string clipboardNote = "开启后，仅同步新的复制操作。";
@@ -53,7 +57,8 @@ public sealed class RelayState : INotifyPropertyChanged
     public bool IsListening => listener is not null;
     public bool CanStart => operation is null;
     public bool CanStop => !CanStart;
-    public bool CanInvite => IsListening && !Connected;
+    public bool CanInvite => IsListening && !Connected && operation is { IsCancellationRequested: false };
+    public bool CanJoinInvitation => CanStart && inboundInvitation is not null;
     public bool HasTransfers => Transfers.Count > 0;
     public bool HasReceived => Received.Count > 0;
     public bool HasActive => Transfers.Any(x => x.Active);
@@ -65,9 +70,18 @@ public sealed class RelayState : INotifyPropertyChanged
     public string ClipboardNote { get => clipboardNote; set { clipboardNote = value; Change(nameof(ClipboardNote)); } }
     public string ClipboardStatus => !clipOn ? "未开启" : clipPaused ? "已暂停" : !Connected ? "等待设备" :
         remoteClip == 0 && ClipDirection != 2 ? "等待对端允许接收" : "同步进行中";
-    public string PairingCode { get; private set; } = "";
-    public bool HasInvitation => pairingVisible;
-    public string InvitationInput { get; set; } = "";
+    public string InvitationInput { get => invitationInput; set => ReadInvitation(value, false); }
+    public string InvitationPreview { get; private set; } = InvitationHelp;
+    public string InvitationAvailability
+    {
+        get
+        {
+            var left = pairing.Remaining;
+            return left > TimeSpan.Zero
+                ? $"剩余 {TimeSpan.FromSeconds(Math.Ceiling(left.TotalSeconds)):mm\\:ss} · 仅发给可信设备"
+                : "复制时生成新邀请 · 两分钟内仅可用一次";
+        }
+    }
     public string RemoteAddress { get => addressText; set => addressText = value; }
     public string RemotePort { get; set; } = "48620";
     public string ListenPort { get; set; }
@@ -121,6 +135,12 @@ public sealed class RelayState : INotifyPropertyChanged
         RefreshAddresses();
         addressClock = new DispatcherTimer(TimeSpan.FromSeconds(10), DispatcherPriority.Background, (_, _) => RefreshAddresses(), ui);
         addressClock.Start();
+        invitationClock = new DispatcherTimer(DispatcherPriority.Background, ui) { Interval = TimeSpan.FromSeconds(1) };
+        invitationClock.Tick += (_, _) =>
+        {
+            if (pairing.Remaining == TimeSpan.Zero) invitationClock.Stop();
+            Change(nameof(InvitationAvailability));
+        };
     }
 
     private void Change(params string[] properties)
@@ -155,7 +175,7 @@ public sealed class RelayState : INotifyPropertyChanged
         status = title;
         detail = subtitle;
         Change(nameof(Status), nameof(Detail), nameof(Connected), nameof(IsListening), nameof(CanStart), nameof(CanStop),
-            nameof(CanInvite), nameof(PeerName), nameof(Channel), nameof(ConnectionAction), nameof(ClipboardStatus));
+            nameof(CanInvite), nameof(CanJoinInvitation), nameof(PeerName), nameof(Channel), nameof(ConnectionAction), nameof(ClipboardStatus));
     }
 
     private void RefreshAddresses()
@@ -208,21 +228,51 @@ public sealed class RelayState : INotifyPropertyChanged
 
     public void GenerateInvitation()
     {
-        if (listener is null || Connected) return;
+        if (!CanInvite || listener is not { } tcp) return;
         try
         {
-            var ep = (IPEndPoint)listener.LocalEndpoint;
+            var ep = (IPEndPoint)tcp.LocalEndpoint;
             var ip = ep.Address;
             if (ip.IsIPv6LinkLocal)
             {
                 Say("链路本地地址的接口号只在本机有效。请换用全局 IPv6 地址生成邀请。");
                 return;
             }
-            PairingCode = new Invitation(ip.ToString(), ep.Port, profile.Pin, pairing.Issue()).ToString();
-            pairingVisible = true;
-            Change(nameof(PairingCode), nameof(HasInvitation));
+            outboundInvitation = new Invitation(ip.ToString(), ep.Port, profile.Pin, pairing.Issue());
+            invitationClock.Start();
+            Change(nameof(InvitationAvailability));
         }
         catch (InvalidOperationException ex) { Say(ex.Message); }
+    }
+
+    public string? InvitationForCopy(bool legacy)
+    {
+        if (!CanInvite) return null;
+        if (outboundInvitation is null || pairing.Remaining == TimeSpan.Zero) GenerateInvitation();
+        if (outboundInvitation is not { } invitation || pairing.Remaining == TimeSpan.Zero) return null;
+        return legacy ? invitation.ToString() : InvitationLink.Create(invitation);
+    }
+
+    public void ReadInvitation(string text, bool fromClipboard)
+    {
+        inboundInvitation = null;
+        invitationInput = fromClipboard ? "" : text;
+        InvitationPreview = InvitationHelp;
+        if (!string.IsNullOrWhiteSpace(text))
+        {
+            try
+            {
+                var invite = InvitationLink.Parse(text);
+                if (invite.Pin == profile.Pin) throw new FormatException("这是本机的邀请，请粘贴另一台电脑发来的邀请。");
+                inboundInvitation = invite;
+                if (fromClipboard)
+                    invitationInput = text.TrimStart().StartsWith("CL1|", StringComparison.Ordinal) ? invite.ToString() : InvitationLink.Create(invite);
+                InvitationPreview = $"已识别 · [{Peer.IPv6(invite.Address)}]:{invite.Port} · 等待连接";
+            }
+            catch (FormatException ex) { InvitationPreview = ex.Message; }
+        }
+        else if (fromClipboard) InvitationPreview = "剪贴板里没有配对链接或口令。";
+        Change(nameof(InvitationInput), nameof(InvitationPreview), nameof(CanJoinInvitation));
     }
 
     public async Task JoinAsync(bool invitation)
@@ -232,9 +282,8 @@ public sealed class RelayState : INotifyPropertyChanged
         {
             if (invitation)
             {
-                var code = Invitation.Parse(InvitationInput);
+                if (inboundInvitation is not { } code) throw new FormatException(InvitationPreview);
                 InvitationInput = "";
-                Change(nameof(InvitationInput));
                 await ConnectLoopAsync(new("新设备", code.Pin, code.Address, code.Port), code.Secret);
             }
             else
@@ -389,9 +438,9 @@ public sealed class RelayState : INotifyPropertyChanged
     private void HideInvitation()
     {
         pairing.Invalidate();
-        PairingCode = "";
-        pairingVisible = false;
-        Change(nameof(PairingCode), nameof(HasInvitation));
+        outboundInvitation = null;
+        invitationClock.Stop();
+        Change(nameof(InvitationAvailability));
     }
 
     public void Stop()

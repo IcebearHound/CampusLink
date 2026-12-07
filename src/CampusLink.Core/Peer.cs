@@ -34,6 +34,18 @@ public sealed class PairingGate(TimeProvider? clock = null)
     private int errors;
     private DateTimeOffset cooldown;
 
+    public TimeSpan Remaining
+    {
+        get
+        {
+            lock (sync)
+            {
+                var now = time.GetUtcNow();
+                return secret is not null && now < expires ? expires - now : TimeSpan.Zero;
+            }
+        }
+    }
+
     public string Issue()
     {
         lock (sync)
