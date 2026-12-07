@@ -572,16 +572,19 @@ public sealed class RelayState : INotifyPropertyChanged
             Transfers.RemoveAt(i);
         }
         if (!update.Sending && update.Phase == Phase.Done && update.Local is { } path)
-        {
-            var entry = new HistoryEntry(update.Id, path, update.Size, DateTimeOffset.Now);
-            try { profile.Record(entry); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Say("已保存文件，但无法更新接收记录。"); }
-            foreach (var old in Received.Where(x => x.Id == entry.Id).ToArray()) Received.Remove(old);
-            Received.Insert(0, entry);
-            if (Received.Count > 100) Received.RemoveAt(100);
-            Change(nameof(HasReceived), nameof(ReceivedCount));
-        }
+            RecordReceived(update.Id,path,update.Size);
         Change(nameof(HasTransfers), nameof(HasActive), nameof(TransferCount));
+    }
+
+    internal void RecordReceived(Guid id,string path,long size)
+    {
+        var entry = new HistoryEntry(id,path,size,DateTimeOffset.Now);
+        try { profile.Record(entry); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Say("已保存文件，但无法更新接收记录。"); }
+        foreach (var old in Received.Where(x => x.Id == entry.Id).ToArray()) Received.Remove(old);
+        Received.Insert(0,entry);
+        if (Received.Count > 100) Received.RemoveAt(100);
+        Change(nameof(HasReceived),nameof(ReceivedCount));
     }
 
     public ClipAccess Access()

@@ -27,7 +27,7 @@ public partial class MainWindow
         });
     }
 
-    private void OpenCloudPairing(bool mine, string? code = null)
+    private void OpenCloudPairing(bool mine)
     {
         if (mine ? !state.CanInvite : !state.CanStart) return;
         if (string.IsNullOrWhiteSpace(PairingUrl))
@@ -38,33 +38,45 @@ public partial class MainWindow
         try
         {
             var service = new PairingService(PairingService.ValidateOrigin(PairingUrl));
-            if (code is not null) code = PairingService.NormalizeCode(code);
-            ShowCloudPairing(service, mine, code);
+            ShowCloudPairing(service, mine);
         }
         catch (FormatException ex) { state.Say(ex.Message); }
     }
 
-    private void EnterCloudCode()
+    internal async Task<Device> ResolveLegacyCodeAsync(string code, Action<string> status, CancellationToken token)
     {
-        var box = NewPairWindow("输入对端配对码", 440);
-        var form = (StackPanel)box.Content;
-        Label(form, "在监听端打开「配对码 / 二维码」，输入显示的 8 位码。");
-        var code = Input(form, null, "8 位配对码", 20);
-        code.CharacterCasing = CharacterCasing.Upper;
-        var actions = Actions(form);
-        Action(actions, "取消", box.Close).IsCancel = true;
-        var hint = Label(form, "", 0);
-        Action(actions, "查找设备", () =>
+        if (string.IsNullOrWhiteSpace(PairingUrl)) throw new IOException("配对码已过期或不存在。");
+        var service = new PairingService(PairingService.ValidateOrigin(PairingUrl));
+        PairingTicket? ticket = null;
+        bool matched = false;
+        try
         {
-            try
+            ticket = await service.JoinAsync(state,code,token);
+            status("等待对方允许配对…");
+            while (DateTimeOffset.UtcNow < ticket.Ends)
             {
-                code.Text = PairingService.NormalizeCode(code.Text);
-                box.DialogResult = true;
+                var reply = await service.StatusAsync(ticket,token);
+                if (reply.Phase == "denied") throw new IOException("对方拒绝了配对。");
+                if (reply.Phase == "approved" && reply.Peer is { Address: not null } peer &&
+                    Invitation.IsPin(peer.Pin) && peer.Port is > 0 and <= 65535)
+                {
+                    var device = new Device(peer.Name,peer.Pin,Peer.IPv6(peer.Address).ToString(),peer.Port);
+                    matched=true;
+                    return device;
+                }
+                await Task.Delay(1500,token);
             }
-            catch (FormatException ex) { hint.Text = ex.Message; }
-        }, true).IsDefault = true;
-        box.Loaded += (_, _) => code.Focus();
-        if (box.ShowDialog() == true) OpenCloudPairing(false, code.Text);
+            throw new IOException("配对码已过期或不存在。");
+        }
+        finally
+        {
+            if(ticket is not null && !matched)
+            {
+                using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                try { await service.CancelAsync(ticket,limit.Token); }
+                catch(Exception ex) when(IsCloudError(ex)) { }
+            }
+        }
     }
 
     private Window NewPairWindow(string title, double width)
@@ -83,9 +95,9 @@ public partial class MainWindow
         return box;
     }
 
-    private void ShowCloudPairing(PairingService service, bool host, string? code)
+    private void ShowCloudPairing(PairingService service, bool host)
     {
-        var title = host ? "配对码 / 二维码" : code is null ? "显示加入端二维码" : "等待对方允许";
+        var title = host ? "配对码 / 二维码" : "显示加入端二维码";
         var window = NewPairWindow(title, 465);
         var form = (StackPanel)window.Content;
         var headline = Label(form, "正在联系配对服务…");
@@ -136,22 +148,18 @@ public partial class MainWindow
         {
             try
             {
-                ticket = code is null ? await service.CreateAsync(state, host, ct) : await service.JoinAsync(state, code, ct);
+                ticket = await service.CreateAsync(state, host, ct);
                 if (ct.IsCancellationRequested) return;
-                headline.Text = host ? "在另一台电脑输入配对码，或用手机依次扫描两台电脑。" :
-                    code is null ? "在手机配对页扫描这个二维码。" : "请在监听端确认本次请求。";
+                headline.Text = host ? "在另一台电脑输入配对码，或用手机依次扫描两台电脑。" : "在手机配对页扫描这个二维码。";
                 if (ticket.Code is { Length: 8 } shortCode)
                 {
                     codeLine.Text = shortCode[..4] + "  " + shortCode[4..];
                     Action(options, "复制配对码", () => CopyPrivate(shortCode.Insert(4, "-"), "已复制配对码。"));
                 }
-                if (code is null)
-                {
-                    var link = service.Qr(ticket).AbsoluteUri;
-                    image.Source = RenderQr(link);
-                    image.Visibility = Visibility.Visible;
-                    Action(options, "复制扫码链接", () => CopyPrivate(link, "已复制扫码链接。请只发送给可信人员。"));
-                }
+                var link = service.Qr(ticket).AbsoluteUri;
+                image.Source = RenderQr(link);
+                image.Visibility = Visibility.Visible;
+                Action(options, "复制扫码链接", () => CopyPrivate(link, "已复制扫码链接。请只发送给可信人员。"));
                 while (!ct.IsCancellationRequested && DateTimeOffset.UtcNow < ticket.Ends)
                 {
                     double remain = Math.Max(1, Math.Ceiling((ticket.Ends - DateTimeOffset.UtcNow).TotalSeconds));

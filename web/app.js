@@ -1,6 +1,6 @@
 import qrcode from "qrcode-generator";
 import { Pairing } from "./pairing.js";
-import { cleanName, codePattern, packFolder, parseInvite } from "./protocol.js";
+import { cleanName, codePattern, packFolder, pairingTarget, parseInvite } from "./protocol.js";
 import { bytes, Transfers } from "./transfers.js";
 
 const $ = id => document.getElementById(id);
@@ -12,6 +12,7 @@ if (desktop) document.documentElement.dataset.embedded = "true";
 let connected = false, ticketLink = "", clipboardFiles = [], folderBusy = false;
 const status = (value, on = false) => { text("connection",value); $("connection").dataset.on = on; };
 const error = message => { text("pair-error",message); hidden("pair-error",!message); };
+const targetHint = message => { text("target-hint",message); hidden("target-hint",!message); };
 const note = message => text("notice",message);
 const clipboardState = () => {
   $("send-clip").disabled = !connected || !(clipboardFiles.length || $("clipboard").value.length);
@@ -210,19 +211,18 @@ const deviceName = () => {
   return name;
 };
 handle("create",() => pairing.cloud("host",deviceName()));
-handle("join",() => pairing.cloud("join",deviceName(),$("code").value.trim().toUpperCase()));
+handle("join",() => {
+  const target = pairingTarget($("code").value,location.href);
+  if (target.code) return pairing.cloud("join",deviceName(),target.code);
+  if (target.invite.type === "answer") throw new Error("请把此应答链接粘贴回创建邀请的工作台。");
+  return pairing.manual(deviceName(),target.invite);
+});
 $("code").addEventListener("keydown",e => { if (e.key === "Enter") $("join").click(); });
+$("code").addEventListener("input",() => targetHint(""));
 handle("approve",() => pairing.decide(true));
 handle("deny",() => pairing.decide(false));
 handle("stop",() => pairing.stop());
-handle("manual-open",() => {
-  if (initialInvite?.type === "offer") {
-    const current = initialInvite; initialInvite = null; text("manual-open","手动交换邀请");
-    if (current.expires <= Date.now()) throw new Error("邀请已过期，请让对方重新发送。");
-    return pairing.manual(deviceName(),current);
-  }
-  return pairing.manual(deviceName());
-});
+handle("manual-open",() => pairing.manual(deviceName()));
 handle("manual-form",e => { e.preventDefault(); return pairing.apply(deviceName(),$("manual-input").value); },"submit");
 handle("copy-ticket",() => copy(ticketLink,$("ticket-link")), "click", note);
 handle("copy-manual",() => copy($("manual-output").value,$("manual-output")), "click", note);
@@ -282,7 +282,6 @@ handle("clipboard-form",e => {
 },"submit",note);
 handle("clear-history",() => transfers.clear());
 
-let initialInvite;
 function receiveInvite(url) {
   const hash = url.hash.slice(1);
   const invite = hash.startsWith("invite=") ? parseInvite(url.href) : null;
@@ -294,16 +293,15 @@ function receiveInvite(url) {
   }
   if (pairing.active) { error("请先结束当前配对或连接，再使用新的邀请。"); return; }
   if (hash.startsWith("code=") && codePattern.test(hash.slice(5))) {
-    initialInvite = null;
-    text("manual-open","手动交换邀请");
+    targetHint("");
     $("code").value = hash.slice(5);
     error("");
     $("join").focus();
   } else if (invite?.type === "offer") {
-    initialInvite = invite;
-    text("manual-open","接受「" + invite.name + "」的邀请");
+    $("code").value = url.href;
+    targetHint("收到「" + invite.name + "」的邀请。确认来源后点击加入。");
     error("");
-    $("manual-open").focus();
+    $("join").focus();
   } else error(invite?.type === "answer" ? "请把此应答链接粘贴回创建邀请的工作台。" : "邀请无效或已过期。");
 }
 function readFragment() {

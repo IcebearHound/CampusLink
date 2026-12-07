@@ -17,8 +17,13 @@ public partial class MainWindow : Window
     private readonly RelayState state;
     private readonly DispatcherTimer toastClock;
     private readonly Dictionary<string, FrameworkElement> pages;
-    private NativeTransferWindow? webTransfer;
-    internal bool WebSessionBusy => webTransfer?.SessionBusy == true;
+    private readonly BrowserWorkspace browser;
+    private FrameworkElement? legacyControls, legacyClipboard, knownDevices;
+    private Button? rejoinKnown;
+    internal bool WebSessionBusy => browser.SessionBusy;
+    internal bool LegacyIdle => state.CanStart;
+    internal string DeviceDisplayName => browser.Connected ? browser.PeerName : state.PeerName;
+    internal event Action? ConnectionViewChanged;
     private App Program => (App)Application.Current;
 
     public MainWindow(RelayState state)
@@ -26,7 +31,20 @@ public partial class MainWindow : Window
         this.state = state;
         InitializeComponent();
         DataContext = state;
+        browser = new(this,state.DataDirectory);
+        BrowserActivity.Content = browser.ActivityPanel;
         pages = new() { ["Connect"] = ConnectionPage(), ["Clipboard"] = ClipboardPage(), ["Settings"] = OptionsPage() };
+        state.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(state.Status))
+            {
+                browser.Refresh();
+                if (state.Connected && state.Status=="已连接") ShowWorkspaceAfterPairing();
+            }
+            else if (e.PropertyName == nameof(state.SelectedDevice)) RefreshConnectionView();
+        };
+        state.Devices.CollectionChanged += (_, _) => RefreshConnectionView();
+        RefreshConnectionView();
         toastClock = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
         toastClock.Tick += (_, _) => { toastClock.Stop(); Toast.Visibility = Visibility.Collapsed; };
         state.Notice += ToastMessage;
@@ -71,19 +89,41 @@ public partial class MainWindow : Window
     private void Navigate(object sender, RoutedEventArgs e)
     { if (sender is FrameworkElement { Tag: string name }) Switch(name); }
     private void GoConnect(object sender, RoutedEventArgs e) => Switch("Connect");
-    private void OpenCrossPlatformTransfer(object sender, RoutedEventArgs e) => ShowWebTransfer();
-    private void ShowWebTransfer(Uri? invite = null)
+
+    internal void RefreshConnectionView()
     {
-        if (webTransfer is null)
-        {
-            webTransfer = new(this,state.DataDirectory);
-            webTransfer.Closed += (_, _) => webTransfer = null;
-        }
-        if (invite is not null) webTransfer.Import(invite);
-        if (!webTransfer.IsVisible) webTransfer.Show();
-        if (webTransfer.WindowState == WindowState.Minimized) webTransfer.WindowState = WindowState.Normal;
-        webTransfer.Activate();
+        bool active = browser.Connected || state.Connected;
+        ConnectionStatus.Text = active ? "已连接" : browser.Pairing ? "正在配对" : state.Status;
+        ConnectionDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty,active ? "Accent" : "Soft");
+        ConnectionAction.Content = active || browser.Pairing ? "连接详情" : "配对设备";
+        ConnectionPeer.Text = DeviceDisplayName;
+        ConnectionChannel.Text = browser.Connected ? browser.Channel : state.Connected ? state.Channel : "";
+        ConnectionDetail.Text = browser.Connected || browser.Pairing ? browser.Detail : state.Detail;
+        ConnectionDetail.ToolTip = ConnectionDetail.Text;
+        bool showBrowserActivity = browser.Connected || (browser.HasActivity && state.CanStart);
+        BrowserActivity.Visibility = showBrowserActivity ? Visibility.Visible : Visibility.Collapsed;
+        LegacyActivity.Visibility = showBrowserActivity ? Visibility.Collapsed : Visibility.Visible;
+        if (legacyControls is not null) legacyControls.IsEnabled = !browser.SessionBusy;
+        if (knownDevices is not null) knownDevices.Visibility = state.Devices.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (rejoinKnown is not null) rejoinKnown.IsEnabled = state.CanStart && state.SelectedDevice is not null;
+        if (legacyClipboard is not null) legacyClipboard.Visibility = browser.Connected ? Visibility.Collapsed : Visibility.Visible;
+        browser.ClipboardPanel.Visibility = browser.Connected ? Visibility.Visible : Visibility.Collapsed;
+        ConnectionViewChanged?.Invoke();
     }
+
+    internal void StopLegacyConnection() => state.Stop();
+    internal void RecordReceived(Guid id,string path,long size) => state.RecordReceived(id,path,size);
+    internal void ShowWorkspaceAfterPairing()
+    {
+        if (state.Page == "Connect") Switch("Workspace");
+    }
+
+    internal Task JoinLegacyInvitationAsync(Invitation invitation)
+    {
+        state.ReadInvitation(InvitationLink.Create(invitation),true);
+        return state.JoinAsync(true);
+    }
+    internal Task JoinLegacyCodeAsync(Device target) => state.JoinCloudAsync(target);
     private void ShowWidget(object sender, RoutedEventArgs e) => Program.ShowWidget();
     private void Minimize(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
     private void Maximize(object sender, RoutedEventArgs e) => ToggleMaximize();
@@ -107,22 +147,41 @@ public partial class MainWindow : Window
         base.OnClosing(e);
     }
 
+    protected override void OnClosed(EventArgs e)
+    {
+        browser.Dispose();
+        base.OnClosed(e);
+    }
+
     private async void PickFiles(object sender, RoutedEventArgs e) => await PickAsync(false, this);
     private async void PickFolder(object sender, RoutedEventArgs e) => await PickAsync(true, this);
 
     internal async Task PickAsync(bool folder, Window owner)
     {
-        if (!state.Connected) { Program.ShowMain(); Switch("Connect"); state.Say("连接设备后即可发送文件。"); return; }
+        if (!state.Connected && !browser.Connected) { Program.ShowMain(); Switch("Connect"); state.Say("连接设备后即可发送文件。"); return; }
         if (folder)
         {
             var dialog = new OpenFolderDialog { Title = "选择要发送的文件夹", Multiselect = true };
-            if (dialog.ShowDialog(owner) == true) { Switch("Workspace"); await state.SendPathsAsync(dialog.FolderNames); }
+            if (dialog.ShowDialog(owner) == true) await SendSelectedPathsAsync(dialog.FolderNames, revealWorkspace:true);
         }
         else
         {
             var dialog = new OpenFileDialog { Title = "选择要发送的文件", Multiselect = true };
-            if (dialog.ShowDialog(owner) == true) { Switch("Workspace"); await state.SendPathsAsync(dialog.FileNames); }
+            if (dialog.ShowDialog(owner) == true) await SendSelectedPathsAsync(dialog.FileNames, revealWorkspace:true);
         }
+    }
+
+    internal Task SendSelectedPathsAsync(string[] paths,bool revealWorkspace = false)
+    {
+        if (!state.Connected && !browser.Connected)
+        {
+            Program.ShowMain();
+            Switch("Connect");
+            state.Say("连接设备后即可发送文件。");
+            return Task.CompletedTask;
+        }
+        if (revealWorkspace) Switch("Workspace");
+        return browser.Connected ? browser.PrepareAndSend(paths) : state.SendPathsAsync(paths);
     }
 
     private void OverFiles(object sender, DragEventArgs e)
@@ -138,8 +197,7 @@ public partial class MainWindow : Window
         e.Handled = true;
         if (!e.Data.GetDataPresent("CampusLink.WidgetDrag", false) && e.Data.GetData(DataFormats.FileDrop) is string[] paths)
         {
-            if (!state.Connected) Switch("Connect");
-            await state.SendPathsAsync(paths);
+            await SendSelectedPathsAsync(paths);
         }
     }
 
@@ -182,29 +240,28 @@ public partial class MainWindow : Window
             CopyPrivate(value, legacy ? "已复制旧版口令。请通过可信渠道发送。" : "已复制配对链接。请通过可信渠道发送。");
     }
 
-    private void PasteInvitation(TextBox input, IDataObject? data = null)
-    {
-        try
-        {
-            var text = data is null ? Clipboard.GetText() : data.GetData(DataFormats.UnicodeText, true) as string;
-            if (text is not null && WebInvitationLink.MayContainInvite(text))
-            {
-                ShowWebTransfer(WebInvitationLink.Parse(text));
-                return;
-            }
-            state.ReadInvitation(text ?? "", true);
-            input.Focus();
-            input.CaretIndex = 0;
-        }
-        catch (ExternalException) { state.Say("剪贴板正被其他应用占用，请重试。"); }
-        catch (FormatException ex) { state.Say(ex.Message); }
-    }
-
     private FrameworkElement ConnectionPage()
     {
         var outer = new StackPanel();
-        var pair = TwoColumns(outer);
-        var listen = Card(pair, "在此电脑监听", "复制一次性配对链接，发给另一台电脑。");
+        outer.Children.Add(browser.PairingPanel);
+
+        var legacy = new StackPanel();
+        outer.Children.Add(legacy);
+        legacyControls = legacy;
+        var known = new StackPanel();
+        legacy.Children.Add(known);
+        knownDevices = known;
+        var reconnect = Card(known, "已配对设备", "可直接重连以前配对的 Windows 设备。");
+        On(Combo(reconnect, "已配对设备", nameof(state.Devices), nameof(state.SelectedDevice), "Name"), nameof(state.CanStart));
+        rejoinKnown = Action(Actions(reconnect), "重连设备", async () => await state.JoinAsync(false));
+        var advanced = new Expander { Header = "旧版兼容与网络排查", Margin = new(0,4,0,0) };
+        advanced.SetResourceReference(ForegroundProperty,"Soft");
+        var tools = new StackPanel { Margin = new(0,9,0,0) };
+        advanced.Content = tools;
+        legacy.Children.Add(advanced);
+
+        var pair = TwoColumns(tools);
+        var listen = Card(pair, "接收旧版 Windows 客户端", "仅在对方无法使用通用邀请时，提供旧版链接或扫码。");
         Label(listen, "本机 IPv6");
         var addresses = Combo(listen, "本机 IPv6", nameof(state.Addresses), nameof(state.SelectedAddress));
         On(addresses, nameof(state.CanStart));
@@ -222,32 +279,8 @@ public partial class MainWindow : Window
         Action(alternatives, "复制旧版口令", () => CopyInvitation(true));
         Action(invite, "配对码 / 二维码", () => OpenCloudPairing(true));
 
-        var join = Card(pair, "加入设备", "从可信渠道收到邀请后，粘贴并连接。");
-        Label(join, "配对链接或口令");
-        var input = Input(join, nameof(state.InvitationInput), "配对链接或口令", InvitationLink.MaxPasteLength);
-        On(input, nameof(state.CanStart));
-        DataObject.AddPastingHandler(input, (_, e) =>
-        {
-            e.CancelCommand();
-            PasteInvitation(input, e.SourceDataObject);
-        });
-        input.PreviewKeyDown += async (_, e) =>
-        {
-            if (e.Key != Key.Enter || !state.CanJoinInvitation) return;
-            e.Handled = true;
-            await state.JoinAsync(true);
-        };
-        var inviteActions = Actions(join);
-        On(Action(inviteActions, "粘贴邀请", () => PasteInvitation(input)), nameof(state.CanStart));
-        On(Action(inviteActions, "使用邀请连接", async () => await state.JoinAsync(true), true), nameof(state.CanJoinInvitation));
-        Action(inviteActions, "跨平台传输", () => ShowWebTransfer());
-        var preview = BoundText(join, nameof(state.InvitationPreview));
-        AutomationProperties.SetLiveSetting(preview, AutomationLiveSetting.Polite);
-        var cloudActions = Actions(join);
-        On(Action(cloudActions, "输入配对码", EnterCloudCode), nameof(state.CanStart));
-        On(Action(cloudActions, "显示加入二维码", () => OpenCloudPairing(false)), nameof(state.CanStart));
-        Label(join, "已配对设备");
-        On(Combo(join, "已配对设备", nameof(state.Devices), nameof(state.SelectedDevice), "Name"), nameof(state.CanStart));
+        var join = Card(pair, "旧版双扫码与地址", "输入的地址用于重连已配对设备或检查 IPv6。");
+        On(Action(Actions(join), "显示旧版加入二维码", () => OpenCloudPairing(false)), nameof(state.CanStart));
         Label(join, "对端 IPv6 / 端口");
         var endpoint = new DockPanel();
         join.Children.Add(endpoint);
@@ -256,11 +289,7 @@ public partial class MainWindow : Window
         DockPanel.SetDock(port, Dock.Right);
         endpoint.Children.Add(port);
         endpoint.Children.Add(Input(null, nameof(state.RemoteAddress), "对端 IPv6", 90));
-        var joinActions = Actions(join);
-        On(Action(joinActions, "重连设备", async () => await state.JoinAsync(false)), nameof(state.CanStart));
-        On(Action(joinActions, "断开 / 停止", state.Stop), nameof(state.CanStop));
-
-        var diagnostic = Card(outer, "连接诊断", null);
+        var diagnostic = Card(tools, "连接诊断", null);
         BoundText(diagnostic, nameof(state.Diagnostic));
         Action(Actions(diagnostic), "检查 IPv6 TCP", async () => await state.DiagnoseAsync());
         Label(diagnostic, "测试消息");
@@ -273,7 +302,11 @@ public partial class MainWindow : Window
 
     private FrameworkElement ClipboardPage()
     {
+        var page = new StackPanel();
+        page.Children.Add(browser.ClipboardPanel);
         var outer = new StackPanel();
+        legacyClipboard = outer;
+        page.Children.Add(outer);
         var card = Card(outer, "共享剪贴板", "通过当前可信连接同步新的复制操作。每次启动默认关闭。");
         Toggle(card, "开启剪贴板同步", nameof(state.ClipOn));
         On(Toggle(card, "暂停同步", nameof(state.ClipPaused)), nameof(state.ClipOn));
@@ -293,7 +326,7 @@ public partial class MainWindow : Window
         Toggle(formats, "图片 · 最多 12 MiB", nameof(state.ClipImage));
         Toggle(formats, "复制的文件和文件夹内容", nameof(state.ClipFiles));
         Label(formats, "文件全部接收且通过校验后，才会写入对端剪贴板。");
-        return outer;
+        return page;
     }
 
     private FrameworkElement OptionsPage()

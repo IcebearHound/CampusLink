@@ -1,4 +1,5 @@
 using System.Net.Http.Json;
+using System.Net;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
@@ -7,6 +8,7 @@ namespace CampusLink.Core;
 
 public sealed record BrowserPairTicket(string Code, string Key, long Expires);
 public sealed record BrowserPairStatus(string Phase, string? Name, string? Sdp);
+public sealed class BrowserCodeNotFound(string message) : IOException(message);
 
 public sealed class BrowserPairing(Uri origin)
 {
@@ -18,6 +20,18 @@ public sealed class BrowserPairing(Uri origin)
         Post<BrowserPairTicket>("create",new {name,sdp},token);
     public Task<BrowserPairTicket> JoinAsync(string name, string code, CancellationToken token) =>
         Post<BrowserPairTicket>("join",new {name,code},token);
+
+    public async Task<(BrowserPairTicket? Ticket, Device? Legacy)> MatchCodeAsync(string name,string code,
+        Func<CancellationToken,Task<Device>>? legacyMatcher,CancellationToken token)
+    {
+        try { return (await JoinAsync(name,code,token).ConfigureAwait(false),null); }
+        // An explicit universal link has no fallback. A claimed room, refusal or
+        // service failure must never try a second device using the same digits.
+        catch (BrowserCodeNotFound) when (legacyMatcher is not null)
+        {
+            return (null,await legacyMatcher(token).ConfigureAwait(false));
+        }
+    }
     public Task<BrowserPairStatus> StatusAsync(BrowserPairTicket ticket,CancellationToken token) =>
         Post<BrowserPairStatus>("status",new {ticket.Code,ticket.Key},token);
     public Task<BrowserPairStatus> DecideAsync(BrowserPairTicket ticket,bool allow,CancellationToken token) =>
@@ -40,7 +54,9 @@ public sealed class BrowserPairing(Uri origin)
             string? reason = null;
             try { using var doc = JsonDocument.Parse(json); if (doc.RootElement.TryGetProperty("error",out var prop)) reason=prop.GetString(); }
             catch (JsonException) { }
-            throw new IOException(reason ?? "网页配对服务暂不可用，可以改用手动邀请。");
+            if (path == "join" && result.StatusCode == HttpStatusCode.NotFound)
+                throw new BrowserCodeNotFound(reason ?? "配对码已过期或不存在。");
+            throw new IOException(reason ?? "配对服务暂不可用，可以改用离线邀请。");
         }
         return JsonSerializer.Deserialize<T>(json,Options) ?? throw new IOException("网页配对服务返回了空结果。");
     }

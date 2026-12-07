@@ -50,7 +50,8 @@ for (const mode of ["cloud","manual","join"]) test("Windows native WebRTC with C
     } else if(mode==="manual") {
       const link=new URL(await native.wait("LINK "));
       await page.goto(new URL(link.hash,baseURL).href);
-      await page.getByRole("button",{name:/接受.*的邀请/}).click();
+      await expect(page.locator("#target-hint")).toContainText("Windows 原生测试");
+      await page.locator("#join").click();
       await expect(page.locator("#manual-output")).toHaveValue(/#invite=/,{timeout:12000});
       const reply=new URL(await page.locator("#manual-output").inputValue());
       native.answer("https://icebearhound.github.io/CampusLink/"+reply.hash);

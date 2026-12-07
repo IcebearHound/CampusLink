@@ -16,6 +16,10 @@ public partial class WidgetWindow : Window
         this.state = state; this.main = main;
         InitializeComponent();
         DataContext = state;
+        void RefreshPeer() => WidgetPeer.Text = main.DeviceDisplayName;
+        main.ConnectionViewChanged += RefreshPeer;
+        Closed += (_, _) => main.ConnectionViewChanged -= RefreshPeer;
+        RefreshPeer();
         Left = Math.Max(SystemParameters.WorkArea.Left, SystemParameters.WorkArea.Right - Width - 22);
         Top = Math.Max(SystemParameters.WorkArea.Top, SystemParameters.WorkArea.Bottom - Height - 22);
         hintClock.Tick += (_, _) => { Hint.Text = "拖出保留原文件"; hintClock.Stop(); };
@@ -39,7 +43,7 @@ public partial class WidgetWindow : Window
         Leave(sender, e);
         e.Handled = true;
         if (!e.Data.GetDataPresent("CampusLink.WidgetDrag", false) && e.Data.GetData(DataFormats.FileDrop) is string[] paths)
-            await state.SendPathsAsync(paths);
+            await main.SendSelectedPathsAsync(paths);
     }
 
     private void FileDown(object sender, MouseButtonEventArgs e)

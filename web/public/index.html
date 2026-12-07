@@ -45,9 +45,10 @@
       <div id="pair-form">
         <div class="pair-fields">
           <label>本机名称<input id="name" maxlength="48" autocomplete="off" autocapitalize="off"></label>
-          <div class="join-field"><label>对方的配对码<input id="code" placeholder="8 位配对码" maxlength="8" spellcheck="false" autocomplete="off" autocapitalize="characters"></label><button type="button" id="join">加入</button></div>
+          <div class="join-field"><label>对方的配对码或链接<input id="code" placeholder="输入 8 位码，或粘贴链接" maxlength="46000" spellcheck="false" autocomplete="off" autocapitalize="off"></label><button type="button" id="join">加入</button></div>
         </div>
-        <div class="actions"><button class="primary" id="create">创建配对码</button><button class="flat" id="manual-open">手动交换邀请</button></div>
+        <p id="target-hint" class="notice" role="status" hidden></p>
+        <div class="actions"><button class="primary" id="create">创建配对</button><button class="flat" id="manual-open">生成离线链接</button></div>
       </div>
       <div id="pair-live" hidden>
         <p id="pair-message"></p>
@@ -95,7 +96,7 @@
       <div>
         <p>推荐使用新版 Safari、Chrome、Edge 或 Firefox。连不上时，先让两台设备接入同一个 Wi‑Fi，再试一次。没有云配对服务时，可以手动交换邀请。</p>
         <p>文件和剪贴板通过 WebRTC 加密直传，浏览器会选择可达的 IPv6 或 IPv4 路径。若能识别地址类型，连接状态会显示 IPv6 或 IPv4。配对服务只协商连接，不中继文件。传输时请保持页面打开，手机不要锁屏。</p>
-        <p>剪贴板需要手动粘贴与复制。和 Windows 电脑互传时，可以使用 Windows 客户端里的「跨平台传输」，也可以用浏览器。Windows 原生直连模式仍供两台 Windows 客户端使用。</p>
+        <p>剪贴板需要手动粘贴与复制。和 Windows 电脑互传时，请从客户端的「设备 → 创建配对」获取邀请。网页版不能接入旧版 Windows 专用邀请。</p>
         <p class="windows-help">可用浏览器的「安装」或「添加到主屏幕」打开此工具。Windows 安装包只为当前用户安装；也可 <a id="windows-portable" href="https://github.com/IcebearHound/CampusLink/releases">下载便携 ZIP</a>，完整解压后运行 CampusLink.exe。</p>
       </div>
     </details>

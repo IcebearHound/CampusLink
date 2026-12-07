@@ -31,6 +31,7 @@ try
         return;
     }
     await TestUpdatesAsync(sandbox, ct);
+    await BrowserSmoke.TestCodeRoutingAsync(ct);
     if (OperatingSystem.IsWindows()) await BrowserSmoke.RunNativeAsync(sandbox,ct);
     using var generatedA = Peer.NewIdentity();
     using var generatedB = Peer.NewIdentity();
@@ -105,6 +106,14 @@ try
             WebInvitationLink.Parse(reply).AbsoluteUri == reply && InvitationLink.MayContainInvite(webLink) &&
             InvitationLink.MayContainInvite(reply) && !InvitationLink.MayContainInvite(WebInvitationLink.Workspace),
             "import browser links from chat and keep both invitation types out of clipboard sync");
+        Check(PairingTarget.Parse(" o123-abcd ") is { Kind:PairingTargetKind.Code, Code:"0123ABCD" } &&
+            PairingTarget.Parse(webLink) is { Kind:PairingTargetKind.UniversalLink, Link.Fragment:"#code=0123ABCD" } &&
+            PairingTarget.Parse(reply) is { Kind:PairingTargetKind.UniversalLink } &&
+            PairingTarget.Parse($"给你：[配对]({link})").Legacy == invite &&
+            PairingTarget.Parse(invite.ToString()).Legacy == invite,
+            "one pairing field routes bare codes, explicit web links, manual replies and old Windows invitations");
+        await Fail<FormatException>(() => Task.FromResult(PairingTarget.Parse($"{webLink} {link}")));
+        await Fail<FormatException>(() => Task.FromResult(PairingTarget.Parse("https://other.invalid/CampusLink/#code=0123ABCD")));
         foreach (var invalid in new[] {
             webLink.Replace("https:", "http:"), webLink.Replace("github.io/", "github.io.evil.example/"),
             WebInvitationLink.Workspace + "other/#code=0123ABCD", webLink + "&next=1", webLink + " " + reply,

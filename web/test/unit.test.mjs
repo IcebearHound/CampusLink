@@ -2,10 +2,22 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { addressFamily, description, fileName, hashBlob, inviteUrl, parseInvite, windowBytes } from "../protocol.js";
+import { addressFamily, description, fileName, hashBlob, inviteUrl, pairingTarget, parseInvite, windowBytes } from "../protocol.js";
 import { Transfers } from "../transfers.js";
 
 const sdp = "v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n";
+test("one field distinguishes codes, universal links and unsupported Windows-only invites", () => {
+  const base="https://icebearhound.github.io/CampusLink/";
+  const code={code:"0123ABCD"};
+  assert.deepEqual(pairingTarget(" o123-abcd ",base),code);
+  assert.deepEqual(pairingTarget("邀请 ["+"设备]("+base+"#code=0123ABCD)",base),code);
+  const invite={v:1,id:crypto.randomUUID(),name:"对端",type:"offer",sdp,expires:Date.now()+300000};
+  const link=inviteUrl(base,invite);
+  assert.deepEqual(pairingTarget(link,base),{invite,link});
+  assert.throws(()=>pairingTarget("campuslink://pair/example",base),/Windows 专用邀请/);
+  assert.throws(()=>pairingTarget("https://icebearhound.github.io.evil.test/CampusLink/#code=0123ABCD",base),/CampusLink/);
+  assert.throws(()=>pairingTarget(base+"#code=0123ABCD "+link,base),/一条/);
+});
 test("link preserves SDP, validates expiry and does not classify hidden IP addresses", () => {
   const data = {v:1,id:crypto.randomUUID(),name:"手机",type:"offer",sdp,expires:Date.now()+300000};
   const url = inviteUrl("https://example.com/CampusLink/",data);

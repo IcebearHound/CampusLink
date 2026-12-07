@@ -13,8 +13,8 @@ async function connect(a,b) {
   await a.locator("#copy-ticket").click();
   await expect(a.locator("#ticket-link")).toBeVisible();
   await expect(a.locator("#ticket-link")).toHaveValue(new URL("./#code=" + code,a.url()).href);
-  await b.goto("./#code=" + code);
-  await expect(b.locator("#code")).toHaveValue(code);
+  await b.goto("./");
+  await b.locator("#code").fill(await a.locator("#ticket-link").inputValue());
   await b.locator("#name").fill("接收设备");
   await b.locator("#join").click();
   await expect(a.locator("#pair-message")).toContainText("接收设备",{timeout:12000});
@@ -80,8 +80,9 @@ test("Manual invitations connect without signaling", async ({browser,baseURL}) =
     await a.locator("#manual-open").click();
     const wire = a.locator("#manual-output");
     await expect(wire).toHaveValue(/#invite=/,{timeout:12000});
-    await b.goto(await wire.inputValue());
-    await b.getByRole("button",{name:/接受.*的邀请/}).click();
+    await b.goto("./");
+    await b.locator("#code").fill("发你的邀请：[" + "配对](" + await wire.inputValue() + ")");
+    await b.locator("#join").click();
     await expect(b.locator("#manual-output")).toHaveValue(/#invite=/,{timeout:12000});
     await a.locator("#manual-input").fill(await b.locator("#manual-output").inputValue());
     await a.locator("#manual-apply").click();
@@ -115,7 +116,8 @@ test("Desktop link import uses the existing workspace and protects the active pa
     await host.locator("#manual-open").click();
     await expect(host.locator("#manual-output")).toHaveValue(/#invite=/,{timeout:12000});
     await peer.goto(await host.locator("#manual-output").inputValue());
-    await peer.getByRole("button",{name:/接受.*的邀请/}).click();
+    await expect(peer.locator("#target-hint")).toBeVisible();
+    await peer.locator("#join").click();
     await expect(peer.locator("#manual-output")).toHaveValue(/#invite=/,{timeout:12000});
     const answer = new URL(await peer.locator("#manual-output").inputValue()).hash;
     await receive(host,workspace + answer);

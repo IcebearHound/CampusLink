@@ -1,7 +1,52 @@
 using CampusLink.Core;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
 
 internal static class BrowserSmoke
 {
+    internal static async Task TestCodeRoutingAsync(CancellationToken token)
+    {
+        int legacyCalls=0;
+        var legacy=new Device("旧版","fixture","2001:db8::1",48620);
+        Task<Device> Fallback(CancellationToken _) { legacyCalls++; return Task.FromResult(legacy); }
+
+        async Task<(BrowserPairTicket? Ticket, Device? Legacy)> WithStatus(string code,string json,bool allow)
+        {
+            var socket=new TcpListener(IPAddress.Loopback,0);
+            socket.Start();
+            var root=new Uri("http://127.0.0.1:"+((IPEndPoint)socket.LocalEndpoint).Port);
+            var respond=Task.Run(async () => {
+                using var client=await socket.AcceptTcpClientAsync(token);
+                using var stream=client.GetStream();
+                using var reader=new StreamReader(stream,Encoding.ASCII,leaveOpen:true);
+                string? line;
+                while((line=await reader.ReadLineAsync(token)) is { Length:>0 }) {}
+                var body=Encoding.UTF8.GetBytes(json);
+                var headers=Encoding.ASCII.GetBytes($"HTTP/1.1 {code}\r\nContent-Type: application/json\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n");
+                await stream.WriteAsync(headers,token);
+                await stream.WriteAsync(body,token);
+            },token);
+            try { return await new BrowserPairing(root).MatchCodeAsync("验证端","0123ABCD",allow ? Fallback : null,token); }
+            finally { socket.Stop(); await respond; }
+        }
+
+        var modern=await WithStatus("200 OK","""{"code":"0123ABCD","key":"fixture","expires":90000}""",true);
+        var old=await WithStatus("404 Not Found","""{"error":"配对码不存在"}""",true);
+        if(modern.Ticket?.Code!="0123ABCD" || modern.Legacy is not null || old.Legacy!=legacy || old.Ticket is not null || legacyCalls!=1)
+            throw new IOException("Automatic mode selection for typed codes failed.");
+        foreach(var (status,allow) in new[] { ("404 Not Found",false),("409 Conflict",true),("503 Unavailable",true) })
+        {
+            try
+            {
+                await WithStatus(status,"""{"error":"配对不可用"}""",allow);
+                throw new InvalidOperationException("Unexpected fallback for "+status);
+            }
+            catch(IOException) when(legacyCalls==1) { }
+        }
+        Console.WriteLine("PASS explicit links never fall back; typed codes use legacy only when the universal room is missing");
+    }
+
     private static TaskCompletionSource<BrowserIncoming> Receive(BrowserTransfers service)
     {
         var done=new TaskCompletionSource<BrowserIncoming>(TaskCreationOptions.RunContinuationsAsynchronously);

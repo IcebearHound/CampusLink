@@ -1,4 +1,3 @@
-using System.ComponentModel;
 using System.Buffers.Binary;
 using System.IO.Compression;
 using System.Net.Http;
@@ -6,7 +5,6 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Windows.Automation;
-using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Microsoft.Win32;
 using QRCoder;
@@ -14,33 +12,44 @@ using QRCoder;
 namespace CampusLink.App;
 
 /// <summary>Native WPF workspace for the browser-compatible WebRTC protocol.</summary>
-internal sealed class NativeTransferWindow : Window
+internal sealed class BrowserWorkspace : IDisposable
 {
     private readonly BrowserTransfers transfers;
     private readonly BrowserPairing signaling = new(new Uri(BrowserPairing.DefaultService));
     private readonly string directory;
     private readonly TextBox device = new() { MaxLength = 48 };
-    private readonly TextBox code = new() { MaxLength = 12, MinWidth = 150 };
+    private readonly TextBox target = new() { MaxLength = 46_000, MinWidth = 210 };
     private readonly TextBlock status = new() { TextWrapping = TextWrapping.Wrap, Margin = new(0, 6, 0, 0) };
     private readonly TextBlock sent = new() { TextWrapping = TextWrapping.Wrap, Margin = new(0, 5, 0, 0) };
+    private readonly TextBlock emptyActivity = new() { Text = "还没有传输", Margin = new(0, 7, 0, 7) };
     private readonly TextBox linkText = new() { IsReadOnly = true, MaxHeight = 46, TextWrapping = TextWrapping.Wrap };
     private readonly Image qr = new() { Width=132, Height=132, HorizontalAlignment=HorizontalAlignment.Left };
     private readonly StackPanel incomingList = new();
     private readonly Dictionary<Guid,(TextBlock Status, WrapPanel Actions)> incoming = [];
-    private readonly List<Button> start = [], send = [];
-    private readonly Button imported, copy, allow, deny, stop, cancel, retry;
+    private readonly Button create, join, paste, offline, copy, allow, deny, stop, cancel, retry, sendClipboard;
     private readonly MainWindow main;
     private Attempt? attempt;
-    private Uri? pendingLink;
     private TaskCompletionSource<bool>? approval;
     private CancellationTokenSource? sending;
     private BrowserOutgoing? retryItem;
     private string? latestLink;
     private bool closed;
+    private string peerName = "", channel = "";
+    public FrameworkElement PairingPanel { get; }
+    public FrameworkElement ActivityPanel { get; }
+    public FrameworkElement ClipboardPanel { get; }
+    public bool HasActivity => incoming.Count != 0 || sent.Text.Length != 0;
+    public bool Connected => transfers.Peer is not null;
+    public bool Pairing => attempt is not null;
+    public string PeerName => peerName;
+    public string Channel => channel;
+    public string Detail => status.Text;
 
-    private sealed class Attempt(BrowserRtc rtc)
+    private sealed class Attempt(bool host)
     {
-        public BrowserRtc Rtc { get; } = rtc;
+        private BrowserRtc? rtc;
+        public BrowserRtc Rtc => rtc ??= new BrowserRtc(host);
+        public void DisposeRtc() => rtc?.Dispose();
         public CancellationTokenSource Lifetime { get; } = new(TimeSpan.FromMinutes(5));
         public BrowserInvitation? Manual;
         public BrowserPairTicket? Ticket;
@@ -48,106 +57,95 @@ internal sealed class NativeTransferWindow : Window
     }
     public bool SessionBusy => attempt is not null || transfers.Peer is not null || sending is not null;
 
-    public NativeTransferWindow(MainWindow main,string profileDirectory)
+    public BrowserWorkspace(MainWindow main,string profileDirectory)
     {
         this.main = main;
         directory = Path.Combine(profileDirectory,"web-transfers",Guid.NewGuid().ToString("N"));
         PruneStaging(Path.GetDirectoryName(directory)!);
         transfers = new(directory);
-        transfers.IncomingChanged += row => Dispatcher.InvokeAsync(() => { if (!closed) PaintIncoming(row); });
-        transfers.SentProgress += (row,n) => Dispatcher.InvokeAsync(() =>
+        transfers.IncomingChanged += row => main.Dispatcher.InvokeAsync(() => { if (!closed) { PaintIncoming(row); Refresh(); } });
+        transfers.SentProgress += (row,n) => main.Dispatcher.InvokeAsync(() =>
         {
             if (!closed && sending is not null) sent.Text = $"发送 · {row.Name} · {TransferRow.FormatSize(n)} / {TransferRow.FormatSize(row.Size)}";
         });
-        transfers.Disconnected += () => Dispatcher.InvokeAsync(() =>
+        transfers.Disconnected += () => main.Dispatcher.InvokeAsync(() =>
         {
-            if (!closed && attempt is null) { Status("已断开。保留双方工作台，重新配对后可以继续未完成的传输。"); Refresh(); }
+            if (!closed && attempt is null)
+            {
+                peerName = channel = "";
+                Status("连接已断开。保留双方工作台，重新配对后可继续传输。");
+                Refresh();
+            }
         });
 
-        Title="CampusLink · 跨平台传输";
-        Icon=main.Icon; FontFamily=main.FontFamily;
-        Width=760; Height=740; MinWidth=480; MinHeight=460;
-        WindowStartupLocation=WindowStartupLocation.CenterScreen;
-        SetResourceReference(BackgroundProperty,"Bg");
-        SetResourceReference(ForegroundProperty,"Ink");
-        var root = new StackPanel { Margin = new(23,18,23,18) };
-        Content = new ScrollViewer { Content=root,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled };
+        var root = new StackPanel();
+        PairingPanel = root;
         var pair = Card(root,"配对设备");
-        Caption(pair,"设备名称");
+        Caption(pair,"创建一个邀请发给对方，或通过对方的链接、配对码加入。");
+        Caption(pair,"本机名称");
         device.Text=BrowserInvitation.NameFor(Environment.MachineName);
-        AutomationProperties.SetName(device,"跨平台设备名称");
+        AutomationProperties.SetName(device,"本机名称");
         pair.Children.Add(device);
         var row=Actions(pair);
-        start.Add(Button(row,"创建配对码",() => Cloud(true)));
-        start.Add(Button(row,"创建手动邀请",ManualOffer));
-        Button(row,"粘贴网页邀请",Paste);
-        Caption(pair,"对方的 8 位配对码");
+        create=Button(row,"创建配对",() => Cloud(true));
+        create.SetResourceReference(FrameworkElement.StyleProperty,"Primary");
+        offline=Button(row,"生成离线链接",ManualOffer);
+        offline.ToolTip="配对服务不可用时，交换邀请和应答。";
+        Caption(pair,"对方的配对码或链接");
+        AutomationProperties.SetName(target,"对方的配对码或链接");
+        pair.Children.Add(target);
         row=Actions(pair);
-        AutomationProperties.SetName(code,"跨平台配对码");
-        row.Children.Add(code);
-        start.Add(Button(row,"加入",() => Cloud(false)));
-        imported=Button(row,"接受手动邀请",UseImported);
+        join=Button(row,"加入",JoinTarget);
+        paste=Button(row,"粘贴邀请",Paste);
         allow=Button(row,"允许配对",() => approval?.TrySetResult(true));
         deny=Button(row,"拒绝",() => approval?.TrySetResult(false));
         stop=Button(row,"断开 / 取消配对",Stop);
+        target.PreviewKeyDown += async (_,e) => { if (e.Key==Key.Enter && join.IsEnabled) { e.Handled=true; await JoinTarget(); } };
+        target.TextChanged += (_,_) => join.IsEnabled=CanJoin;
         AutomationProperties.SetLiveSetting(status,AutomationLiveSetting.Polite);
         pair.Children.Add(status);
         pair.Children.Add(qr);
-        AutomationProperties.SetName(qr,"扫码加入跨平台配对");
-        AutomationProperties.SetName(linkText,"要分享的网页配对链接");
+        AutomationProperties.SetName(qr,"扫码加入配对");
+        AutomationProperties.SetName(linkText,"要分享的配对链接");
         pair.Children.Add(linkText);
         copy=Button(Actions(pair),"复制配对链接",() => {
-            if(latestLink is not null) main.CopyPrivate(latestLink,"已复制跨平台配对链接。");
+            if(latestLink is not null) main.CopyPrivate(latestLink,"已复制配对链接。");
         });
 
-        var files=Card(root,"发送文件和剪贴板");
-        Caption(files,"也可以把文件或文件夹拖到这里；文件夹以 ZIP 发送。");
-        files.AllowDrop=true;
-        files.DragOver+=(_,e) => {
-            e.Effects=transfers.Peer is not null && sending is null && e.Data.GetDataPresent(DataFormats.FileDrop)
-                ? DragDropEffects.Copy : DragDropEffects.None;
-            e.Handled=true;
-        };
-        files.Drop+=async (_,e) => {
-            if (transfers.Peer is not null && e.Data.GetData(DataFormats.FileDrop) is string[] paths) await PrepareAndSend(paths);
-            e.Handled=true;
-        };
+        var activity=new StackPanel();
+        ActivityPanel=activity;
+        var files=Card(activity,"传输活动");
         row=Actions(files);
-        send.Add(Button(row,"选择文件",async () => {
-            var picker=new OpenFileDialog { Multiselect=true };
-            if(picker.ShowDialog(this)==true) await PrepareAndSend(picker.FileNames);
-        }));
-        send.Add(Button(row,"选择文件夹",async () => {
-            var picker=new OpenFolderDialog();
-            if(picker.ShowDialog(this)==true) await PrepareAndSend([picker.FolderName]);
-        }));
-        send.Add(Button(row,"发送剪贴板",SendClipboard));
         cancel=Button(row,"取消发送",() => sending?.Cancel());
         retry=Button(row,"继续 / 重试",async () => {
             if(retryItem is { } item) await RunSending(async token => await SendItem(item,true,token));
         });
         files.Children.Add(sent);
-        var received=Card(root,"接收记录");
-        Caption(received,"确认后才接收；文件校验完成后可保存。");
-        received.Children.Add(incomingList);
-        Status("从配对码或网页邀请开始。");
-        Refresh();
+        files.Children.Add(emptyActivity);
+        files.Children.Add(incomingList);
+        var clipboard=new StackPanel();
+        ClipboardPanel=clipboard;
+        var clip=Card(clipboard,"发送剪贴板");
+        Caption(clip,"复制文本、图片或文件后，点击发送。收到的内容到工作台查看。");
+        sendClipboard=Button(Actions(clip),"发送剪贴板",SendClipboard);
+        Status("从配对码或链接开始。");
+        Refresh(notify:false);
     }
 
     private static StackPanel Card(Panel root,string title)
     {
         var border=new Border { Margin=new(0,0,0,13) };
-        border.SetResourceReference(StyleProperty,"Card");
+        border.SetResourceReference(FrameworkElement.StyleProperty,"Card");
         var panel=new StackPanel();
         border.Child=panel; root.Children.Add(border);
         var heading=new TextBlock { Text=title,Margin=new(0,0,0,6) };
-        heading.SetResourceReference(StyleProperty,"Heading"); panel.Children.Add(heading);
+        heading.SetResourceReference(FrameworkElement.StyleProperty,"Heading"); panel.Children.Add(heading);
         return panel;
     }
     private static void Caption(Panel root,string text)
     {
         var line=new TextBlock { Text=text, TextWrapping=TextWrapping.Wrap, Margin=new(0,6,0,3) };
-        line.SetResourceReference(StyleProperty,"Low"); root.Children.Add(line);
+        line.SetResourceReference(FrameworkElement.StyleProperty,"Low"); root.Children.Add(line);
     }
     private static WrapPanel Actions(Panel root)
     {
@@ -162,21 +160,26 @@ internal sealed class NativeTransferWindow : Window
     private static void Show(UIElement element,bool value) => element.Visibility=value ? Visibility.Visible : Visibility.Collapsed;
     private void Status(string text) => status.Text=text;
 
-    private void Refresh()
+    private bool CanJoin => !string.IsNullOrWhiteSpace(target.Text) &&
+        ((!SessionBusy && main.LegacyIdle) || attempt?.Manual is not null);
+
+    internal void Refresh(bool notify = true)
     {
         var peer=transfers.Peer;
-        foreach(var item in start) item.IsEnabled=!SessionBusy;
-        foreach(var item in send) item.IsEnabled=peer is not null && sending is null;
-        code.IsEnabled=!SessionBusy;
-        Show(imported,pendingLink?.Fragment.StartsWith("#invite=",StringComparison.Ordinal)==true);
+        create.IsEnabled=offline.IsEnabled=!SessionBusy && main.LegacyIdle;
+        target.IsEnabled=paste.IsEnabled=create.IsEnabled || attempt?.Manual is not null;
+        join.IsEnabled=CanJoin;
+        sendClipboard.IsEnabled=peer is not null && sending is null;
         Show(allow,approval is not null);
         Show(deny,approval is not null);
-        Show(stop,SessionBusy);
+        Show(stop,SessionBusy || !main.LegacyIdle);
         Show(cancel,sending is not null);
         Show(retry,sending is null && peer is not null && retryItem?.Peer==peer);
         Show(copy,latestLink is not null);
         Show(linkText,latestLink is not null);
         Show(qr,qr.Source is not null);
+        Show(emptyActivity,!HasActivity);
+        if (notify) main.RefreshConnectionView();
     }
     private void OfferLink(string? value,bool showQr=false)
     {
@@ -195,60 +198,80 @@ internal sealed class NativeTransferWindow : Window
         return image;
     }
 
-    public void Import(Uri invite)
+    private async Task JoinTarget()
     {
+        if (!CanJoin) return;
         try
         {
-            if (invite.Fragment.StartsWith("#code=",StringComparison.Ordinal))
+            var input = PairingTarget.Parse(target.Text);
+            if (input.Legacy is { } legacy)
             {
-                if (SessionBusy) { Status("请先结束当前配对或连接，再加入新的配对。"); return; }
-                pendingLink=null; code.Text=invite.Fragment[6..]; code.Focus();
-                Status("已填入配对码。确认后点击「加入」。");
+                if(SessionBusy) { Status("请先结束当前配对或连接。"); return; }
+                target.Clear();
+                await main.JoinLegacyInvitationAsync(legacy);
             }
-            else
+            else if (input.Link is { } link && link.Fragment.StartsWith("#invite=",StringComparison.Ordinal))
+                await UseImported(link);
+            else if (input.Code is not null || input.Link is not null)
             {
-                var info=BrowserInvitation.Parse(invite);
-                if (info.Type=="answer" && attempt?.Manual?.Id!=info.Id)
-                { Status("请把应答粘贴回创建邀请的工作台。"); return; }
-                if (info.Type=="offer" && SessionBusy)
-                { Status("请先结束当前配对或连接，再接受新的邀请。"); return; }
-                pendingLink=invite;
-                imported.Content=info.Type=="answer" ? "使用此应答" : "接受此邀请";
-                Status($"已导入「{info.Name}」的{(info.Type=="answer" ? "应答" : "邀请")}，确认后再继续。");
+                if(SessionBusy) { Status("请先结束当前配对或连接。"); return; }
+                await Cloud(false,input.Code ?? input.Link!.Fragment[6..],probeLegacy:input.Kind==PairingTargetKind.Code);
             }
-            Refresh();
         }
         catch(FormatException ex) { Status(ex.Message); }
     }
     private void Paste()
     {
-        try { Import(WebInvitationLink.Parse(Clipboard.GetText())); }
+        try
+        {
+            var value = Clipboard.GetText();
+            if (string.IsNullOrWhiteSpace(value)) { Status("剪贴板没有可加入的配对信息。"); return; }
+            _ = PairingTarget.Parse(value);
+            target.Text=value.Trim();
+            target.Focus();
+            target.CaretIndex=0;
+            Status("已粘贴邀请，确认来源后点击「加入」。");
+        }
         catch(FormatException ex) { Status(ex.Message); }
         catch(ExternalException) { Status("剪贴板正被占用，请重试。"); }
+        Refresh();
     }
 
     private Attempt Begin(bool host)
     {
-        if(SessionBusy) throw new InvalidOperationException("请先结束当前连接。");
-        var current=new Attempt(new BrowserRtc(host));
+        if(SessionBusy || !main.LegacyIdle) throw new InvalidOperationException("请先结束当前配对或连接。");
+        var current=new Attempt(host);
         attempt=current;
-        pendingLink=null;
-        Status("正在准备 WebRTC 直连…");
+        Status("正在准备配对…");
         Refresh();
         return current;
     }
 
-    private async Task Cloud(bool host)
+    private async Task Cloud(bool host,string? shortCode = null,bool probeLegacy = false)
     {
         Attempt? current=null;
         try
         {
-            string? shortCode=host ? null : PairingService.NormalizeCode(code.Text);
             current=Begin(host);
             var ct=current.Lifetime.Token;
             string name=BrowserInvitation.NameFor(device.Text);
-            current.Ticket=host ? await signaling.CreateAsync(name,await current.Rtc.LocalDescriptionAsync(true,ct),ct)
-                : await signaling.JoinAsync(name,shortCode!,ct);
+            if(host)
+                current.Ticket=await signaling.CreateAsync(name,await current.Rtc.LocalDescriptionAsync(true,ct),ct);
+            else
+            {
+                var match=await signaling.MatchCodeAsync(name,shortCode!,
+                    probeLegacy ? token => main.ResolveLegacyCodeAsync(shortCode!,Status,token) : null,ct);
+                if (match.Legacy is { } legacy)
+                {
+                    await Finish(current);
+                    current=null;
+                    if (closed) return;
+                    target.Clear();
+                    await main.JoinLegacyCodeAsync(legacy);
+                    return;
+                }
+                current.Ticket=match.Ticket ?? throw new IOException("配对服务未返回有效邀请。");
+            }
             current.OwnsTicket=true;
             if(host) OfferLink(WebInvitationLink.Workspace+"#code="+current.Ticket.Code,true);
             Status(host ? $"等待对方加入 · {current.Ticket.Code}（5 分钟内有效）" : "等待对方允许连接…");
@@ -327,14 +350,12 @@ internal sealed class NativeTransferWindow : Window
             }
         }
     }
-    private async Task UseImported()
+    private async Task UseImported(Uri link)
     {
-        if(pendingLink is null) return;
         Attempt? current=null;
         try
         {
-            var invite=BrowserInvitation.Parse(pendingLink);
-            pendingLink=null;
+            var invite=BrowserInvitation.Parse(link);
             if(invite.Type=="answer")
             {
                 if(attempt?.Manual?.Id!=invite.Id) throw new IOException("此应答不属于当前邀请。");
@@ -350,6 +371,7 @@ internal sealed class NativeTransferWindow : Window
                 OfferLink((invite with { Type="answer",Name=BrowserInvitation.NameFor(device.Text),Sdp=answer }).Link());
                 Status("把应答链接发回对方，等待建立直连。");
             }
+            target.Clear();
             await Connect(current,invite.Name,keepLink:invite.Type=="offer");
         }
         catch(Exception ex) when(Expected(ex)) { if(!closed) Status(Message(ex)); }
@@ -362,7 +384,12 @@ internal sealed class NativeTransferWindow : Window
         await transfers.AttachAsync(current.Rtc,current.Lifetime.Token,keepLink ? TimeSpan.FromMinutes(5) : null);
         current.Attached=true;
         string? family=current.Rtc.AddressFamilyLabel();
-        Status($"已与「{name ?? "对方设备"}」建立{(family is null ? "" : " "+family+" ")}加密直连。");
+        peerName = string.IsNullOrWhiteSpace(name) ? "对方设备" : name;
+        channel = family is null ? "WebRTC · 加密直连" : family + " · WebRTC 加密直连";
+        target.Clear();
+        Status($"已与「{peerName}」建立加密直连。");
+        Refresh();
+        main.ShowWorkspaceAfterPairing();
     }
     private async Task Finish(Attempt current)
     {
@@ -370,7 +397,7 @@ internal sealed class NativeTransferWindow : Window
         attempt=null; approval=null;
         current.Lifetime.Cancel();
         current.Lifetime.Dispose();
-        if(!current.Attached) current.Rtc.Dispose();
+        if(!current.Attached) current.DisposeRtc();
         if(!closed) OfferLink(null);
         if(current.OwnsTicket && current.Ticket is not null)
         {
@@ -379,13 +406,14 @@ internal sealed class NativeTransferWindow : Window
             catch(Exception ex) when(Expected(ex)) { }
         }
     }
-    private void Stop()
+    internal void Stop()
     {
         if(attempt is { } current) current.Lifetime.Cancel();
-        else transfers.Disconnect();
+        else if(Connected || sending is not null) transfers.Disconnect();
+        else main.StopLegacyConnection();
     }
 
-    private async Task PrepareAndSend(string[] paths) => await RunSending(async token =>
+    internal async Task PrepareAndSend(string[] paths) => await RunSending(async token =>
     {
         foreach(var path in paths)
         {
@@ -485,6 +513,7 @@ internal sealed class NativeTransferWindow : Window
             incomingList.Children.Add(label);
             ui=(label,Actions(incomingList));
             incoming[row.Id]=ui;
+            if (row.Status=="waiting") main.ToastMessage($"收到文件邀请：{row.Name}");
         }
         var stage=row.Status switch { "waiting"=>"等待接收","receiving"=>"接收中","checking"=>"正在校验","done"=>"已完成",
             "interrupted"=>"已中断","canceled"=>"已取消",_=>"失败" };
@@ -513,7 +542,14 @@ internal sealed class NativeTransferWindow : Window
     private void Save(BrowserIncoming row)
     {
         var picker=new SaveFileDialog { FileName=row.Kind=="text" ? row.Name+".txt" : row.Name, OverwritePrompt=true };
-        try { if(picker.ShowDialog(this)==true) File.Copy(row.Path,picker.FileName,true); }
+        try
+        {
+            if(picker.ShowDialog(main)==true)
+            {
+                File.Copy(row.Path,picker.FileName,true);
+                main.RecordReceived(row.Id,picker.FileName,row.Size);
+            }
+        }
         catch(Exception ex) when(Expected(ex)) { Status(Message(ex)); }
     }
     private void Copy(BrowserIncoming row)
@@ -549,20 +585,12 @@ internal sealed class NativeTransferWindow : Window
         ex is HttpRequestException ? "无法访问网页配对服务，可改用手动邀请。" :
         ex is DllNotFoundException or TypeInitializationException ? "无法启动原生 WebRTC。请重新安装当前版本。" : ex.Message;
 
-    protected override void OnClosing(CancelEventArgs e)
-    {
-        if(SessionBusy && Application.Current is App { Quitting:false } &&
-            MessageBox.Show(this,"关闭会结束当前跨平台配对或传输。仍要关闭吗？",Title,
-                MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)!=MessageBoxResult.Yes) e.Cancel=true;
-        base.OnClosing(e);
-    }
-    protected override void OnClosed(EventArgs e)
+    public void Dispose()
     {
         bool busy=SessionBusy;
-        closed=true; sending?.Cancel(); Stop();
+        closed=true; sending?.Cancel(); attempt?.Lifetime.Cancel();
         transfers.Dispose();
         if(!busy) RemoveStaging(directory);
-        base.OnClosed(e);
     }
 
     private static void PruneStaging(string root)

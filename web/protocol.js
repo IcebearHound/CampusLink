@@ -10,6 +10,25 @@ export const maxImage = 12 * MiB;
 export const packet = 16 * 1024;
 export const windowBytes = 16 * packet;
 export const codePattern = /^[0-9A-HJKMNP-TV-Z]{8}$/;
+export function pairingTarget(value, base) {
+  const input = value.trim();
+  if (input.length > 46000) throw new Error("内容太长，请只粘贴一条配对链接或配对码。");
+  const code = input.toUpperCase().replace(/[\s-]/g,"").replace(/O/g,"0").replace(/[IL]/g,"1");
+  if (codePattern.test(code)) return { code };
+  if (/campuslink:\/\/|^CL1\||\/pair\/#/i.test(input))
+    throw new Error("这是旧版 Windows 专用邀请。请让对方在「设备」中创建新的配对。");
+  const matches = Array.from(input.matchAll(/(?:^|[^a-z0-9:/%?=+._@-])(https?:\/\/[^\s<>()\[\]{}"'“”‘’〈〉《》，。；！？、]+)/gi),m=>m[1]);
+  if (matches.length !== 1) throw new Error("请输入 8 位配对码，或粘贴一条完整的 CampusLink 链接。");
+  const url = new URL(matches[0].replace(/[.,;]+$/,""));
+  const here = new URL("./",base);
+  const official = url.origin === "https://icebearhound.github.io" && url.pathname === "/CampusLink/";
+  if (!(official || url.origin === here.origin && url.pathname === here.pathname) || url.username || url.password || url.search)
+    throw new Error("请粘贴 CampusLink 的配对链接。");
+  if (url.hash.startsWith("#code=") && codePattern.test(url.hash.slice(6))) return { code:url.hash.slice(6) };
+  const invite = parseInvite(url.href);
+  if (!invite) throw new Error("邀请无效或已过期，请让对方重新发送。");
+  return { invite, link:url.href };
+}
 export const idPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export function addressFamily(local, remote) {
   const v6 = s => typeof s === "string" && s.includes(":") && /^[\da-f:]+$/i.test(s);

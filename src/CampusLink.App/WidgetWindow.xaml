@@ -25,7 +25,7 @@
     <DockPanel>
      <Button DockPanel.Dock="Right" Style="{StaticResource Primary}" Content="选择" Click="Pick" Padding="11,4" MinHeight="29"/>
      <StackPanel VerticalAlignment="Center"><TextBlock Text="拖入文件发送" FontWeight="SemiBold" Foreground="{DynamicResource Accent}"/>
-      <TextBlock Text="{Binding PeerName}" Style="{StaticResource Low}" FontSize="11" TextTrimming="CharacterEllipsis" Margin="0,3,7,0"/></StackPanel>
+      <TextBlock x:Name="WidgetPeer" Style="{StaticResource Low}" FontSize="11" TextTrimming="CharacterEllipsis" Margin="0,3,7,0"/></StackPanel>
     </DockPanel>
    </Border>
    <Grid Grid.Row="2">

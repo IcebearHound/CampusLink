@@ -38,13 +38,7 @@ internal sealed class PairingService(Uri origin)
 
     public Uri Qr(PairingTicket t) => new(origin, "pair/#" + t.Qr);
 
-    public static string NormalizeCode(string value)
-    {
-        const string alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-        var code = new string(value.ToUpperInvariant().Where(c => !char.IsWhiteSpace(c) && c != '-').ToArray())
-            .Replace('O', '0').Replace('I', '1').Replace('L', '1');
-        return code.Length == 8 && code.All(alphabet.Contains) ? code : throw new FormatException("请输入监听端显示的 8 位配对码。");
-    }
+    public static string NormalizeCode(string value) => PairingTarget.NormalizeCode(value);
 
     public Task<PairingTicket> CreateAsync(RelayState state, bool hosting, CancellationToken ct)
     {
