@@ -1,0 +1,136 @@
+using System.ComponentModel;
+using System.Windows.Media;
+using Forms = System.Windows.Forms;
+
+namespace CampusLink.App;
+
+public partial class App : Application
+{
+    private Profile? profile;
+    private RelayState? state;
+    private MainWindow? main;
+    private WidgetWindow? widget;
+    private Forms.NotifyIcon? tray;
+    private Mutex? instance;
+    private bool ownsInstance;
+    internal bool Quitting { get; private set; }
+
+    protected override void OnStartup(StartupEventArgs e)
+    {
+        base.OnStartup(e);
+        try
+        {
+            var i = Array.IndexOf(e.Args, "--profile");
+            string? sandbox = i >= 0 && i + 1 < e.Args.Length ? Path.GetFullPath(e.Args[i + 1]) : null;
+            if (sandbox is null)
+            {
+                instance = new(false, @"Local\CampusLink.Desktop");
+                try { ownsInstance = instance.WaitOne(0); }
+                catch (AbandonedMutexException) { ownsInstance = true; }
+                if (!ownsInstance)
+                { MessageBox.Show("CampusLink 已在运行，可从系统托盘打开。", "CampusLink"); Shutdown(); return; }
+            }
+            profile = new Profile(sandbox);
+            state = new RelayState(profile, Dispatcher);
+            Theme(state.LightTheme);
+            state.PropertyChanged += ThemeChanged;
+            main = new MainWindow(state);
+            MainWindow = main;
+            CreateTray();
+            if (!e.Args.Contains("--tray")) main.Show();
+            else
+            {
+                // Create the HWND and clipboard listener even when the window starts hidden.
+                _ = new System.Windows.Interop.WindowInteropHelper(main).EnsureHandle();
+            }
+            if (state.Options.WidgetShown && !e.Args.Contains("--tray")) ShowWidget();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException or System.Text.Json.JsonException)
+        {
+            MessageBox.Show("本地设置或设备身份无法读取。请备份本地 CampusLink 配置，再重新启动。\n" + ex.GetType().Name,
+                "CampusLink 无法启动", MessageBoxButton.OK, MessageBoxImage.Warning);
+            Shutdown(1);
+        }
+    }
+
+    private void ThemeChanged(object? sender, PropertyChangedEventArgs e)
+    { if (e.PropertyName == nameof(RelayState.LightTheme) && state is not null) Theme(state.LightTheme); }
+
+    private void Theme(bool light)
+    {
+        string[] keys = ["Bg", "Rail", "Panel", "Inset", "Hover", "Line", "Ink", "Soft", "Accent", "AccentInk", "Tint", "Warn"];
+        string[] lightValues = ["#EEf3f3", "#F8FBFB", "#FFFFFF", "#F4F8F8", "#E4EEEC", "#CCDAD8", "#172A2B", "#486264", "#0B664C", "#FFFFFF", "#E1F0EA", "#9D3928"];
+        for (int i = 0; i < keys.Length; i++)
+            if (light) Resources[keys[i]] = new SolidColorBrush((Color)ColorConverter.ConvertFromString(lightValues[i]));
+            else Resources.Remove(keys[i]);
+    }
+
+    private void CreateTray()
+    {
+        using var source = GetResourceStream(new Uri("Assets/CampusLink.ico", UriKind.Relative))!.Stream;
+        tray = new Forms.NotifyIcon { Icon = new System.Drawing.Icon(source), Text = "CampusLink", Visible = true };
+        var menu = new Forms.ContextMenuStrip();
+        menu.Items.Add("打开 CampusLink", null, (_, _) => Dispatcher.Invoke(ShowMain));
+        menu.Items.Add("显示 / 隐藏小组件", null, (_, _) => Dispatcher.Invoke(() => { if (widget?.IsVisible == true) HideWidget(); else ShowWidget(); }));
+        menu.Items.Add("退出", null, (_, _) => Dispatcher.Invoke(Quit));
+        tray.ContextMenuStrip = menu;
+        tray.DoubleClick += (_, _) => Dispatcher.Invoke(ShowMain);
+    }
+
+    internal void ShowMain()
+    {
+        if (main is null) return;
+        main.Show();
+        if (main.WindowState == WindowState.Minimized) main.WindowState = WindowState.Normal;
+        main.Activate();
+    }
+
+    internal void ShowWidget()
+    {
+        if (state is null || main is null) return;
+        widget ??= new(state, main);
+        widget.Show();
+        widget.Activate();
+        state.Options.WidgetShown = true;
+        state.Save();
+    }
+
+    internal void HideWidget()
+    {
+        widget?.Hide();
+        if (state is not null) { state.Options.WidgetShown = false; state.Save(); }
+    }
+
+    internal Window PromptOwner()
+    {
+        if (main is { IsVisible: true, WindowState: not WindowState.Minimized }) return main;
+        if (widget is { IsVisible: true }) return widget;
+        ShowMain();
+        return main!;
+    }
+
+    internal void WidgetNotice(string message)
+    {
+        if (widget?.IsVisible == true) widget.Notice(message);
+        else tray?.ShowBalloonTip(3500, "CampusLink", message.Length > 210 ? message[..210] : message, Forms.ToolTipIcon.Info);
+    }
+
+    internal void Quit()
+    {
+        if (Quitting) return;
+        if (state?.HasActive == true && main?.Prompt("退出 CampusLink？", "正在传输的文件会中断。接收端保留尚未完成的数据。",
+            [("继续传输", 0), ("退出", 1)]) != 1) return;
+        Quitting = true;
+        state?.Shutdown();
+        Dispatcher.BeginInvoke(new Action(() => Shutdown()));
+    }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        if (tray is not null) { tray.Visible = false; tray.Icon?.Dispose(); tray.Dispose(); }
+        profile?.Identity.Dispose();
+        if (ownsInstance) instance?.ReleaseMutex();
+        instance?.Dispose();
+        base.OnExit(e);
+    }
+}

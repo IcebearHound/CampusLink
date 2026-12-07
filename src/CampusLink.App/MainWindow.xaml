@@ -1,0 +1,153 @@
+<Window x:Class="CampusLink.App.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
+ Title="CampusLink" Icon="Assets/CampusLink.ico" Width="1070" Height="735" MinWidth="850" MinHeight="620"
+ WindowStyle="None" ResizeMode="CanResize" WindowStartupLocation="CenterScreen" Background="{DynamicResource Bg}" Foreground="{DynamicResource Ink}"
+ FontFamily="{StaticResource BodyFont}" UseLayoutRounding="True" PreviewKeyDown="Hotkeys">
+ <shell:WindowChrome.WindowChrome><shell:WindowChrome CaptionHeight="0" ResizeBorderThickness="7" GlassFrameThickness="0" CornerRadius="10"/></shell:WindowChrome.WindowChrome>
+ <Grid>
+  <Grid.RowDefinitions><RowDefinition Height="56"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+  <Border Background="{DynamicResource Rail}" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1" MouseLeftButtonDown="MoveWindow">
+   <Grid Margin="21,0,8,0">
+    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" IsHitTestVisible="False">
+     <Image Source="Assets/CampusLink.ico" Width="30" Height="30" Margin="0,0,10,0"/>
+     <TextBlock Text="CampusLink" FontSize="19" FontWeight="SemiBold" VerticalAlignment="Center"/>
+     <TextBlock Text=" /  DIRECT" Style="{StaticResource Eyebrow}" Margin="9,2,0,0" VerticalAlignment="Center"/>
+    </StackPanel>
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+     <Button Style="{StaticResource Quiet}" Content="⊞  小组件" Click="ShowWidget" ToolTip="打开小组件 · Ctrl+Shift+W" Margin="0,0,7,0"/>
+     <Button Style="{StaticResource Chrome}" Content="−" Click="Minimize" AutomationProperties.Name="最小化"/>
+     <Button Style="{StaticResource Chrome}" Content="□" Click="Maximize" AutomationProperties.Name="最大化或还原"/>
+     <Button Style="{StaticResource Chrome}" Content="×" Click="CloseWindow" AutomationProperties.Name="关闭窗口"/>
+    </StackPanel>
+   </Grid>
+  </Border>
+  <Grid Grid.Row="1">
+   <Grid.ColumnDefinitions><ColumnDefinition Width="178"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+   <Border Background="{DynamicResource Rail}" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,1,0" Padding="15,29,15,18">
+    <DockPanel>
+     <StackPanel DockPanel.Dock="Bottom">
+      <Border Background="{DynamicResource Inset}" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="10" Padding="11">
+       <StackPanel><TextBlock Text="本机" Style="{StaticResource Low}"/>
+        <TextBlock Text="{Binding Machine}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" Margin="0,5,0,0" ToolTip="{Binding Machine}"/>
+       </StackPanel>
+      </Border>
+      <TextBlock Text="CAMPUSLINK   /   0.1" Style="{StaticResource Eyebrow}" Margin="4,14,0,0"/>
+     </StackPanel>
+     <StackPanel>
+      <TextBlock Text="导航" Style="{StaticResource Low}" Margin="4,0,0,12"/>
+      <RadioButton x:Name="WorkNav" Style="{StaticResource Nav}" GroupName="Primary" Content="▤    工作台" Tag="Workspace" Click="Navigate" IsChecked="True"/>
+      <RadioButton x:Name="ConnectNav" Style="{StaticResource Nav}" GroupName="Primary" Content="⊡    设备" Tag="Connect" Click="Navigate"/>
+      <RadioButton x:Name="ClipNav" Style="{StaticResource Nav}" GroupName="Primary" Content="▣    剪贴板" Tag="Clipboard" Click="Navigate"/>
+      <RadioButton x:Name="SettingsNav" Style="{StaticResource Nav}" GroupName="Primary" Content="⚙    设置" Tag="Settings" Click="Navigate"/>
+     </StackPanel>
+    </DockPanel>
+   </Border>
+   <ScrollViewer x:Name="PageScroll" Grid.Column="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+    <StackPanel Margin="30,25,30,28" MaxWidth="1190">
+     <DockPanel Margin="0,0,0,21">
+      <Border DockPanel.Dock="Right" CornerRadius="20" Padding="11,6" VerticalAlignment="Center" Background="{DynamicResource Inset}" BorderBrush="{DynamicResource Line}" BorderThickness="1">
+       <StackPanel Orientation="Horizontal">
+        <Ellipse Width="7" Height="7" Margin="0,0,7,0" VerticalAlignment="Center">
+         <Ellipse.Style><Style TargetType="Ellipse"><Setter Property="Fill" Value="{DynamicResource Soft}"/>
+          <Style.Triggers><DataTrigger Binding="{Binding Connected}" Value="True"><Setter Property="Fill" Value="{DynamicResource Accent}"/></DataTrigger></Style.Triggers>
+         </Style></Ellipse.Style>
+        </Ellipse>
+        <TextBlock Text="{Binding Status}" Style="{StaticResource Low}"/>
+       </StackPanel>
+      </Border>
+      <TextBlock Text="{Binding PageTitle}" FontSize="32" FontWeight="SemiBold"/>
+     </DockPanel>
+     <StackPanel x:Name="WorkspacePage">
+      <Grid>
+       <Grid.ColumnDefinitions><ColumnDefinition Width="1.65*"/><ColumnDefinition Width="15"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+       <Border x:Name="DropArea" CornerRadius="18" Background="{StaticResource Hero}" BorderBrush="#4B7167" BorderThickness="1"
+        AllowDrop="True" DragOver="OverFiles" DragLeave="LeaveFiles" Drop="DropFiles" ClipToBounds="True" MinHeight="205">
+        <Grid>
+         <Viewbox Stretch="Uniform" Width="252" HorizontalAlignment="Right" Margin="0,0,-56,0" Opacity=".47" IsHitTestVisible="False">
+          <Canvas Width="250" Height="230">
+           <Path Stroke="#5A9B88" StrokeThickness="1" Fill="#163830" Data="M 120,18 L 220,73 220,177 120,231 20,177 20,73 Z"/>
+           <Path Stroke="#75B8A2" StrokeThickness="1" Data="M 120,43 L 195,84 195,164 120,205 45,164 45,84 Z M 120,67 L 172,96 172,151 120,180 68,151 68,96 Z M 120,18 L 120,231 M 20,73 L 220,177 M 20,177 L 220,73"/>
+           <Path Stroke="#B4FFDC" StrokeThickness="3" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Data="M 111,90 L 146,110 146,147 115,165 M 129,82 L 94,102 94,139 125,157"/>
+           <Ellipse Canvas.Left="115" Canvas.Top="119" Width="10" Height="10" Fill="#C1FFE2"/>
+           <Ellipse Canvas.Left="41" Canvas.Top="80" Width="8" Height="8" Fill="#84C9AE"/>
+           <Ellipse Canvas.Left="191" Canvas.Top="160" Width="8" Height="8" Fill="#84C9AE"/>
+          </Canvas>
+         </Viewbox>
+         <StackPanel Margin="22,20" VerticalAlignment="Center">
+          <TextBlock Text="01  /  DIRECT DROP" Style="{StaticResource Eyebrow}" Foreground="#ABDBCB"/>
+          <TextBlock Text="发送文件" FontSize="25" FontWeight="SemiBold" Foreground="#F1FFF9" Margin="0,9,0,4"/>
+          <TextBlock Text="拖入文件或文件夹，直接发给对端。" Foreground="#BED8D0" TextWrapping="Wrap" FontSize="13" Margin="0,0,0,16"/>
+          <WrapPanel>
+           <Button Style="{StaticResource Primary}" Content="＋  选择文件" Click="PickFiles" Margin="0,0,8,4" ToolTip="选择文件 · Ctrl+O"/>
+           <Button Content="选择文件夹" Click="PickFolder" Background="#152A26" Foreground="#E1F7EF" BorderBrush="#64877D" Margin="0,0,0,4"/>
+          </WrapPanel>
+         </StackPanel>
+        </Grid>
+       </Border>
+       <Border Grid.Column="2" Style="{StaticResource Card}">
+        <DockPanel>
+         <Button DockPanel.Dock="Bottom" Click="GoConnect" Content="{Binding ConnectionAction}" HorizontalAlignment="Left" Margin="0,11,0,0"/>
+         <StackPanel>
+          <TextBlock Text="02  /  PEER" Style="{StaticResource Eyebrow}"/>
+          <TextBlock Text="{Binding PeerName}" Style="{StaticResource Heading}" TextWrapping="Wrap" MaxHeight="54" Margin="0,10,0,7"/>
+          <TextBlock Text="{Binding Channel}" FontSize="12" Foreground="{DynamicResource Accent}"/>
+          <TextBlock Text="{Binding Detail}" Style="{StaticResource Low}" TextWrapping="Wrap" MaxHeight="42" Margin="0,9,0,0" ToolTip="{Binding Detail}"/>
+         </StackPanel>
+        </DockPanel>
+       </Border>
+      </Grid>
+      <DockPanel Margin="2,23,0,10">
+       <Button DockPanel.Dock="Right" Content="取消全部" Click="CancelAll" IsEnabled="{Binding HasActive}" Style="{StaticResource Quiet}" Padding="9,4"/>
+       <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+        <TextBlock Text="传输活动" Style="{StaticResource Heading}"/>
+        <TextBlock Text="{Binding TransferCount}" Style="{StaticResource Low}" VerticalAlignment="Center" Margin="11,2,0,0"/>
+       </StackPanel>
+      </DockPanel>
+      <Border Style="{StaticResource Card}" Padding="0" MinHeight="181">
+       <Grid>
+        <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Margin="20,25" Visibility="{Binding HasTransfers, Converter={StaticResource Hidden}}">
+         <Border Background="{DynamicResource Tint}" CornerRadius="12" Width="42" Height="42" Margin="0,0,0,10">
+          <TextBlock Text="⇄" FontSize="22" Foreground="{DynamicResource Accent}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+         </Border>
+         <TextBlock Text="还没有传输" FontWeight="SemiBold" FontSize="14" HorizontalAlignment="Center"/>
+         <TextBlock Text="发送或接收文件后，进度会显示在这里。" Style="{StaticResource Low}" Margin="0,5,0,0" HorizontalAlignment="Center"/>
+        </StackPanel>
+        <ItemsControl ItemsSource="{Binding Transfers}" Visibility="{Binding HasTransfers, Converter={StaticResource Visible}}" Margin="3">
+         <ItemsControl.ItemTemplate><DataTemplate>
+          <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1" Padding="12,10">
+           <Grid>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="44"/><ColumnDefinition Width="2*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <Border Width="34" Height="34" HorizontalAlignment="Left" CornerRadius="8" Background="{DynamicResource Tint}">
+             <TextBlock Text="{Binding Direction}" FontSize="18" Foreground="{DynamicResource Accent}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,12,0">
+             <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Name}" FontWeight="SemiBold" FontSize="13"/>
+             <TextBlock Text="{Binding Subline}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Subline}" Style="{StaticResource Low}" FontSize="12" Margin="0,3,0,0"/>
+            </StackPanel>
+            <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="0,0,12,0">
+             <DockPanel Margin="0,0,0,5"><TextBlock DockPanel.Dock="Right" Text="{Binding ProgressLabel}" Style="{StaticResource Low}" FontSize="11"/>
+              <TextBlock Text="{Binding State}" Style="{StaticResource Low}" FontSize="12" TextTrimming="CharacterEllipsis"/></DockPanel>
+             <ProgressBar Value="{Binding Percent, Mode=OneWay}" Maximum="100"/>
+            </StackPanel>
+            <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
+             <Button Content="取消" Click="CancelOne" Tag="{Binding Id}" Visibility="{Binding Active, Converter={StaticResource Visible}}"/>
+             <Button Content="继续 / 重试" Click="RetryOne" Tag="{Binding Id}" Visibility="{Binding CanRetry, Converter={StaticResource Visible}}"/>
+             <Button Content="显示文件" Click="LocateOne" Tag="{Binding Local}" Visibility="{Binding CanOpen, Converter={StaticResource Visible}}"/>
+            </StackPanel>
+           </Grid>
+          </Border>
+         </DataTemplate></ItemsControl.ItemTemplate>
+        </ItemsControl>
+       </Grid>
+      </Border>
+     </StackPanel>
+     <ContentControl x:Name="OtherPage" Visibility="Collapsed"/>
+    </StackPanel>
+   </ScrollViewer>
+  </Grid>
+  <Border x:Name="Toast" Grid.Row="1" Background="{DynamicResource Tint}" BorderBrush="{DynamicResource Accent}" BorderThickness="1" CornerRadius="10"
+   Padding="15,11" Margin="18" MaxWidth="510" HorizontalAlignment="Right" VerticalAlignment="Bottom" Visibility="Collapsed" IsHitTestVisible="False">
+   <TextBlock x:Name="ToastText" TextWrapping="Wrap" FontSize="13"/>
+  </Border>
+ </Grid>
+</Window>
