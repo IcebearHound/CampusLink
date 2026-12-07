@@ -2,7 +2,8 @@
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
  Title="CampusLink 小组件" Icon="Assets/CampusLink.ico" Width="347" Height="406" WindowStyle="None" ResizeMode="NoResize"
  AllowsTransparency="True" Background="Transparent" Foreground="{DynamicResource Ink}" ShowInTaskbar="False" Topmost="{Binding WidgetPinned, Mode=OneWay}"
- WindowStartupLocation="Manual" FontFamily="{StaticResource BodyFont}" UseLayoutRounding="True">
+ WindowStartupLocation="Manual" FontFamily="{StaticResource BodyFont}" UseLayoutRounding="True"
+ PreviewMouseMove="FileMove" PreviewMouseLeftButtonUp="FileUp">
  <Border CornerRadius="17" Background="{DynamicResource Bg}" BorderBrush="{DynamicResource Line}" BorderThickness="1">
   <Grid Margin="15,11,15,13">
    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
@@ -45,7 +46,7 @@
      <ItemsControl ItemsSource="{Binding Received}">
       <ItemsControl.ItemTemplate><DataTemplate>
        <Border Background="{DynamicResource Panel}" CornerRadius="8" Padding="9,7" Margin="0,0,0,5" Cursor="Hand"
-        ToolTip="{Binding Local}" PreviewMouseLeftButtonDown="FileDown" PreviewMouseMove="FileMove">
+        ToolTip="{Binding Local}" PreviewMouseLeftButtonDown="FileDown">
         <Border.ContextMenu><ContextMenu><MenuItem Header="在资源管理器中显示" Click="LocateMenu" Tag="{Binding Local}"/>
          <MenuItem Header="复制路径" Click="CopyMenu" Tag="{Binding Local}"/></ContextMenu></Border.ContextMenu>
         <DockPanel>

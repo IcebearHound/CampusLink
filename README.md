@@ -32,6 +32,6 @@ dotnet run --project tests/CampusLink.Smoke -c Release -- --large
 ./scripts/package.ps1
 ~~~
 
-套件在本机 IPv6 回环运行两个 TLS 端点，检查双向通信、文件安全、取消和从非零偏移续传。加上 `--large` 验证 1 GiB 文件；需要约 2 GiB 可用空间。便携包输出到 `artifacts/`。Windows 自托管剪贴板、校园网络准入与目标应用拖放兼容性，须在实际使用环境中确认。
+套件在本机 IPv6 回环运行两个 TLS 端点，检查双向通信、文件安全、取消和从非零偏移续传。加上 `--large` 验证 1 GiB 文件；需要约 2 GiB 可用空间。便携包输出到 `artifacts/`。跨设备的 Windows 系统剪贴板、校园网络准入与目标应用拖放兼容性，须在实际使用环境中确认。
 
 **当前为预览版。** x64 便携包未做代码签名。校园网跨设备直连受 IPv6 路由和入站策略约束。
