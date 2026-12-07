@@ -1,0 +1,13 @@
+{
+  "name": "campuslink-pairing",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "dev": "npm run build && wrangler dev",
+    "deploy": "npm run build && wrangler deploy",
+    "test": "node --test smoke.test.mjs"
+  },
+  "dependencies": { "jsqr": "1.4.0" },
+  "devDependencies": { "wrangler": "4.171.1" }
+}

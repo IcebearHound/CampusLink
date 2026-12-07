@@ -7,3 +7,6 @@ artifacts/
 *.key
 *.partial
 *.local.json
+node_modules/
+.wrangler/
+cloud/pairing/site/

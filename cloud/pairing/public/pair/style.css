@@ -1,0 +1,15 @@
+:root{color-scheme:dark;font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;color:#edf9f4;background:#0f171d;font-size:16px}
+*{box-sizing:border-box}body{margin:0;min-height:100svh;background:radial-gradient(at 95% 0%,#223c38 0%,#0f171d 56%);padding:max(2.2rem,env(safe-area-inset-top)) 1.25rem 2rem}
+main{max-width:29rem;margin:auto} .brand{display:flex;align-items:center;gap:.65rem;font-weight:750;letter-spacing:-.02em}
+.brand i{background:#a7f6d1;color:#112a23;display:grid;place-items:center;width:2.1rem;height:2.1rem;border-radius:.65rem;font:700 1.45rem system-ui}
+.eyebrow{font:700 .75rem ui-monospace,monospace;letter-spacing:.12em;color:#a7f6d1;margin-top:2.5rem}
+h1{font-size:clamp(1.9rem,8vw,2.65rem);line-height:1.1;margin:.9rem 0 .65rem;letter-spacing:-.045em}
+p,footer,label,summary{line-height:1.55;color:#a9bfc2} p{margin:.4rem 0 1.2rem} button{border:0;background:#a7f6d1;color:#112a23;font:inherit;font-weight:740;border-radius:.8rem;padding:.85rem 1.1rem;min-height:2.8rem;cursor:pointer}
+button:focus-visible, input:focus-visible, summary:focus-visible{outline:2px solid #a7f6d1;outline-offset:3px}button:disabled{opacity:.52;cursor:wait}
+#camera,#send{width:100%}.quiet{background:transparent;color:#b8d2cf;width:100%;margin-top:.5rem}video{width:100%;margin-top:.8rem;aspect-ratio:4/3;object-fit:cover;border:1px solid #45635d;border-radius:1rem;background:#060b0c}
+details{margin-top:1rem;border:1px solid #39514d;background:#18242a;padding:.8rem 1rem;border-radius:1rem}summary{cursor:pointer;font-size:.92rem}.file{display:block;margin:.7rem 0;font-size:.9rem} .file input{display:block;margin:.35rem 0;color:#aec4c1;max-width:100%}
+.paste{display:flex;gap:.4rem;margin-top:.35rem}.paste input{flex:1;min-width:0;border:1px solid #516a64;border-radius:.6rem;padding:.5rem;color:#fff;background:#11191d;font:inherit}
+.peer{border:1px solid #3b5450;border-radius:.85rem;background:#18262a;padding:.8rem 1rem;margin-bottom:.6rem;overflow-wrap:anywhere}
+.peer small{display:block;color:#a9bfc2;margin-bottom:.2rem}.peer strong{font-size:1.1rem}
+#status{color:#ffc3ab;margin:1rem 0;min-height:1.3rem;font-size:.9rem}footer{border-top:1px solid #334845;padding-top:1rem;font-size:.78rem}
+[hidden]{display:none!important}

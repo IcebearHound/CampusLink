@@ -199,6 +199,7 @@ public partial class MainWindow : Window
         var alternatives = Actions(invite);
         Action(alternatives, "换新邀请", state.GenerateInvitation).ToolTip = "使先前的链接和口令失效";
         Action(alternatives, "复制旧版口令", () => CopyInvitation(true));
+        Action(invite, "配对码 / 二维码", () => OpenCloudPairing(true));
 
         var join = Card(pair, "加入设备", "从可信渠道收到邀请后，粘贴并连接。");
         Label(join, "配对链接或口令");
@@ -220,6 +221,9 @@ public partial class MainWindow : Window
         On(Action(inviteActions, "使用邀请连接", async () => await state.JoinAsync(true), true), nameof(state.CanJoinInvitation));
         var preview = BoundText(join, nameof(state.InvitationPreview));
         AutomationProperties.SetLiveSetting(preview, AutomationLiveSetting.Polite);
+        var cloudActions = Actions(join);
+        On(Action(cloudActions, "输入配对码", EnterCloudCode), nameof(state.CanStart));
+        On(Action(cloudActions, "显示加入二维码", () => OpenCloudPairing(false)), nameof(state.CanStart));
         Label(join, "已配对设备");
         On(Combo(join, "已配对设备", nameof(state.Devices), nameof(state.SelectedDevice), "Name"), nameof(state.CanStart));
         Label(join, "对端 IPv6 / 端口");
@@ -320,6 +324,8 @@ public partial class MainWindow : Window
         Action(localActions, "清除接收记录", () =>
         { if (Prompt("清除接收记录？", "保留已经收到的文件。", [("取消", 0), ("清除记录", 1)]) == 1) state.ClearReceived(); });
         Action(localActions, "清理未完成文件", CleanParts);
+        PairingServiceSettings(outer);
+        UpdateSettings(outer);
         return outer;
     }
 

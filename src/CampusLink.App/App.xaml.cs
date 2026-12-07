@@ -18,6 +18,11 @@ public partial class App : Application
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        if (e.Args is ["--maintenance", var install, var operation] && Guid.TryParseExact(operation, "N", out var job))
+        {
+            _ = RunUpdateHelperAsync(install, job);
+            return;
+        }
         try
         {
             var i = Array.IndexOf(e.Args, "--profile");
@@ -44,6 +49,11 @@ public partial class App : Application
                 _ = new System.Windows.Interop.WindowInteropHelper(main).EnsureHandle();
             }
             if (state.Options.WidgetShown && !e.Args.Contains("--tray")) ShowWidget();
+            main.BeginUpdateChecks();
+            if (e.Args.Length >= 3 && e.Args[0] is "--maintenance-probe" or "--maintenance-result" &&
+                Guid.TryParseExact(e.Args[1], "N", out Guid id) && int.TryParse(e.Args[2], out int helper))
+                Dispatcher.BeginInvoke(new Action(() => _ = FinishMaintenanceAsync(e.Args[0] == "--maintenance-probe", id, helper)),
+                    System.Windows.Threading.DispatcherPriority.ApplicationIdle);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException or System.Text.Json.JsonException)
         {
@@ -51,6 +61,43 @@ public partial class App : Application
                 "CampusLink 无法启动", MessageBoxButton.OK, MessageBoxImage.Warning);
             Shutdown(1);
         }
+    }
+
+    private async Task RunUpdateHelperAsync(string install, Guid id)
+    {
+        try { await Maintenance.RunHelperAsync(install, id); }
+        finally { Shutdown(); }
+    }
+
+    private async Task FinishMaintenanceAsync(bool probe, Guid id, int helper)
+    {
+        if (probe)
+        {
+            try
+            {
+                if (main is not { IsVisible: true, IsLoaded: true }) throw new IOException("更新后的窗口未能启动。");
+                Maintenance.ReadyForProbe(id);
+            }
+            catch (Exception ex) when (Maintenance.Expected(ex)) { Shutdown(2); return; }
+        }
+        try
+        {
+            var result = await Maintenance.CollectAsync(id, helper);
+            main?.RefreshMaintenance();
+            if (result is not null) state?.Say(result.Message);
+        }
+        catch (Exception ex) when (Maintenance.Expected(ex)) { state?.Say("更新后的暂存文件未能完全清理；当前程序仍可使用。"); }
+    }
+
+    internal bool RestartForUpdate(PreparedUpdate prepared)
+    {
+        if (Quitting || state is null || profile is null || state.HasActive) return false;
+        Maintenance.Start(prepared, profile.IsDefault ? null : profile.Root);
+        Quitting = true;
+        state.Options.LastUpdateCheck = DateTimeOffset.UtcNow;
+        state.Shutdown();
+        Dispatcher.BeginInvoke(new Action(() => Shutdown()));
+        return true;
     }
 
     private void ThemeChanged(object? sender, PropertyChangedEventArgs e)

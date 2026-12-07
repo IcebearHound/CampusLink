@@ -22,6 +22,10 @@ public sealed class Preferences
     public bool ClipImage { get; set; } = true;
     public bool ClipFiles { get; set; }
     public int ClipDirection { get; set; }
+    public string? PairingService { get; set; }
+    public bool AutoCheckUpdates { get; set; } = true;
+    public bool UpdatePrompts { get; set; } = true;
+    public DateTimeOffset? LastUpdateCheck { get; set; }
 }
 
 public sealed record HistoryEntry(Guid Id, string Local, long Size, DateTimeOffset At);

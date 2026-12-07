@@ -23,6 +23,8 @@ public sealed class RelayState : INotifyPropertyChanged
     private Peer? peer;
     private Transfer? transfer;
     private TcpListener? listener;
+    private sealed record CloudGrant(string Pin, DateTimeOffset Expires);
+    private CloudGrant? cloudGrant;
     private CancellationTokenSource? operation;
     private int remoteClip;
     private CancellationTokenSource? clipboardBatch;
@@ -59,6 +61,8 @@ public sealed class RelayState : INotifyPropertyChanged
     public bool CanStop => !CanStart;
     public bool CanInvite => IsListening && !Connected && operation is { IsCancellationRequested: false };
     public bool CanJoinInvitation => CanStart && inboundInvitation is not null;
+    public (string Address, int Port)? ListenEndpoint => CanInvite && listener?.LocalEndpoint is IPEndPoint ep
+        ? (ep.Address.ToString(), ep.Port) : null;
     public bool HasTransfers => Transfers.Count > 0;
     public bool HasReceived => Received.Count > 0;
     public bool HasActive => Transfers.Any(x => x.Active);
@@ -296,7 +300,27 @@ public sealed class RelayState : INotifyPropertyChanged
         catch (FormatException ex) { Say(ex.Message); }
     }
 
-    private async Task ConnectLoopAsync(Device target, string? secret)
+    public Task JoinCloudAsync(Device target) => CanStart ? ConnectLoopAsync(target, null, matched: true) : Task.CompletedTask;
+
+    public bool ExpectCloudPeer(string pin, DateTimeOffset expires)
+    {
+        if (!CanInvite || !Invitation.IsPin(pin) || expires <= DateTimeOffset.UtcNow) return false;
+        Volatile.Write(ref cloudGrant, new(pin, expires));
+        return true;
+    }
+
+    public void ClearCloudGrant() => Interlocked.Exchange(ref cloudGrant, null);
+
+    private Device? AuthorizeCloudPeer(string pin)
+    {
+        var grant = Volatile.Read(ref cloudGrant);
+        if (grant is null || grant.Pin != pin || grant.Expires <= DateTimeOffset.UtcNow ||
+            Interlocked.CompareExchange(ref cloudGrant, null, grant) != grant) return null;
+        // Peer calls this only after mutual TLS proves possession of the advertised certificate.
+        return new Device("已确认设备", pin, "", 0);
+    }
+
+    private async Task ConnectLoopAsync(Device target, string? secret, bool matched = false)
     {
         var cts = new CancellationTokenSource();
         operation = cts;
@@ -305,7 +329,7 @@ public sealed class RelayState : INotifyPropertyChanged
         {
             while (!cts.IsCancellationRequested)
             {
-                StatusTo(attempt == 0 ? (secret is null ? "正在连接" : "正在配对") : "正在重连",
+                StatusTo(attempt == 0 ? (matched ? "已匹配 · 正在直连" : secret is null ? "正在连接" : "正在配对") : "正在重连",
                     attempt == 0 ? $"[{target.Address}]:{target.Port}" : $"第 {attempt} 次重试 · [{target.Address}]:{target.Port}");
                 try
                 {
@@ -322,7 +346,7 @@ public sealed class RelayState : INotifyPropertyChanged
                 catch (Exception ex) when (NetworkError(ex))
                 {
                     if (cts.IsCancellationRequested) break;
-                    StatusTo(ex is AuthenticationException ? "验证失败" : "连接失败", Explain(ex));
+                    StatusTo(ex is AuthenticationException ? "验证失败" : matched ? "已匹配，无法直连" : "连接失败", Explain(ex));
                     if (attempt == 0 || secret is not null || ex is AuthenticationException || !Options.AutoReconnect)
                     { Say(Detail); break; }
                 }
@@ -347,7 +371,7 @@ public sealed class RelayState : INotifyPropertyChanged
                 {
                     var trusted = Devices.ToDictionary(x => x.Pin, StringComparer.OrdinalIgnoreCase);
                     var live = await Task.Run(() => Peer.AcceptAsync(client, profile.Identity, Machine,
-                        pin => trusted.GetValueOrDefault(pin), pairing,
+                        pin => trusted.GetValueOrDefault(pin) ?? AuthorizeCloudPeer(pin), pairing,
                         async (device, ct) => await ui.InvokeAsync(async () =>
                         {
                             HideInvitation();
@@ -447,6 +471,7 @@ public sealed class RelayState : INotifyPropertyChanged
     {
         if (operation is null) return;
         HideInvitation();
+        ClearCloudGrant();
         operation.Cancel();
         listener?.Stop();
         peer?.Close();

@@ -11,6 +11,8 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../CampusLink.Core/CampusLink.Core.csproj" />
+    <PackageReference Include="QRCoder" Version="1.9.0" />
     <Resource Include="Assets/CampusLink.ico" />
+    <None Update="pairing-service.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
