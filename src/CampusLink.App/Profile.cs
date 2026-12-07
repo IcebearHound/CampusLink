@@ -17,6 +17,8 @@ public sealed class Preferences
     public bool TrayOnClose { get; set; } = true;
     public bool WidgetPinned { get; set; } = true;
     public bool WidgetShown { get; set; }
+    public WidgetKey? WidgetShowShortcut { get; set; } = WidgetKey.ShowDefault;
+    public WidgetKey? WidgetPinShortcut { get; set; } = WidgetKey.PinDefault;
     public bool LightTheme { get; set; }
     public bool ClipText { get; set; } = true;
     public bool ClipImage { get; set; } = true;

@@ -17,7 +17,7 @@ public partial class MainWindow : Window
     private readonly RelayState state;
     private readonly DispatcherTimer toastClock;
     private readonly Dictionary<string, FrameworkElement> pages;
-    private WebTransferWindow? webTransfer;
+    private NativeTransferWindow? webTransfer;
     internal bool WebSessionBusy => webTransfer?.SessionBusy == true;
     private App Program => (App)Application.Current;
 
@@ -32,8 +32,8 @@ public partial class MainWindow : Window
         state.Notice += ToastMessage;
         SourceInitialized += (_, _) =>
         {
-            var source = (HwndSource)PresentationSource.FromVisual(this);
-            state.Bridge = new(source, state.Access, state.SendClipAsync, s => state.ClipboardNote = s);
+            if (HwndSource.FromHwnd(new WindowInteropHelper(this).Handle) is { } source)
+                state.Bridge = new(source, state.Access, state.SendClipAsync, s => state.ClipboardNote = s);
         };
         state.PairPrompt = (device, ct) => Task.FromResult(Prompt("允许此设备配对？",
             $"{device.Name} · {device.Address}\n\n请在对端确认以下指纹一致，再允许配对。\n{device.Pin}",
@@ -71,12 +71,12 @@ public partial class MainWindow : Window
     private void Navigate(object sender, RoutedEventArgs e)
     { if (sender is FrameworkElement { Tag: string name }) Switch(name); }
     private void GoConnect(object sender, RoutedEventArgs e) => Switch("Connect");
-    private void OpenWeb(object sender, RoutedEventArgs e) => ShowWebTransfer();
+    private void OpenCrossPlatformTransfer(object sender, RoutedEventArgs e) => ShowWebTransfer();
     private void ShowWebTransfer(Uri? invite = null)
     {
         if (webTransfer is null)
         {
-            webTransfer = new(state.DataDirectory, Icon);
+            webTransfer = new(this,state.DataDirectory);
             webTransfer.Closed += (_, _) => webTransfer = null;
         }
         if (invite is not null) webTransfer.Import(invite);
@@ -317,6 +317,7 @@ public partial class MainWindow : Window
         Toggle(desktop, "断开后自动重连", nameof(state.AutoReconnect));
         Toggle(desktop, "关闭窗口时保留托盘", nameof(state.TrayOnClose));
         Toggle(desktop, "登录 Windows 时启动", nameof(state.Startup));
+        WidgetShortcutSettings(outer);
         var trusted = Card(outer, "可信设备", "撤销信任后，双方需要重新配对。");
         var list = new StackPanel(); trusted.Children.Add(list);
         void Populate()

@@ -1,3 +1,14 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
+  <PropertyGroup>
+    <WebRtcRuntime>$(MSBuildThisFileDirectory)../../artifacts/libdatachannel/0.25.0/datachannel.dll</WebRtcRuntime>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(OS)' == 'Windows_NT' and Exists('$(WebRtcRuntime)')">
+    <Content Include="$(WebRtcRuntime)" Link="datachannel.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="RequireWebRtcRuntimeOnPublish" BeforeTargets="ComputeFilesToPublish"
+          Condition="'$(RuntimeIdentifier)' == 'win-x64' and !Exists('$(WebRtcRuntime)')">
+    <Error Text="Run scripts/get-libdatachannel.ps1 before packaging the Windows application." />
+  </Target>
 </Project>

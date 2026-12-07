@@ -20,6 +20,11 @@ public static class WebInvitationLink
         uri.Scheme == Uri.UriSchemeHttps && uri.IdnHost == "icebearhound.github.io" && uri.IsDefaultPort &&
         uri.UserInfo.Length == 0 && uri.AbsolutePath == "/CampusLink/";
 
+    public static bool IsDataDescription(string? sdp) => sdp is { Length: > 0 and <= 12000 } &&
+        (sdp.StartsWith("v=0\r\n",StringComparison.Ordinal) || sdp.StartsWith("v=0\n",StringComparison.Ordinal)) &&
+        sdp.Split('\n').Count(line => line.StartsWith("m=",StringComparison.Ordinal)) == 1 &&
+        sdp.Split('\n').Any(line => line.StartsWith("m=application ",StringComparison.Ordinal));
+
     public static Uri Parse(string text)
     {
         const string invalid = "请粘贴完整的 CampusLink 网页配对链接。";

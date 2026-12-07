@@ -10,6 +10,7 @@ public partial class App : Application
     private RelayState? state;
     private MainWindow? main;
     private WidgetWindow? widget;
+    private WidgetShortcuts? shortcuts;
     private Forms.NotifyIcon? tray;
     private Mutex? instance;
     private bool ownsInstance;
@@ -41,6 +42,7 @@ public partial class App : Application
             state.PropertyChanged += ThemeChanged;
             main = new MainWindow(state);
             MainWindow = main;
+            InitializeShortcuts();
             CreateTray();
             if (!e.Args.Contains("--tray")) main.Show();
             else
@@ -148,6 +150,37 @@ public partial class App : Application
         if (state is not null) { state.Options.WidgetShown = false; state.Save(); }
     }
 
+    internal WidgetKey? WidgetShortcut(bool pin) => pin ? state?.Options.WidgetPinShortcut : state?.Options.WidgetShowShortcut;
+    internal bool ShortcutActive(bool pin) => shortcuts?.Active(pin, WidgetShortcut(pin)) == true;
+
+    private void InitializeShortcuts()
+    {
+        shortcuts = new(pin =>
+        {
+            if (Quitting || state is null) return;
+            if (!pin) { ShowWidget(); return; }
+            state.WidgetPinned = !state.WidgetPinned;
+            WidgetNotice(state.WidgetPinned ? "小组件已置顶" : "已取消小组件置顶");
+        });
+        foreach (var pin in new[] { false, true })
+        {
+            var key = WidgetShortcut(pin);
+            if (key is not null && key != (pin ? WidgetShortcut(false) : null)) _ = shortcuts.TryChange(pin, key);
+        }
+    }
+
+    internal string? SetWidgetShortcut(bool pin, WidgetKey? key)
+    {
+        if (state is null || shortcuts is null) return "快捷键暂不可用。";
+        if (key is not null && key == WidgetShortcut(!pin)) return "两个动作不能使用同一个快捷键。";
+        var error = shortcuts.TryChange(pin, key);
+        if (error is not null) return error;
+        if (pin) state.Options.WidgetPinShortcut = key;
+        else state.Options.WidgetShowShortcut = key;
+        state.Save();
+        return null;
+    }
+
     internal Window PromptOwner()
     {
         if (main is { IsVisible: true, WindowState: not WindowState.Minimized }) return main;
@@ -176,6 +209,7 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        shortcuts?.Dispose();
         if (tray is not null) { tray.Visible = false; tray.Icon?.Dispose(); tray.Dispose(); }
         profile?.Identity.Dispose();
         if (ownsInstance) instance?.ReleaseMutex();

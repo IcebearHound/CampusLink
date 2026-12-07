@@ -17,5 +17,6 @@ jobs:
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: '10.0.x'
+      - run: ./scripts/get-libdatachannel.ps1
       - run: dotnet build CampusLink.sln -c Release
       - run: dotnet run --project tests/CampusLink.Smoke -c Release --no-build

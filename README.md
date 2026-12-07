@@ -6,7 +6,7 @@
 
 ## 用浏览器互传
 
-Android、iOS、macOS、Linux 和 Windows 都可打开[网页端](https://icebearhound.github.io/CampusLink/)。Windows 客户端里也可以点 **跨平台传输**：在 App 内创建配对链接，或粘贴对方发来的网页邀请。两端连接后不用切换到外部浏览器。
+Android、iOS、macOS、Linux 和 Windows 都可打开[网页端](https://icebearhound.github.io/CampusLink/)。Windows 客户端则可点 **跨平台传输**，原生建立 WebRTC 连接。创建配对链接发给对方，或粘贴对方的网页邀请；App 不加载网页，也不需要 WebView2。
 
 ## 两台 Windows 原生客户端
 
@@ -38,13 +38,14 @@ IPv6 Ping 成功不代表 TCP 48620 可达。连不上时，先看[网络排查]
 - **断线续传**：接收端保留下载片段。发送端保持运行，重连原设备后，在传输活动点 **继续 / 重试**，从接收端已保存的偏移继续。接收目录改变、源文件改变或主动取消时不能使用原断点。
 - **小组件**：默认置顶；取消 **置顶** 后可正常切换窗口。组件支持拖入发送、拖出收到的文件、双击定位文件。关闭主窗口可保留托盘和小组件。
 - **剪贴板**：默认关闭。两端在剪贴板页启用需要的类型和方向，可暂停。文本最多 1 MiB；图片最多 12 MiB、1600 万像素。复制文件列表需要两端单独开启；所有文件校验成功后，接收端才收到可粘贴的本地文件列表。复制文件夹时按目录结构传输内容，剪贴板写入经校验的文件列表。
-- **快捷键**：Ctrl+O 选择发送文件；Ctrl+Shift+W 打开小组件。应用退出后，开机启动不会开启监听或剪贴板同步。
+- **小组件快捷键**：默认 Ctrl+Alt+W 显示小组件，Ctrl+Alt+T 切换置顶。App 在托盘运行也有效，可在 **设置 → 小组件快捷键** 单独改键或停用。主窗口内原有的 Ctrl+O（选择发送文件）、Ctrl+Shift+W（打开小组件）保留。
 
 ## 构建与检查
 
-需要 Windows 和 .NET 10 SDK；应用使用 WPF，网络核心无第三方包。扫码页部署另需 Node.js。
+需要 Windows 和 .NET 10 SDK；应用使用 WPF，跨平台传输使用 [libdatachannel v0.25.0](https://github.com/paullouisageneau/libdatachannel/tree/v0.25.0)。扫码页部署另需 Node.js。
 
 ~~~powershell
+./scripts/get-libdatachannel.ps1
 dotnet build CampusLink.sln -c Release
 dotnet run --project tests/CampusLink.Smoke -c Release
 dotnet run --project tests/CampusLink.Smoke -c Release -- --large

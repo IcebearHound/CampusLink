@@ -25,7 +25,13 @@ var sandbox = Path.Combine(Path.GetTempPath(), "CampusLink-smoke-" + Guid.NewGui
 Directory.CreateDirectory(sandbox);
 try
 {
+    if (args.Contains("--browser-probe"))
+    {
+        await BrowserSmoke.RunProbeAsync(sandbox,args.Contains("--cloud"),args.Contains("--join"),ct);
+        return;
+    }
     await TestUpdatesAsync(sandbox, ct);
+    if (OperatingSystem.IsWindows()) await BrowserSmoke.RunNativeAsync(sandbox,ct);
     using var generatedA = Peer.NewIdentity();
     using var generatedB = Peer.NewIdentity();
     using var a = System.Security.Cryptography.X509Certificates.X509CertificateLoader.LoadPkcs12(

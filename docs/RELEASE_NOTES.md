@@ -1,7 +1,7 @@
-# CampusLink 0.3.1 · App 内跨平台配对
+# CampusLink 0.4.0 · 原生跨平台传输与小组件快捷键
 
-- Windows 客户端新增 **跨平台传输** 工作台：与 iPhone、Android、macOS、Linux 及其他浏览器设备扫码配对、传文件和剪贴板，无需切换到外部浏览器。
-- **设备 → 粘贴邀请** 可识别来自网页端的配对码链接、手动邀请及应答；仍保留原有 Windows 原生配对方式。
-- 内置工作台使用系统的 Microsoft Edge WebView2 Runtime。如无法启动，可以使用默认浏览器打开同一邀请。
+- **原生 WebRTC**：Windows App 和网页端可直接扫码配对、交换链接和传输文件或剪贴板。不再嵌入网页，也不依赖 WebView2。双方保留各自的工作台时，断开后可重新配对续传。
+- **小组件快捷键**：默认 Ctrl+Alt+W 显示，Ctrl+Alt+T 切换置顶。可在「设置 → 小组件快捷键」改键或停用；主窗口隐藏在托盘时仍可使用。
+- 两台 Windows 客户端之间的原生 TCP 48620 配对和传输保持原样。
 
-[打开 CampusLink 网页端](https://icebearhound.github.io/CampusLink/)。Windows x64 安装包及便携 ZIP 仍为未签名预览版。
+[打开网页端](https://icebearhound.github.io/CampusLink/)。Windows 安装版和便携版为未签名预览版。

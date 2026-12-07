@@ -2,6 +2,7 @@
 param([string]$Dotnet = 'dotnet', [string]$VersionOverride, [switch]$PortableOnly)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
+& (Join-Path $PSScriptRoot 'get-libdatachannel.ps1')
 $artifacts = Join-Path $repo 'artifacts'
 $stage = Join-Path $artifacts ('win-x64-' + [Guid]::NewGuid().ToString('N'))
 $version = ([xml](Get-Content -Raw -LiteralPath (Join-Path $repo 'Directory.Build.props'))).Project.PropertyGroup.Version
