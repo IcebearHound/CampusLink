@@ -1,0 +1,25 @@
+import { createServer, request } from "node:http";
+import { createReadStream } from "node:fs";
+import { stat } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+const dir = new URL("../dist/",import.meta.url);
+const headers = { ".html":"text/html; charset=utf-8", ".js":"text/javascript; charset=utf-8", ".css":"text/css; charset=utf-8", ".svg":"image/svg+xml", ".png":"image/png", ".webmanifest":"application/manifest+json" };
+createServer(async (req,res) => {
+  const path = new URL(req.url,"http://127.0.0.1").pathname;
+  if (/^\/api\/web\/[a-z]+$/.test(path)) {
+    const proxy = request({hostname:"127.0.0.1",port:43137,path,method:req.method,headers:{"content-type":"application/json"}},result => {
+      res.writeHead(result.statusCode,result.headers);
+      result.pipe(res);
+    });
+    proxy.on("error",() => res.writeHead(502).end());
+    req.pipe(proxy);
+    return;
+  }
+  const name = path === "/CampusLink/" ? "index.html" : /^\/CampusLink\/([\w.-]+)$/.exec(path)?.[1];
+  const type = name && headers[name.slice(name.lastIndexOf("."))];
+  if (!type || name === "." || name === "..") return res.writeHead(404).end();
+  const file = fileURLToPath(new URL(name,dir));
+  if (!(await stat(file).catch(() => null))?.isFile()) return res.writeHead(404).end();
+  res.writeHead(200,{"Content-Type":type});
+  createReadStream(file).pipe(res);
+}).listen(41275,"127.0.0.1");

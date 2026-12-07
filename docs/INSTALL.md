@@ -18,6 +18,8 @@ Windows + .NET 10 SDK：
 
 这会从同一份发布内容生成 `artifacts/CampusLink-<版本>-win-x64-Setup.exe` 和便携 ZIP。打包工具使用 [NSIS 3.13](https://sourceforge.net/projects/nsis/files/NSIS%203/3.13/) 的固定版本，从 Tauri 的镜像获取并验证 SHA-256，不安装系统级构建依赖。
 
-发布时更新 `Directory.Build.props` 中的版本与 `docs/RELEASE_NOTES.md`，再创建并推送同版本的 `vX.Y.Z` 标签。GitHub 的 **Windows release packages** 工作流先构建测试，验证 Setup 安装、首次启动和卸载，再把两个包放入同一个草稿，确认齐全才公开发布。无标签的手动运行只验证，不发布。0.x 发行版继续标记为预览版。
+发布时更新 `Directory.Build.props` 中的版本与 `docs/RELEASE_NOTES.md`，将改动合入 `main` 后，创建并推送同版本的 `vX.Y.Z` 标签。**Windows + GitHub Pages release** 工作流从同一标签构建测试网页、验证 Setup 安装、首次启动和卸载，随后把两个 Windows 包一起发布，再切换 Pages 并检查两个实际下载地址。若 Pages 步骤失败，在 Actions 重跑失败的任务即可；无需覆盖已发布的安装包。无标签的手动运行只验证，不发布。0.x 发行版标记为预览版。
+
+如果本次改变云配对接口，先按[云配对部署与验收](CLOUD_PAIRING.md)部署兼容的 Worker。发布流水线会检查线上服务再发包。
 
 若需要给已发布的版本补装安装包，用 `./scripts/package-installer.ps1 -PortableZip <该版本已发布的ZIP>` 重打安装器，不重建或替换原 ZIP。

@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import { webApi, handleWebRoom } from "./web-api.mjs";
 
 const ttl = 120_000;
 const codeAlphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -33,7 +34,7 @@ function readIdentity(value) {
   return result;
 }
 
-async function limitedJson(req) {
+async function limitedJson(req, maxBytes = 4096) {
   if (!req.body || !/^application\/json(?:\s*;|$)/i.test(req.headers.get("Content-Type") ?? "")) return null;
   const reader = req.body.getReader();
   const codec = new TextDecoder("utf-8", { fatal: true });
@@ -43,7 +44,7 @@ async function limitedJson(req) {
       const r = await reader.read();
       if (r.done) break;
       bytes += r.value.length;
-      if (bytes > 4096) { await reader.cancel(); return null; }
+      if (bytes > maxBytes) { await reader.cancel(); return null; }
       text += codec.decode(r.value, { stream: true });
     }
     return JSON.parse(text + codec.decode());
@@ -54,6 +55,7 @@ async function limitedJson(req) {
 export default {
   async fetch(req, env) {
     const path = new URL(req.url).pathname;
+    if (path.startsWith("/api/web/")) return webApi(req, env, limitedJson);
     if (path === "/api/health" && req.method === "GET") return json({ product: "CampusLink", protocol: 1 });
     if (!/^\/api\/(?:create|join|status|approve|cancel|qr-preview|qr-match)$/.test(path)) return error(404, "未知接口。");
     if (req.method !== "POST") return error(405, "仅支持 POST。");
@@ -125,11 +127,12 @@ export class Lobby extends DurableObject {
   rate(path, ip, now) {
     const bucket = Math.floor(now / 60_000);
     if (this.bucket !== bucket) { this.bucket = bucket; this.rates.clear(); }
-    const key = (path === "/api/status" ? "status:" : "change:") + ip;
+    const polling = path === "/api/status" || path === "/api/web/status";
+    const key = (polling ? "status:" : "change:") + ip;
     if (this.rates.size >= 3000 && !this.rates.has(key)) return false;
     const next = (this.rates.get(key) ?? 0) + 1;
     this.rates.set(key, next);
-    return next <= (path === "/api/status" ? 480 : 45);
+    return next <= (polling ? 480 : 45);
   }
 
   async fetch(req) {
@@ -137,6 +140,7 @@ export class Lobby extends DurableObject {
     const data = await req.json();
     const now = Date.now();
     if (!this.rate(path, req.headers.get("X-Rate-Key") ?? "local", now)) return error(429, "请求过多，请稍后重试。");
+    if (path.startsWith("/api/web/")) return handleWebRoom(this, path, data, now);
     if (path === "/api/create") {
       const identity = readIdentity(data);
       if (!identity) return bad();

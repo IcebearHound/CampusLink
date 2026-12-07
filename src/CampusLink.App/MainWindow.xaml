@@ -14,6 +14,7 @@
      <TextBlock Text=" /  DIRECT" Style="{StaticResource Eyebrow}" Margin="9,2,0,0" VerticalAlignment="Center"/>
     </StackPanel>
     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+     <Button Style="{StaticResource Quiet}" Content="网页传输" Click="OpenWeb" ToolTip="在浏览器中与 Android、iOS、macOS 和 Linux 设备传输" Margin="0,0,7,0"/>
      <Button Style="{StaticResource Quiet}" Content="⊞  小组件" Click="ShowWidget" ToolTip="打开小组件 · Ctrl+Shift+W" Margin="0,0,7,0"/>
      <Button Style="{StaticResource Chrome}" Content="−" Click="Minimize" AutomationProperties.Name="最小化"/>
      <Button Style="{StaticResource Chrome}" Content="□" Click="Maximize" AutomationProperties.Name="最大化或还原"/>
@@ -31,7 +32,7 @@
         <TextBlock Text="{Binding Machine}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" Margin="0,5,0,0" ToolTip="{Binding Machine}"/>
        </StackPanel>
       </Border>
-      <TextBlock Text="CAMPUSLINK   /   0.1" Style="{StaticResource Eyebrow}" Margin="4,14,0,0"/>
+      <TextBlock Text="CAMPUSLINK   /   DIRECT" Style="{StaticResource Eyebrow}" Margin="4,14,0,0"/>
      </StackPanel>
      <StackPanel>
       <TextBlock Text="导航" Style="{StaticResource Low}" Margin="4,0,0,12"/>

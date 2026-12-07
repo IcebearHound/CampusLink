@@ -1,10 +1,14 @@
 # CampusLink
 
-**两台 Windows 电脑，直接传文件，共享剪贴板。** CampusLink 使用一条双向的 IPv6 TLS 连接，不依赖云中转、SMB 或自动发现。
+**在手机和电脑之间，直接传文件和剪贴板。** 网页端使用加密的 WebRTC 直连；两台 Windows 客户端也可以按原来的方式走 IPv6/TLS。
 
-[下载 Windows x64 安装版或便携版](https://github.com/IcebearHound/CampusLink/releases) · [安装与发布](docs/INSTALL.md) · [网络设置与排查](docs/NETWORK_SETUP.md) · [安全与数据说明](docs/SECURITY.md)
+[打开网页端](https://icebearhound.github.io/CampusLink/) · [下载 Windows x64 安装版或便携版](https://github.com/IcebearHound/CampusLink/releases) · [网页版用法](docs/WEB.md) · [安装与发布](docs/INSTALL.md)
 
-## 第一次使用
+## 用浏览器互传
+
+Android、iOS、macOS、Linux 和 Windows 都可打开[网页端](https://icebearhound.github.io/CampusLink/)。一台创建设备配对码，另一台扫码或输入代码，前者允许后即可互传。Windows 客户端顶部的 **网页传输** 可一键打开网页。
+
+## 两台 Windows 原生客户端
 
 1. 两台电脑都运行 **Setup.exe** 安装，或解压便携 ZIP 后运行 **CampusLink.exe**。不需要另外安装 .NET。
 2. 一台电脑打开 **设备 → 在此电脑监听**，选择当前 IPv6 地址，默认端口为 **48620**。点击 **开始监听 → 复制配对链接**。

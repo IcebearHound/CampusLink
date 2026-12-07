@@ -1,0 +1,19 @@
+{
+  "name": "campuslink-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test test/unit.test.mjs",
+    "test:browser": "playwright test"
+  },
+  "dependencies": {
+    "@noble/hashes": "2.5.0",
+    "fflate": "0.8.4",
+    "qrcode-generator": "2.0.4"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.61.0",
+    "esbuild": "0.28.1"
+  }
+}

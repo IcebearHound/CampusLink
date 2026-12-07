@@ -69,6 +69,11 @@ public partial class MainWindow : Window
     private void Navigate(object sender, RoutedEventArgs e)
     { if (sender is FrameworkElement { Tag: string name }) Switch(name); }
     private void GoConnect(object sender, RoutedEventArgs e) => Switch("Connect");
+    private void OpenWeb(object sender, RoutedEventArgs e)
+    {
+        try { Process.Start(new ProcessStartInfo("https://icebearhound.github.io/CampusLink/") { UseShellExecute = true }); }
+        catch (Win32Exception) { state.Say("无法打开网页端，请在浏览器中访问 icebearhound.github.io/CampusLink。"); }
+    }
     private void ShowWidget(object sender, RoutedEventArgs e) => Program.ShowWidget();
     private void Minimize(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
     private void Maximize(object sender, RoutedEventArgs e) => ToggleMaximize();

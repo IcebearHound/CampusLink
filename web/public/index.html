@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#102722">
+  <meta name="referrer" content="no-referrer">
+  <meta name="description" content="用浏览器直接在设备间传文件、文件夹和剪贴板。">
+  <title>CampusLink · 网页传输</title>
+  <link rel="icon" href="./icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="./icon-192.png">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="stylesheet" href="./style.css">
+  <script src="./app.js" type="module"></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="./"><img src="./icon.svg" alt="" width="36" height="36"><span>CampusLink <small>网页端</small></span></a>
+      <a class="download" id="windows" href="https://github.com/IcebearHound/CampusLink/releases"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M5 16v4h14v-4"/></svg><span>下载 Windows 安装包<small>__VERSION__ · x64 Setup</small></span></a>
+    </div>
+  </header>
+  <main class="wrap">
+    <section class="intro" aria-labelledby="title">
+      <div>
+        <span class="tag">浏览器直连</span>
+        <h1 id="title">在设备间，<br>直接传。</h1>
+        <p>传文件、文件夹和剪贴板。两台设备打开这个页面，配对后即可互传。</p>
+      </div>
+      <svg class="hero-art" viewBox="0 0 404 270" fill="none" aria-hidden="true">
+        <defs><pattern id="grid" width="21" height="21" patternUnits="userSpaceOnUse"><path d="M21 0H0v21" stroke="#25473e" stroke-width="1"/></pattern><radialGradient id="glow"><stop stop-color="#2f755d"/><stop offset="1" stop-color="#102722" stop-opacity="0"/></radialGradient></defs>
+        <ellipse cx="202" cy="127" rx="204" ry="142" fill="url(#glow)" opacity=".4"/>
+        <rect x="6" y="8" width="392" height="250" fill="url(#grid)" opacity=".6"/>
+        <circle cx="205" cy="130" r="111" stroke="#457361" stroke-dasharray="2 7"/><circle cx="205" cy="130" r="80" stroke="#4c806b" opacity=".6"/>
+        <path d="M124 130h150" stroke="#94eab6" stroke-dasharray="3 6"/>
+        <g transform="translate(25 67)"><rect width="129" height="100" rx="12" fill="#173d31" stroke="#66a788"/><rect x="10" y="10" width="109" height="72" rx="5" fill="#102722" stroke="#447b63"/><path d="M45 112h39m-19-12v12" stroke="#79b295" stroke-width="2" stroke-linecap="round"/><path d="M23 24h28m-28 8h17" stroke="#63a886" stroke-width="2" stroke-linecap="round"/></g>
+        <g transform="translate(278 53)"><rect width="77" height="147" rx="14" fill="#173d31" stroke="#66a788"/><rect x="6" y="7" width="65" height="132" rx="10" fill="#102722" stroke="#447b63"/><path d="M32 14h13m-18 117h23m-28-31h31m-31 8h20" stroke="#63a886" stroke-width="2" stroke-linecap="round"/></g>
+        <circle cx="205" cy="130" r="26" fill="#adf6c8"/><path d="M194 125h20l-5-5m7 15h-20l5 5" stroke="#123b2a" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        <circle cx="124" cy="130" r="3" fill="#adf6c8"/><circle cx="296" cy="130" r="3" fill="#adf6c8"/>
+      </svg>
+    </section>
+
+    <section class="card connect" aria-labelledby="connect-title">
+      <div class="card-title"><div><span class="kicker">设备</span><h2 id="connect-title">配对设备</h2></div><span id="connection" class="status" role="status">未连接</span></div>
+      <div id="pair-form">
+        <div class="pair-fields">
+          <label>本机名称<input id="name" maxlength="48" autocomplete="off" autocapitalize="off"></label>
+          <div class="join-field"><label>对方的配对码<input id="code" placeholder="8 位配对码" maxlength="8" spellcheck="false" autocomplete="off" autocapitalize="characters"></label><button type="button" id="join">加入</button></div>
+        </div>
+        <div class="actions"><button class="primary" id="create">创建配对码</button><button class="flat" id="manual-open">手动交换邀请</button></div>
+      </div>
+      <div id="pair-live" hidden>
+        <p id="pair-message"></p>
+        <div id="ticket" hidden>
+          <img id="qr" alt="打开 CampusLink 配对链接的二维码" width="128" height="128">
+          <div><strong id="ticket-code"></strong><p>让对方扫码，或在网页上输入配对码。</p><div class="actions"><button id="copy-ticket">复制配对链接</button></div></div>
+        </div>
+        <div class="actions" id="approval" hidden><button id="approve" class="primary">允许连接</button><button id="deny">拒绝</button></div>
+        <section id="manual" hidden aria-label="手动交换邀请">
+          <label><span id="manual-output-label">本机的邀请</span><textarea id="manual-output" rows="2" readonly></textarea></label>
+          <div class="actions"><button id="copy-manual">复制链接</button></div>
+          <form id="manual-form"><label><span id="manual-input-label">对方的邀请链接</span><textarea id="manual-input" rows="2" spellcheck="false"></textarea></label><button type="submit" id="manual-apply">接收邀请</button></form>
+        </section>
+        <button id="stop" class="flat">取消配对</button>
+      </div>
+      <p id="pair-error" class="error" role="alert" hidden></p>
+      <div id="incoming-alert" aria-live="polite"><a id="incoming-link" href="#activity-title" hidden>有等待接收的传输</a></div>
+      <noscript><p class="error">传输需要启用 JavaScript。仍可使用顶部链接下载 Windows 版。</p></noscript>
+    </section>
+
+    <div class="work" id="workspace">
+      <section id="drop" class="card" aria-labelledby="send-title">
+        <div class="card-title"><div><span class="kicker">文件</span><h2 id="send-title">发送文件</h2></div><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m-5 5 5-5 5 5M5 16v4h14v-4"/></svg></div>
+        <p>选择文件，或将文件拖到这里。文件夹以 ZIP 发送，保留目录结构。</p>
+        <div class="actions"><button id="choose-files" disabled>选择文件</button><button id="choose-folder" disabled>选择文件夹</button></div>
+        <input type="file" id="files" multiple hidden>
+        <input type="file" id="folders" webkitdirectory multiple hidden>
+      </section>
+      <section class="card" aria-labelledby="clip-title">
+        <div class="card-title"><div><span class="kicker">剪贴板</span><h2 id="clip-title">粘贴并发送</h2></div><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5H5v16h14V5h-3M8 3h8v4H8zM8 12h8m-8 4h5"/></svg></div>
+        <form id="clipboard-form"><label class="sr" for="clipboard">要发送的剪贴板内容</label><textarea id="clipboard" rows="2" placeholder="把文本、图片或文件粘贴到这里"></textarea><p id="clipboard-stage" hidden></p><div class="actions"><button id="send-clip" disabled>发送剪贴板</button><button id="clear-clip" class="flat" type="button" hidden>清空</button></div></form>
+      </section>
+    </div>
+
+    <section class="card activity" aria-labelledby="activity-title">
+      <div class="card-title"><div><span class="kicker">活动</span><h2 id="activity-title" tabindex="-1">传输记录</h2></div><button id="clear-history" class="flat" hidden>清除已结束</button></div>
+      <p id="empty">发送或接收后，可在这里查看进度、续传和保存。</p>
+      <ul id="transfers"></ul>
+      <p id="notice" class="notice" role="status"></p>
+    </section>
+
+    <details class="help">
+      <summary>连接与浏览器说明</summary>
+      <div>
+        <p>推荐使用新版 Safari、Chrome、Edge 或 Firefox。连不上时，先让两台设备接入同一个 Wi‑Fi，再试一次。没有云配对服务时，可以手动交换邀请。</p>
+        <p>文件和剪贴板通过 WebRTC 加密直传，浏览器会选择可达的 IPv6 或 IPv4 路径。若能识别地址类型，连接状态会显示 IPv6 或 IPv4。配对服务只协商连接，不中继文件。传输时请保持页面打开，手机不要锁屏。</p>
+        <p>剪贴板需要手动粘贴与复制。若要和 Windows 电脑互传，也请在那台电脑上打开网页端；Windows 原生直连模式仍供两台 Windows 客户端使用。</p>
+        <p>可用浏览器的「安装」或「添加到主屏幕」打开此工具。Windows 安装包只为当前用户安装；也可 <a id="windows-portable" href="https://github.com/IcebearHound/CampusLink/releases">下载便携 ZIP</a>，完整解压后运行 CampusLink.exe。</p>
+      </div>
+    </details>
+  </main>
+  <footer class="wrap"><span>CampusLink · __VERSION__</span><a href="https://github.com/IcebearHound/CampusLink">GitHub</a></footer>
+</body>
+</html>

@@ -1,0 +1,68 @@
+:root{color-scheme:dark;--bg:#102722;--panel:#17312a;--panel-2:#1c3a31;--line:#35544a;--text:#f0f7f2;--muted:#b0c9bd;--mint:#adf6c8;--ink:#123b2a;--error:#ffbea9;--radius:19px;font:16px/1.55 system-ui,"Microsoft YaHei","PingFang SC",sans-serif}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--text)}
+.wrap{width:min(100% - 48px,1040px);margin-inline:auto}
+.site-header{border-bottom:1px solid var(--line)}
+.header-inner,.card-title,.actions,footer,.join-field{display:flex;align-items:center;gap:12px}
+.header-inner,.card-title,footer{justify-content:space-between}
+.header-inner{min-height:76px}
+.brand,.download{display:inline-flex;align-items:center;gap:10px;color:var(--text);text-decoration:none;font-weight:650}
+.brand{font-size:1.22rem}.brand small{font-size:.78rem;color:var(--muted);margin-left:3px;white-space:nowrap}
+.download{border:1px solid var(--line);border-radius:12px;padding:7px 13px;font-size:.9rem;line-height:1.32}
+.download:hover{background:var(--panel-2)}.download small{display:block;font-size:.72rem;color:var(--muted);font-weight:500;margin-top:2px}
+svg{width:23px;height:23px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;color:var(--mint);flex-shrink:0}
+.intro{display:grid;grid-template-columns:1fr 390px;align-items:center;min-height:300px;padding:34px 0;gap:40px}
+.tag,.kicker{color:var(--mint);letter-spacing:.08em;font-weight:650;font-size:.8rem}
+.tag{border:1px solid #547865;border-radius:99px;padding:4px 11px;display:inline-block}
+h1,h2,p{margin:0}
+h1{font-size:clamp(3rem,6.5vw,5.4rem);letter-spacing:-.07em;line-height:1.02;margin:13px 0 17px}
+.intro p{color:var(--muted);font-size:1.05rem}
+.hero-art{width:100%;height:auto;stroke:none}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:22px 25px;min-width:0}
+.connect{border-color:#5d8973;border-top:2px solid #93d1ae}
+.card-title{margin-bottom:14px}
+.card-title h2{font-size:1.43rem;line-height:1.22;margin-top:4px;letter-spacing:-.02em}
+.status{font-size:.88rem;color:var(--muted);background:var(--bg);border:1px solid var(--line);border-radius:99px;padding:4px 11px;max-width:62%;overflow-wrap:anywhere}
+.status[data-on="true"]{color:var(--mint);border-color:#5d8973}
+.pair-fields{display:grid;grid-template-columns:1fr 1fr;gap:12px 18px;max-width:690px;margin-bottom:13px}
+.join-field{align-items:end}.join-field label{flex:1;min-width:0}
+label{display:block;font-size:.88rem;color:var(--muted)}
+input,textarea{display:block;width:100%;margin-top:5px;padding:9px 11px;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:9px;font:inherit;font-size:1rem;line-height:1.4}
+input::placeholder,textarea::placeholder{color:#9bb4a9}
+textarea{resize:vertical;min-height:57px}
+button,.action-link{border:1px solid #547865;background:var(--panel-2);color:var(--text);border-radius:9px;padding:8px 13px;min-height:44px;cursor:pointer;font:inherit;font-size:.92rem;font-weight:600;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;line-height:1.4}
+button:hover:not(:disabled),.action-link:hover{background:#294b3e}
+button:disabled{opacity:.5;cursor:default}
+button.primary{background:var(--mint);color:var(--ink);border-color:var(--mint)}
+button.primary:hover:not(:disabled){background:#d2ffe3}
+button.flat{background:transparent;border-color:transparent;color:var(--muted)}
+a:focus-visible,button:focus-visible,input:focus-visible,textarea:focus-visible,summary:focus-visible{outline:2px solid var(--mint);outline-offset:3px}
+.actions{flex-wrap:wrap;gap:8px}
+#ticket{display:flex;gap:18px;align-items:center;margin:12px 0}
+#qr{background:#fff;border-radius:8px;flex-shrink:0}
+#ticket-code{font:700 1.9rem/1.2 ui-monospace,monospace;letter-spacing:.12em;color:var(--mint)}
+#ticket p{margin:3px 0 7px;color:var(--muted)}
+#pair-message{margin-bottom:8px}
+#manual{max-width:690px}
+#manual-form{margin:12px 0}#manual .actions,#manual-form button{margin-top:8px}
+.work{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:14px 0}
+.work p,.activity>p,.notice{color:var(--muted)}
+.work .actions{margin-top:13px}
+#drop[data-over="true"]{border-color:var(--mint);background:#214435}
+#clipboard-stage{overflow-wrap:anywhere;margin-top:8px}
+.error{color:var(--error);margin-top:10px}
+#incoming-link{display:inline-block;margin-top:12px;color:var(--mint)}
+#transfers{margin:0;padding:0;list-style:none}
+.transfer{padding:13px 0;border-top:1px solid var(--line);display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 14px;align-items:center}
+.transfer .actions{justify-content:flex-end}
+.transfer strong,.transfer p,.transfer pre{overflow-wrap:anywhere}
+.transfer p{color:var(--muted);font-size:.88rem}
+.transfer progress{grid-column:1/-1;width:100%;height:8px;accent-color:var(--mint)}
+.transfer pre{max-height:160px;overflow:auto;color:var(--text);background:var(--bg);padding:8px;border-radius:8px;white-space:pre-wrap;margin:7px 0}
+.notice:not(:empty){margin-top:12px}
+.help{border-bottom:1px solid var(--line);padding:17px 0 12px;color:var(--muted)}.help summary{color:var(--text);cursor:pointer;width:fit-content;padding:4px 0}.help p{margin:7px 0;max-width:76ch}.help a{color:var(--mint)}
+footer{padding-block:13px 23px;color:var(--muted);font-size:.87rem}footer a{color:var(--mint)}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+@media(max-width:740px){.intro{grid-template-columns:1fr 32%;gap:10px;min-height:0;padding:28px 0}.hero-art{align-self:center}.pair-fields{grid-template-columns:1fr}.card{padding:18px}}
+@media(max-width:520px){.wrap{width:calc(100% - 30px)}.header-inner{min-height:65px}.brand{font-size:1.07rem}.brand img{width:30px;height:30px}.brand small{display:none}.download{padding:6px 8px;gap:5px}.download svg{width:17px}.intro{gap:4px;grid-template-columns:1fr 24%;padding:24px 0}.intro p{font-size:.97rem}.intro h1{font-size:clamp(2.45rem,9.5vw,3.35rem)}.work{grid-template-columns:1fr}.transfer{grid-template-columns:1fr}.transfer .actions{justify-content:flex-start}#ticket{gap:10px}#qr{width:100px;height:100px}#ticket-code{font-size:1.35rem}.card-title{gap:6px}}

@@ -1,0 +1,95 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+import { addressFamily, description, fileName, hashBlob, inviteUrl, parseInvite, windowBytes } from "../protocol.js";
+import { Transfers } from "../transfers.js";
+
+const sdp = "v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n";
+test("link preserves SDP, validates expiry and does not classify hidden IP addresses", () => {
+  const data = {v:1,id:crypto.randomUUID(),name:"手机",type:"offer",sdp,expires:Date.now()+300000};
+  const url = inviteUrl("https://example.com/CampusLink/",data);
+  assert.deepEqual(parseInvite(url),data);
+  assert.equal(parseInvite(inviteUrl(url,{...data,expires:Date.now()-1})),null);
+  assert.throws(() => description("offer",sdp+"m=video 9 UDP/TLS/RTP/SAVPF 96\r\n"));
+  assert.equal(fileName("NUL.txt"),"_NUL.txt");
+  assert.equal(fileName("../foo.exe"),".._foo.exe");
+  assert.equal(addressFamily("2001:db8::1","2001:db8::2"),"IPv6");
+  assert.equal(addressFamily("192.0.2.4","192.0.2.9"),"IPv4");
+  assert.equal(addressFamily("some-device.local","2001:db8::2"),"");
+});
+
+test("streaming hash includes a final short chunk and empty files", async () => {
+  for (const bytes of [Buffer.alloc(0),Buffer.alloc(1048580,31)]) {
+    assert.equal(await hashBlob(new Blob([bytes])),createHash("sha256").update(bytes).digest("hex"));
+  }
+});
+
+class Wire extends EventTarget {
+  readyState = "open";
+  send(data) {
+    if (this.readyState !== "open") throw new Error("closed");
+    if (this.check && typeof data === "string" && !this.check(JSON.parse(data))) return;
+    this.peer.dispatchEvent(new MessageEvent("message",{data}));
+  }
+  close() {
+    for (const wire of [this,this.peer]) {
+      wire.readyState = "closed";
+      wire.dispatchEvent(new Event("close"));
+    }
+  }
+}
+
+const store = () => {
+  let chunks = [];
+  return {
+    open(n) { if (!n) chunks = []; },
+    write(data) { chunks.push(data); },
+    seal() {},
+    clear() { chunks = []; },
+    blob() { return new Blob(chunks); }
+  };
+};
+const attach = (a,b) => {
+  const x = new Wire(), y = new Wire(); x.peer = y; y.peer=x;
+  // Hold the first hello until both peers are attached.
+  const sent = [];
+  x.check = m => { sent.push(m); return false; };
+  a.attach(x); b.attach(y); x.check = undefined; x.send(JSON.stringify(sent[0]));
+  return [x,y];
+};
+const until = async check => {
+  for (let i = 0; i < 150; i++) { if (check()) return; await delay(10); }
+  assert.fail("timed out waiting for transfer state");
+};
+const row = service => [...service.rows.values()].at(-1);
+
+test("resume from a persisted nonzero offset, then cancel a new transfer before consent", async () => {
+  const a = new Transfers(() => {},() => {},store), b = new Transfers(() => {},() => {},store);
+  const [x,y] = attach(a,b);
+  const bytes = Buffer.alloc(windowBytes * 2 + 17,73);
+  await until(() => a.link.peer && b.link.peer);
+  a.queue([{blob:new Blob([bytes]),name:"partial.bin"}]);
+  await until(() => row(b)?.status === "waiting");
+  y.check = m => {
+    if (m.type === "ack") { y.close(); return false; }
+    return true;
+  };
+  await b.accept(row(b));
+  await until(() => row(a).status === "interrupted" && row(b).status === "interrupted");
+  assert.equal(row(b).count,windowBytes);
+  assert.equal(x.readyState,"closed");
+  const [again] = attach(a,b);
+  await until(() => a.link.peer && b.link.peer);
+  try {
+    a.retry(row(a));
+    await until(() => row(a).status === "done" && row(b).status === "done");
+    assert.equal(row(a).startCount,windowBytes);
+    assert.deepEqual(Buffer.from(await row(b).blob.arrayBuffer()),bytes);
+    a.queue([{blob:new Blob(["do not receive"]),name:"cancel.txt"}]);
+    await until(() => row(b).status === "waiting");
+    a.cancel(row(a));
+    await until(() => row(b).status === "canceled");
+    assert.equal(row(b).count,0);
+  } finally { again.close(); }
+});
