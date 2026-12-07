@@ -36,11 +36,23 @@ foreach ($file in $files) {
 # This inventory remains alongside the uninstaller, outside App. For automatic
 # updates the newer payload carries its own matching inventory.
 [IO.File]::WriteAllLines($legacyList, @($files | ForEach-Object { $_.Replace('/', '\') }), [Text.Encoding]::ASCII)
-if (!$Compiler) { $Compiler = & (Join-Path $PSScriptRoot 'get-nsis.ps1') }
+if (!$Compiler) {
+    $Compiler = $env:ISCC
+    if (!$Compiler -and $env:GITHUB_ACTIONS -eq 'true') {
+        $Compiler = & (Join-Path $PSScriptRoot 'get-release-iscc.ps1')
+    }
+    if (!$Compiler) {
+        $candidates = @((Get-Command ISCC.exe -CommandType Application -ErrorAction SilentlyContinue).Source,
+            'D:\Program Files\Inno Setup 7\ISCC.exe',
+            (Join-Path $env:ProgramFiles 'Inno Setup 7\ISCC.exe'),
+            (Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Inno Setup 6\ISCC.exe'))
+        $Compiler = $candidates | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -First 1
+    }
+}
+if (!$Compiler) { throw 'Inno Setup 6.7.3+ is required. Pass -Compiler with the path to ISCC.exe.' }
 $Compiler = (Get-Item -LiteralPath $Compiler).FullName
-$template = Join-Path $repo 'installer/CampusLink.nsi'
-$icon = Join-Path $repo 'src/CampusLink.App/Assets/CampusLink.ico'
-& $Compiler /V2 /WX /INPUTCHARSET UTF8 "/DVERSION=$version" "/DPAYLOAD=$payload" "/DINVENTORY=$legacyList" "/DPRODUCT_ICON=$icon" "/DOUTPUT=$tempInstaller" $template | Out-Host
-if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $tempInstaller -PathType Leaf)) { throw 'NSIS installer compilation failed.' }
+$template = Join-Path $repo 'installer/CampusLink.iss'
+& $Compiler /Qp "/DReleaseVersion=$version" "/DPayloadDir=$payload" "/DInventory=$legacyList" "/O$staging" $template | Out-Host
+if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $tempInstaller -PathType Leaf)) { throw 'Inno Setup installer compilation failed.' }
 Move-Item -LiteralPath $tempInstaller -Destination $installer -Force
 Get-Item -LiteralPath $installer

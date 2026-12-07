@@ -2,7 +2,9 @@
 
 ## 安装版还是便携版？
 
-**平时使用选 `-Setup.exe`。** 安装程序只为当前 Windows 用户安装，可从开始菜单启动，也可在 Windows「已安装的应用」卸载。不需要管理员权限或另装 .NET，不修改防火墙。默认程序位置是 `%LocalAppData%\Programs\CampusLink\App`。更改安装位置时，请选一个新的或空的独立文件夹。
+**平时使用选 `-Setup.exe`。** 向导参考 CodexQuota，默认安装到 `D:\Program Files\CampusLink`。选择其他上级目录时，会自动追加 `CampusLink` 并预览最终位置。没有 D 盘时，默认用 `%LocalAppData%\Programs\CampusLink`；若所选目录不可写，请换一个可写位置。
+
+只为当前 Windows 用户安装，从开始菜单启动，在 Windows「已安装的应用」卸载。不另装 .NET，不修改防火墙。卸载记录和程序文件分开，后续仍可原地更新和回撤。
 
 **需要免安装时选 `-win-x64.zip`。** 把 ZIP 完整解压到独立、可写的目录后运行 `CampusLink.exe`。同一个 Windows 用户使用两种版本时，设置、证书、配对记录和接收目录不迁移，仍在原位置。启动前请先从托盘退出另一份正在运行的 CampusLink。
 
@@ -10,13 +12,13 @@
 
 ## 每个发行版都附带 Setup 和 ZIP
 
-Windows + .NET 10 SDK：
+Windows + .NET 10 SDK + [Inno Setup](https://jrsoftware.org/isdl.php) 6.7.3 或更新：
 
 ~~~powershell
 ./scripts/package.ps1
 ~~~
 
-这会从同一份发布内容生成 `artifacts/CampusLink-<版本>-win-x64-Setup.exe` 和便携 ZIP。打包工具使用 [NSIS 3.13](https://sourceforge.net/projects/nsis/files/NSIS%203/3.13/) 的固定版本，从 Tauri 的镜像获取并验证 SHA-256，不安装系统级构建依赖。
+这会从同一份发布内容生成 `artifacts/CampusLink-<版本>-win-x64-Setup.exe` 和便携 ZIP。若未找到本机编译器，可把环境变量 `ISCC` 设为 `ISCC.exe` 的完整路径。GitHub 发布运行器使用校验过的 Inno Setup 7.1.1。
 
 发布时更新 `Directory.Build.props` 中的版本与 `docs/RELEASE_NOTES.md`，将改动合入 `main` 后，创建并推送同版本的 `vX.Y.Z` 标签。**Windows + GitHub Pages release** 工作流从同一标签构建测试网页、验证 Setup 安装、首次启动和卸载，随后把两个 Windows 包一起发布，再切换 Pages 并检查两个实际下载地址。若 Pages 步骤失败，在 Actions 重跑失败的任务即可；无需覆盖已发布的安装包。无标签的手动运行只验证，不发布。0.x 发行版标记为预览版。
 
