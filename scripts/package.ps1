@@ -26,4 +26,4 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip }
 [IO.Compression.ZipFile]::CreateFromDirectory($stage, $zip, [IO.Compression.CompressionLevel]::Optimal, $false)
 Get-Item -LiteralPath $zip
-if (!$PortableOnly) { & (Join-Path $PSScriptRoot 'package-installer.ps1') -PortableZip $zip -OutputDirectory $artifacts }
+if (!$PortableOnly) { & (Join-Path $PSScriptRoot 'package-installer.ps1') -PortableZip $zip -OutputDirectory $artifacts -Dotnet $Dotnet }

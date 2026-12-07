@@ -2,7 +2,8 @@
 param(
     [Parameter(Mandatory)][string]$PortableZip,
     [string]$Compiler,
-    [string]$OutputDirectory = (Join-Path (Split-Path -Parent $PSScriptRoot) 'artifacts')
+    [string]$OutputDirectory = (Join-Path (Split-Path -Parent $PSScriptRoot) 'artifacts'),
+    [string]$Dotnet = 'dotnet'
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
@@ -52,7 +53,16 @@ if (!$Compiler) {
 if (!$Compiler) { throw 'Inno Setup 6.7.3+ is required. Pass -Compiler with the path to ISCC.exe.' }
 $Compiler = (Get-Item -LiteralPath $Compiler).FullName
 $template = Join-Path $repo 'installer/CampusLink.iss'
-& $Compiler /Qp "/DReleaseVersion=$version" "/DPayloadDir=$payload" "/DInventory=$legacyList" "/O$staging" $template | Out-Host
+$ui = Join-Path $staging 'setup-ui'
+$uiProject = Join-Path $repo 'installer/SetupUi/SetupUi.csproj'
+$publish = @('publish', $uiProject, '-c', 'Release', '-r', 'win-x64', '--self-contained', 'true', "-p:Version=$version",
+    '-p:PublishSingleFile=true', '-p:EnableCompressionInSingleFile=true', '-p:IncludeNativeLibrariesForSelfExtract=true',
+    '-p:DebugType=None', '-p:DebugSymbols=false', '-o', $ui)
+& $Dotnet @publish | Out-Host
+if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath (Join-Path $ui 'CampusLink.SetupUi.exe') -PathType Leaf)) {
+    throw 'WPF installer UI publish failed.'
+}
+& $Compiler /Qp "/DReleaseVersion=$version" "/DPayloadDir=$payload" "/DInventory=$legacyList" "/DUiDir=$ui" "/O$staging" $template | Out-Host
 if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $tempInstaller -PathType Leaf)) { throw 'Inno Setup installer compilation failed.' }
 Move-Item -LiteralPath $tempInstaller -Destination $installer -Force
 Get-Item -LiteralPath $installer

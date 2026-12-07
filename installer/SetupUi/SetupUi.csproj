@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <AssemblyName>CampusLink.SetupUi</AssemblyName>
+    <RootNamespace>CampusLink.Setup</RootNamespace>
+    <ApplicationIcon>../../src/CampusLink.App/Assets/CampusLink.ico</ApplicationIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <Resource Include="../../src/CampusLink.App/Assets/CampusLink.ico" Link="Assets/CampusLink.ico" />
+    <EmbeddedResource Include="../../docs/licenses/CodexQuota-MIT.txt" />
+  </ItemGroup>
+</Project>

@@ -4,7 +4,10 @@ $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $exe = (Get-Item -LiteralPath $Installer).FullName
 $receipt = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{867FCA6B-31DF-45E5-A079-6A612FE8DD1B}_is1'
-if (Test-Path -LiteralPath $receipt) { throw 'Run this smoke test in an account without an existing CampusLink installation.' }
+$legacyReceipt = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\CampusLink'
+if ((Test-Path -LiteralPath $receipt) -or (Test-Path -LiteralPath $legacyReceipt)) {
+    throw 'Run this smoke test in an account without an existing CampusLink installation.'
+}
 $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'CampusLink.lnk'
 if (Test-Path -LiteralPath $shortcut) { throw 'An existing CampusLink shortcut is not a test fixture.' }
 $test = Join-Path (Join-Path $repo 'artifacts') ('installer-test-' + [Guid]::NewGuid().ToString('N'))
@@ -19,6 +22,21 @@ $appExe = Join-Path $app 'CampusLink.exe'
 $userFile = Join-Path $app 'personal-note.txt'
 $own = $null
 
+function InvokeTestSetup([string]$Destination, [string]$Log, [switch]$UiWorker) {
+    $args = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-','/LANG=zh',
+        ('/DIR="' + $Destination + '"'), ('/LOG="' + $Log + '"'))
+    if ($UiWorker) { $args += '/CLINTERACTIVE=yes' }
+    return Start-Process -FilePath $exe -ArgumentList $args -WindowStyle Hidden -PassThru -Wait
+}
+
+function AssertRejected([string]$Destination, [string]$Reason, [switch]$UiWorker) {
+    $log = Join-Path $test "$Reason.log"
+    $p = InvokeTestSetup $Destination $log -UiWorker:$UiWorker
+    if ($p.ExitCode -eq 0 -or !(Select-String -LiteralPath $log -SimpleMatch "CampusLink setup preflight: $Reason" -Quiet)) {
+        throw "Expected rejection '$Reason'. Setup log: $log"
+    }
+}
+
 function RemoveTestInstall {
     if (!(Test-Path -LiteralPath $receipt) -or !(Test-Path -LiteralPath $uninstaller)) { return }
     if ((Get-ItemPropertyValue -LiteralPath $receipt -Name InstallLocation).TrimEnd('\') -ne $app) { throw 'Refusing to uninstall a different installation.' }
@@ -26,11 +44,23 @@ function RemoveTestInstall {
     if ($p.ExitCode -ne 0 -or (Test-Path -LiteralPath $receipt)) { throw 'Uninstall did not remove the test registration.' }
 }
 try {
+    $occupied = Join-Path $parent 'Occupied'
+    [IO.Directory]::CreateDirectory($occupied) > $null
+    $unlisted = Join-Path $occupied 'personal-note.txt'
+    [IO.File]::WriteAllText($unlisted, 'keep this file')
+    AssertRejected $occupied 'Occupied'
+    if ((Get-Content -Raw -LiteralPath $unlisted) -ne 'keep this file' -or (Test-Path -LiteralPath $receipt)) {
+        throw 'The rejected installer changed an occupied directory or registered an install.'
+    }
     $log=Join-Path $test 'setup.log'
-    $p = Start-Process -FilePath $exe -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-','/LANG=zh',('/DIR="' + $app + '"'),('/LOG="' + $log + '"')) -WindowStyle Hidden -PassThru -Wait
+    $p = InvokeTestSetup $app $log -UiWorker
     if ($p.ExitCode -ne 0) { throw "Installation failed ($($p.ExitCode)). Setup log: $log" }
     if ((Get-ItemPropertyValue -LiteralPath $receipt -Name InstallLocation).TrimEnd('\') -ne $app -or
         !(Test-Path -LiteralPath $shortcut) -or !(Test-Path -LiteralPath $uninstaller)) { throw 'Windows integration is incomplete.' }
+    $second = Join-Path $parent 'Second'
+    AssertRejected $second 'AlreadyInstalled' -UiWorker
+    if (Test-Path -LiteralPath $second) { throw 'A second installation directory was created.' }
+    Write-Host 'PASS occupied directories and duplicate installs are rejected without changes'
     $manifest = Get-Content -Raw -LiteralPath (Join-Path $app '.campuslink-install.json') | ConvertFrom-Json
     $expected = @($manifest.files) + '.campuslink-install.json'
     $actual = @(Get-ChildItem -LiteralPath $app -File -Recurse -Force | ForEach-Object {

@@ -7,6 +7,7 @@
 
 #define SetupId "867FCA6B-31DF-45E5-A079-6A612FE8DD1B"
 #define UninstallKey "Software\Microsoft\Windows\CurrentVersion\Uninstall\{" + SetupId + "}_is1"
+#define LegacyUninstallKey "Software\Microsoft\Windows\CurrentVersion\Uninstall\CampusLink"
 
 [Setup]
 AppId={{{#SetupId}}
@@ -31,12 +32,8 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
-SetupMutex=Local\CampusLink.Setup
-AppMutex=Local\CampusLink.Desktop
 CloseApplications=no
 RestartApplications=no
-WizardStyle=modern dynamic windows11
-WizardImageFile=sidebar.bmp
 SetupIconFile=..\src\CampusLink.App\Assets\CampusLink.ico
 OutputBaseFilename=CampusLink-{#ReleaseVersion}-win-x64-Setup
 Compression=lzma2/fast
@@ -47,40 +44,30 @@ Name: "zh"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
 Name: "en"; MessagesFile: "compiler:Default.isl"
 
 [CustomMessages]
-zh.LocationTitle=选择安装位置
-en.LocationTitle=Choose where to install
-zh.LocationSummary=01 安装位置  ·  02 安装程序  ·  03 开始使用
-en.LocationSummary=01 Location  ·  02 Installation  ·  03 Get started
-zh.LocationIntro=选择上级目录，安装程序会自动添加 CampusLink 子文件夹。
-en.LocationIntro=Choose a parent folder. Setup adds a CampusLink subfolder automatically.
-zh.ParentLabel=上级目录
-en.ParentLabel=Parent folder
-zh.DestinationLabel=最终安装位置
-en.DestinationLabel=Final installation path
-zh.BadPath=请输入可用的本地磁盘路径。
-en.BadPath=Enter a path on an available local drive.
+zh.StartFailed=未能打开 CampusLink 安装界面。
+en.StartFailed=Could not open the CampusLink setup window.
+zh.SetupActive=CampusLink 安装程序已在运行，请返回已有窗口。
+en.SetupActive=CampusLink Setup is already running. Return to the existing installer.
 zh.Occupied=请选择新的或空的文件夹。安装程序不会覆盖现有文件或便携版。
 en.Occupied=Choose a new or empty folder. Setup will not overwrite existing files or a portable copy.
 zh.AlreadyInstalled=已安装 CampusLink。请在应用内检查更新；手动重装前请先从「已安装的应用」卸载。个人设置与接收文件会保留。
 en.AlreadyInstalled=CampusLink is already installed. Check updates in the app. Uninstall before a manual reinstall; settings and received files are kept.
 zh.Permissions=当前账户无法写入该位置。请选择可写的目录。
 en.Permissions=This location is not writable. Choose a folder you can write to.
+zh.Running=请从系统托盘退出正在运行的 CampusLink，然后重试。
+en.Running=Quit CampusLink from the system tray, then try again.
 zh.NoUninstall=请先从系统托盘退出 CampusLink，等待更新结束后再卸载。
 en.NoUninstall=Quit CampusLink from the tray and wait for any update to finish before uninstalling.
 zh.UnsafeUninstall=卸载目录包含连接、重解析点或缺少清单。为保护文件，卸载已停止。
 en.UnsafeUninstall=Uninstall stopped because its file inventory is missing or a managed path is linked elsewhere.
-zh.OpenApplication=启动 CampusLink
-en.OpenApplication=Launch CampusLink
 
 [Files]
+Source: "{#UiDir}\CampusLink.SetupUi.exe"; Flags: dontcopy
 Source: "{#PayloadDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
 Source: "{#Inventory}"; DestDir: "{code:MetadataDir}"; DestName: "payload-files.txt"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\CampusLink"; Filename: "{app}\CampusLink.exe"; WorkingDir: "{app}"
-
-[Run]
-Filename: "{app}\CampusLink.exe"; Description: "{cm:OpenApplication}"; WorkingDir: "{app}"; Flags: postinstall nowait skipifsilent unchecked
 
 [Code]
 const
@@ -89,10 +76,6 @@ const
   InvalidAttributes = $FFFFFFFF;
   StartupRun = 'Software\Microsoft\Windows\CurrentVersion\Run';
 
-var
-  LocationPage: TInputDirWizardPage;
-  PreviewPath: TNewStaticText;
-
 function FileAttributes(Path: String): Cardinal;
   external 'GetFileAttributesW@kernel32.dll stdcall';
 function OpenDirectory(Path: String; Access, Share: Cardinal; Security: NativeInt;
@@ -100,6 +83,10 @@ function OpenDirectory(Path: String; Access, Share: Cardinal; Security: NativeIn
   external 'CreateFileW@kernel32.dll stdcall';
 function CloseHandle(Handle: NativeInt): Integer;
   external 'CloseHandle@kernel32.dll stdcall';
+function CreateSetupMutex(Attributes: NativeInt; InitialOwner: Integer; Name: String): NativeInt;
+  external 'CreateMutexW@kernel32.dll stdcall';
+function SetEnvironmentVariable(Name, Value: String): Integer;
+  external 'SetEnvironmentVariableW@kernel32.dll stdcall';
 
 function DefaultParent: String;
 begin
@@ -114,7 +101,55 @@ begin
   if RegQueryStringValue(HKCU, '{#UninstallKey}', 'InstallLocation', Location) and
     RegQueryStringValue(HKCU, '{#UninstallKey}', 'UninstallString', Uninstaller) and
     FileExists(RemoveQuotes(Uninstaller)) then
+    Result := RemoveBackslashUnlessRoot(Location)
+  else if RegQueryStringValue(HKCU, '{#LegacyUninstallKey}', 'InstallLocation', Location) and
+    (Location <> '') and FileExists(AddBackslash(Location) + 'Uninstall.exe') then
     Result := RemoveBackslashUnlessRoot(Location);
+end;
+
+function ReserveSetup(const Role: String): Boolean;
+var Handle: NativeInt; ErrorCode: Integer;
+begin
+  Handle := CreateSetupMutex(0, 0, 'Local\CampusLink.Setup.{#SetupId}.' + Role);
+  ErrorCode := DLLGetLastError;
+  Result := (Handle <> 0) and (ErrorCode <> 183);
+  if Result then Exit; { The process retains the reservation until exit. }
+  if Handle <> 0 then CloseHandle(Handle);
+  SuppressibleMsgBox(CustomMessage('SetupActive'), mbError, MB_OK, IDOK);
+end;
+
+function QuoteArgument(Value: String): String;
+begin
+  if (Length(Value) > 0) and (Value[Length(Value)] = '\') then Value := Value + '\';
+  Result := '"' + Value + '"';
+end;
+
+function InitializeSetup: Boolean;
+var Args, TempDir: String; ExitCode: Integer;
+begin
+  Result := False;
+  { The frontend holds Entry while the separate silent worker holds Install. }
+  if not (WizardSilent and (ExpandConstant('{param:CLINTERACTIVE|}') = 'yes')) then
+    if not ReserveSetup('Entry') then Exit;
+  if WizardSilent then
+  begin
+    Result := ReserveSetup('Install');
+    Exit;
+  end;
+
+  ExtractTemporaryFile('CampusLink.SetupUi.exe');
+  TempDir := ExpandConstant('{tmp}');
+  if (SetEnvironmentVariable('CAMPUSLINK_SETUP_ORIGINAL_CACHE', '=' + GetEnv('DOTNET_BUNDLE_EXTRACT_BASE_DIR')) = 0) or
+     (SetEnvironmentVariable('DOTNET_BUNDLE_EXTRACT_BASE_DIR', TempDir) = 0) then
+  begin
+    MsgBox(CustomMessage('StartFailed'), mbError, MB_OK);
+    Exit;
+  end;
+  Args := QuoteArgument(ExpandConstant('{srcexe}')) + ' ' + ActiveLanguage + ' ' +
+    QuoteArgument(DefaultParent) + ' ' + QuoteArgument(RegisteredLocation);
+  if not Exec(AddBackslash(TempDir) + 'CampusLink.SetupUi.exe', Args, TempDir,
+    SW_SHOWNORMAL, ewWaitUntilTerminated, ExitCode) or (ExitCode <> 0) then
+    MsgBox(CustomMessage('StartFailed'), mbError, MB_OK);
 end;
 
 function DefaultInstallDir(Param: String): String;
@@ -133,62 +168,6 @@ end;
 function IsLocalPath(const Path: String): Boolean;
 begin
   Result := (Length(Path) >= 3) and (Copy(Path, 2, 2) = ':\') and (Pos('"', Path) = 0);
-end;
-
-function ResolveLocation(const Parent: String): String;
-var Path: String;
-begin
-  Result := '';
-  Path := Trim(Parent);
-  if not IsLocalPath(Path) then Exit;
-  Path := RemoveBackslashUnlessRoot(ExpandFileName(Path));
-  if not DirExists(ExtractFileDrive(Path) + '\') then Exit;
-  if CompareText(ExtractFileName(Path), Product) = 0 then Result := Path
-  else Result := AddBackslash(Path) + Product;
-end;
-
-procedure RefreshPreview(Sender: TObject);
-var Path: String;
-begin
-  Path := ResolveLocation(LocationPage.Values[0]);
-  WizardForm.NextButton.Enabled := Path <> '';
-  if Path = '' then Path := CustomMessage('BadPath');
-  PreviewPath.Caption := Path;
-end;
-
-procedure InitializeWizard;
-var Caption: TNewStaticText;
-begin
-  LocationPage := CreateInputDirPage(wpWelcome, CustomMessage('LocationTitle'),
-    CustomMessage('LocationSummary'), CustomMessage('LocationIntro'), False, '');
-  LocationPage.Add(CustomMessage('ParentLabel'));
-  LocationPage.Values[0] := DefaultParent;
-  Caption := TNewStaticText.Create(WizardForm);
-  Caption.Parent := LocationPage.Surface;
-  Caption.Top := LocationPage.Edits[0].Top + LocationPage.Edits[0].Height + ScaleY(18);
-  Caption.Width := LocationPage.SurfaceWidth;
-  Caption.Caption := CustomMessage('DestinationLabel');
-  PreviewPath := TNewStaticText.Create(WizardForm);
-  PreviewPath.Parent := LocationPage.Surface;
-  PreviewPath.AutoSize := False;
-  PreviewPath.WordWrap := True;
-  PreviewPath.Left := Caption.Left;
-  PreviewPath.Top := Caption.Top + Caption.Height + ScaleY(6);
-  PreviewPath.Width := LocationPage.SurfaceWidth;
-  PreviewPath.Height := ScaleY(42);
-  PreviewPath.Font.Style := [fsBold];
-  LocationPage.Edits[0].OnChange := @RefreshPreview;
-  RefreshPreview(WizardForm);
-end;
-
-function NextButtonClick(PageID: Integer): Boolean;
-var Path: String;
-begin
-  Result := True;
-  if (PageID <> LocationPage.ID) or WizardSilent then Exit;
-  Path := ResolveLocation(LocationPage.Values[0]);
-  Result := Path <> '';
-  if Result then WizardForm.DirEdit.Text := Path;
 end;
 
 function ChainSafe(Path: String): Boolean;
@@ -246,15 +225,21 @@ begin
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
-var Destination, Sidecar: String;
+var Destination, Sidecar, Code: String;
 begin
   Result := '';
   Destination := ExpandConstant('{app}');
   Sidecar := MetadataDir('');
-  if RegisteredLocation <> '' then Result := CustomMessage('AlreadyInstalled')
-  else if not ChainSafe(Destination) or not ChainSafe(Sidecar) or HasEntries(Destination) or HasEntries(Sidecar) then
-    Result := CustomMessage('Occupied')
-  else if not Writable(Destination) or not Writable(Sidecar) then Result := CustomMessage('Permissions');
+  Code := '';
+  if RegisteredLocation <> '' then Code := 'AlreadyInstalled'
+  else if CheckForMutexes('Local\CampusLink.Desktop') then Code := 'Running'
+  else if not ChainSafe(Destination) or not ChainSafe(Sidecar) or HasEntries(Destination) or HasEntries(Sidecar) then Code := 'Occupied'
+  else if not Writable(Destination) or not Writable(Sidecar) then Code := 'Permissions';
+  if Code <> '' then
+  begin
+    Log('CampusLink setup preflight: ' + Code);
+    Result := CustomMessage(Code);
+  end;
 end;
 
 function CleanupFile(const Folder, Relative: String): String;
