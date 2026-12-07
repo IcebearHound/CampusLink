@@ -25,8 +25,8 @@ npm ci --prefix cloud/pairing
 npm ci --prefix web
 npm run build --prefix web
 npm test --prefix web
-npx --prefix web playwright install chromium
+npx --prefix web playwright install --no-shell chromium
 npm run test:browser --prefix web
 ~~~
 
-浏览器测试会启动本地信令与静态站点。只预览时，构建后运行 `node web/test/server.mjs`，打开 `http://127.0.0.1:41275/CampusLink/`。要本地测试配对码，再在 `cloud/pairing` 运行 `npm run dev -- --port 43137 --ip 127.0.0.1`。正式发布流程见[安装与发布](INSTALL.md)。
+浏览器测试会启动本地信令与静态站点，默认使用 Playwright 自带的 Chromium 新无头模式，不再启动独立的 `chrome-headless-shell.exe`。只预览时，构建后运行 `node web/test/server.mjs`，打开 `http://127.0.0.1:41275/CampusLink/`。要本地测试配对码，再在 `cloud/pairing` 运行 `npm run dev -- --port 43137 --ip 127.0.0.1`。正式发布流程见[安装与发布](INSTALL.md)。

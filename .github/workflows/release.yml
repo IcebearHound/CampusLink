@@ -40,7 +40,7 @@ jobs:
             cloud/pairing/package-lock.json
       - run: npm ci --prefix cloud/pairing
       - run: npm ci --prefix web
-      - run: npx --prefix web playwright install --with-deps chromium
+      - run: npx --prefix web playwright install --with-deps --no-shell chromium
       - run: npm test --prefix web && npm run build --prefix web && npm run test:browser --prefix web
       - name: Verify public pairing service before release
         if: github.event_name == 'push' && github.ref_type == 'tag'
@@ -90,7 +90,7 @@ jobs:
           set -euo pipefail
           npm ci --prefix cloud/pairing
           npm ci --prefix web
-          npx --prefix web playwright install chromium
+          npx --prefix web playwright install --no-shell chromium
           npm run build --prefix web
           npm run test:browser --prefix web -- native-interop
       - name: Build and exercise Windows ZIP and Setup
