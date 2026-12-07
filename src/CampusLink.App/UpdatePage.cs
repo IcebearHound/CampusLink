@@ -140,7 +140,7 @@ public partial class MainWindow
     private async Task RunUpdateAsync(UpdateOffer? offer)
     {
         if (applyingUpdate) return;
-        if (state.HasActive) { state.Say("请先完成或取消正在进行的文件传输。"); return; }
+        if (state.HasActive || WebSessionBusy) { state.Say("请先结束正在进行的传输或跨平台连接。"); return; }
         applyingUpdate = true;
         PreparedUpdate? prepared = null;
         try
@@ -188,7 +188,7 @@ public partial class MainWindow
                 return;
             }
             if (prepared is null || ct.IsCancellationRequested) return;
-            if (state.HasActive) { state.Say("更新尚未应用。请先完成当前传输。"); return; }
+            if (state.HasActive || WebSessionBusy) { state.Say("更新尚未应用。请先结束当前传输或跨平台连接。"); return; }
             if (Program.RestartForUpdate(prepared)) prepared = null;
         }
         catch (Exception ex) when (Maintenance.Expected(ex))

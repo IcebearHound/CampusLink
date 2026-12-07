@@ -6,7 +6,7 @@
 
 ## 用浏览器互传
 
-Android、iOS、macOS、Linux 和 Windows 都可打开[网页端](https://icebearhound.github.io/CampusLink/)。一台创建设备配对码，另一台扫码或输入代码，前者允许后即可互传。Windows 客户端顶部的 **网页传输** 可一键打开网页。
+Android、iOS、macOS、Linux 和 Windows 都可打开[网页端](https://icebearhound.github.io/CampusLink/)。Windows 客户端里也可以点 **跨平台传输**：在 App 内创建配对链接，或粘贴对方发来的网页邀请。两端连接后不用切换到外部浏览器。
 
 ## 两台 Windows 原生客户端
 

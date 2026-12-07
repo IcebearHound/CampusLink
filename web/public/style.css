@@ -64,5 +64,7 @@ a:focus-visible,button:focus-visible,input:focus-visible,textarea:focus-visible,
 .help{border-bottom:1px solid var(--line);padding:17px 0 12px;color:var(--muted)}.help summary{color:var(--text);cursor:pointer;width:fit-content;padding:4px 0}.help p{margin:7px 0;max-width:76ch}.help a{color:var(--mint)}
 footer{padding-block:13px 23px;color:var(--muted);font-size:.87rem}footer a{color:var(--mint)}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+[data-embedded=true] .site-header,[data-embedded=true] .intro,[data-embedded=true] footer>a,[data-embedded=true] .windows-help{display:none}
+[data-embedded=true] main{padding-top:14px}
 @media(max-width:740px){.intro{grid-template-columns:1fr 32%;gap:10px;min-height:0;padding:28px 0}.hero-art{align-self:center}.pair-fields{grid-template-columns:1fr}.card{padding:18px}}
 @media(max-width:520px){.wrap{width:calc(100% - 30px)}.header-inner{min-height:65px}.brand{font-size:1.07rem}.brand img{width:30px;height:30px}.brand small{display:none}.download{padding:6px 8px;gap:5px}.download svg{width:17px}.intro{gap:4px;grid-template-columns:1fr 24%;padding:24px 0}.intro p{font-size:.97rem}.intro h1{font-size:clamp(2.45rem,9.5vw,3.35rem)}.work{grid-template-columns:1fr}.transfer{grid-template-columns:1fr}.transfer .actions{justify-content:flex-start}#ticket{gap:10px}#qr{width:100px;height:100px}#ticket-code{font-size:1.35rem}.card-title{gap:6px}}

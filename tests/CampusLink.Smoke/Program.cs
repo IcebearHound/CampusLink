@@ -92,6 +92,19 @@ try
             await Fail<FormatException>(() => Task.FromResult(InvitationLink.Parse(invalid)));
         Check(InvitationLink.MayContainInvite("分享 " + link) && InvitationLink.MayContainInvite(invite.ToString()) &&
             !InvitationLink.MayContainInvite("ordinary text"), "recognize sensitive invite text without blocking ordinary clipboard text");
+        var webLink = WebInvitationLink.Workspace + "#code=0123ABCD";
+        var reply = WebInvitationLink.Workspace + "#invite=" + Uri.EscapeDataString(
+            """{"v":1,"type":"answer","name":"手机","sdp":"v=0\r\n"}""");
+        Check(WebInvitationLink.Parse($"给你：[配对]({webLink})").AbsoluteUri == webLink &&
+            WebInvitationLink.Parse(reply).AbsoluteUri == reply && InvitationLink.MayContainInvite(webLink) &&
+            InvitationLink.MayContainInvite(reply) && !InvitationLink.MayContainInvite(WebInvitationLink.Workspace),
+            "import browser links from chat and keep both invitation types out of clipboard sync");
+        foreach (var invalid in new[] {
+            webLink.Replace("https:", "http:"), webLink.Replace("github.io/", "github.io.evil.example/"),
+            WebInvitationLink.Workspace + "other/#code=0123ABCD", webLink + "&next=1", webLink + " " + reply,
+            WebInvitationLink.Workspace + "#invite=%7Bfake%7D#fragment", WebInvitationLink.Workspace + "#code=0123O0XX"
+        })
+            await Fail<FormatException>(() => Task.FromResult(WebInvitationLink.Parse(invalid)));
         attempt = Accept();
         await Fail<AuthenticationException>(() => Peer.ConnectAsync(deviceB, new string('0', 32), a, "Unit A", ct));
         await Fail<AuthenticationException>(async () => { await attempt; });

@@ -7,6 +7,12 @@ async function connect(a,b) {
   await expect(a.locator("#ticket-code")).toHaveText(/^[A-Z0-9]{8}$/,{timeout:15000});
   const code = await a.locator("#ticket-code").innerText();
   await expect(a.locator("#qr")).toHaveAttribute("src",/^data:image\/gif/);
+  await a.evaluate(() => Object.defineProperty(navigator,"clipboard",{configurable:true,value:{
+    writeText:() => Promise.reject(new Error("Clipboard permission denied"))
+  }}));
+  await a.locator("#copy-ticket").click();
+  await expect(a.locator("#ticket-link")).toBeVisible();
+  await expect(a.locator("#ticket-link")).toHaveValue(new URL("./#code=" + code,a.url()).href);
   await b.goto("./#code=" + code);
   await expect(b.locator("#code")).toHaveValue(code);
   await b.locator("#name").fill("接收设备");
@@ -82,4 +88,45 @@ test("Manual invitations connect without signaling", async ({browser,baseURL}) =
     await expect(a.locator("#connection")).toHaveText(/直连$/,{timeout:35000});
     await expect(b.locator("#connection")).toHaveText(/直连$/,{timeout:35000});
   } finally { await a.close(); await b.close(); }
+});
+
+test("Desktop link import uses the existing workspace and protects the active pairing", async ({browser,baseURL}) => {
+  const host = await browser.newPage({baseURL});
+  const peer = await browser.newPage({baseURL});
+  const receive = (page,url) => page.evaluate(url => window.chrome.webview.dispatchEvent(
+    new MessageEvent("message",{data:{type:"campuslink:invite",url}})),url);
+  const workspace = "https://icebearhound.github.io/CampusLink/";
+  try {
+    await host.addInitScript(() => {
+      const bridge = new EventTarget();
+      window.desktopMessages = [];
+      bridge.postMessage = value => window.desktopMessages.push(value);
+      (window.chrome ??= {}).webview = bridge;
+    });
+    await host.goto("./");
+    await expect(host.locator("html")).toHaveAttribute("data-embedded","true");
+    await expect(host.locator("#windows")).toBeHidden();
+    expect(await host.evaluate(() => window.desktopMessages)).toContain("campuslink:ready");
+    await receive(host,"https://other.example/CampusLink/#code=0123ABCD");
+    await expect(host.locator("#code")).toHaveValue("");
+    await receive(host,workspace + "#code=0123ABCD");
+    await expect(host.locator("#code")).toHaveValue("0123ABCD");
+
+    await host.locator("#manual-open").click();
+    await expect(host.locator("#manual-output")).toHaveValue(/#invite=/,{timeout:12000});
+    await peer.goto(await host.locator("#manual-output").inputValue());
+    await peer.getByRole("button",{name:/接受.*的邀请/}).click();
+    await expect(peer.locator("#manual-output")).toHaveValue(/#invite=/,{timeout:12000});
+    const answer = new URL(await peer.locator("#manual-output").inputValue()).hash;
+    await receive(host,workspace + answer);
+    await expect(host.locator("#manual-input")).toHaveValue(workspace + answer);
+    await host.locator("#manual-apply").click();
+    await expect(host.locator("#connection")).toHaveText(/直连$/,{timeout:35000});
+    await expect(peer.locator("#connection")).toHaveText(/直连$/,{timeout:35000});
+    await receive(host,workspace + "#code=AAAABBBB");
+    await expect(host.locator("#pair-error")).toContainText("请先结束当前配对或连接");
+    await expect(host.locator("#connection")).toHaveText(/直连$/);
+    await host.locator("#stop").click();
+    expect(await host.evaluate(() => window.desktopMessages.at(-1))).toBe("campuslink:idle");
+  } finally { await host.close(); await peer.close(); }
 });

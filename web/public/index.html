@@ -55,6 +55,7 @@
           <img id="qr" alt="打开 CampusLink 配对链接的二维码" width="128" height="128">
           <div><strong id="ticket-code"></strong><p>让对方扫码，或在网页上输入配对码。</p><div class="actions"><button id="copy-ticket">复制配对链接</button></div></div>
         </div>
+        <label id="ticket-link-field" hidden>配对链接<input id="ticket-link" type="text" readonly></label>
         <div class="actions" id="approval" hidden><button id="approve" class="primary">允许连接</button><button id="deny">拒绝</button></div>
         <section id="manual" hidden aria-label="手动交换邀请">
           <label><span id="manual-output-label">本机的邀请</span><textarea id="manual-output" rows="2" readonly></textarea></label>
@@ -94,8 +95,8 @@
       <div>
         <p>推荐使用新版 Safari、Chrome、Edge 或 Firefox。连不上时，先让两台设备接入同一个 Wi‑Fi，再试一次。没有云配对服务时，可以手动交换邀请。</p>
         <p>文件和剪贴板通过 WebRTC 加密直传，浏览器会选择可达的 IPv6 或 IPv4 路径。若能识别地址类型，连接状态会显示 IPv6 或 IPv4。配对服务只协商连接，不中继文件。传输时请保持页面打开，手机不要锁屏。</p>
-        <p>剪贴板需要手动粘贴与复制。若要和 Windows 电脑互传，也请在那台电脑上打开网页端；Windows 原生直连模式仍供两台 Windows 客户端使用。</p>
-        <p>可用浏览器的「安装」或「添加到主屏幕」打开此工具。Windows 安装包只为当前用户安装；也可 <a id="windows-portable" href="https://github.com/IcebearHound/CampusLink/releases">下载便携 ZIP</a>，完整解压后运行 CampusLink.exe。</p>
+        <p>剪贴板需要手动粘贴与复制。和 Windows 电脑互传时，可以使用 Windows 客户端里的「跨平台传输」，也可以用浏览器。Windows 原生直连模式仍供两台 Windows 客户端使用。</p>
+        <p class="windows-help">可用浏览器的「安装」或「添加到主屏幕」打开此工具。Windows 安装包只为当前用户安装；也可 <a id="windows-portable" href="https://github.com/IcebearHound/CampusLink/releases">下载便携 ZIP</a>，完整解压后运行 CampusLink.exe。</p>
       </div>
     </details>
   </main>

@@ -1,9 +1,7 @@
-# CampusLink 0.3.0 · 网页直传
+# CampusLink 0.3.1 · App 内跨平台配对
 
-[打开 CampusLink 网页端](https://icebearhound.github.io/CampusLink/)。Android、iOS、macOS、Linux 和 Windows 上的现代浏览器可扫码或使用配对码连接，双向传文件、文件夹 ZIP 和剪贴板。也可不经配对服务，手动交换邀请和应答。
+- Windows 客户端新增 **跨平台传输** 工作台：与 iPhone、Android、macOS、Linux 及其他浏览器设备扫码配对、传文件和剪贴板，无需切换到外部浏览器。
+- **设备 → 粘贴邀请** 可识别来自网页端的配对码链接、手动邀请及应答；仍保留原有 Windows 原生配对方式。
+- 内置工作台使用系统的 Microsoft Edge WebView2 Runtime。如无法启动，可以使用默认浏览器打开同一邀请。
 
-- WebRTC 通过可达的 IPv6 或 IPv4 加密直连。文件不经过服务器；浏览器允许识别地址时会显示当前地址类型。
-- 已配对的两台设备保留各自的页面，可在断线后重新配对并续传。浏览器剪贴板按需粘贴和复制，不在后台监听。
-- Windows 安装版和便携版现在都可以从网页下载。客户端增加「网页传输」入口，原有 Windows IPv6/TLS 直连与原地更新保持可用。
-
-Windows x64 Setup 和 ZIP 均未进行代码签名。校园网的跨设备连接受实际网络和浏览器策略限制。
+[打开 CampusLink 网页端](https://icebearhound.github.io/CampusLink/)。Windows x64 安装包及便携 ZIP 仍为未签名预览版。

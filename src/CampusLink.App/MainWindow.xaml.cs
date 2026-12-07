@@ -17,6 +17,8 @@ public partial class MainWindow : Window
     private readonly RelayState state;
     private readonly DispatcherTimer toastClock;
     private readonly Dictionary<string, FrameworkElement> pages;
+    private WebTransferWindow? webTransfer;
+    internal bool WebSessionBusy => webTransfer?.SessionBusy == true;
     private App Program => (App)Application.Current;
 
     public MainWindow(RelayState state)
@@ -69,10 +71,18 @@ public partial class MainWindow : Window
     private void Navigate(object sender, RoutedEventArgs e)
     { if (sender is FrameworkElement { Tag: string name }) Switch(name); }
     private void GoConnect(object sender, RoutedEventArgs e) => Switch("Connect");
-    private void OpenWeb(object sender, RoutedEventArgs e)
+    private void OpenWeb(object sender, RoutedEventArgs e) => ShowWebTransfer();
+    private void ShowWebTransfer(Uri? invite = null)
     {
-        try { Process.Start(new ProcessStartInfo("https://icebearhound.github.io/CampusLink/") { UseShellExecute = true }); }
-        catch (Win32Exception) { state.Say("无法打开网页端，请在浏览器中访问 icebearhound.github.io/CampusLink。"); }
+        if (webTransfer is null)
+        {
+            webTransfer = new(state.DataDirectory, Icon);
+            webTransfer.Closed += (_, _) => webTransfer = null;
+        }
+        if (invite is not null) webTransfer.Import(invite);
+        if (!webTransfer.IsVisible) webTransfer.Show();
+        if (webTransfer.WindowState == WindowState.Minimized) webTransfer.WindowState = WindowState.Normal;
+        webTransfer.Activate();
     }
     private void ShowWidget(object sender, RoutedEventArgs e) => Program.ShowWidget();
     private void Minimize(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
@@ -177,11 +187,17 @@ public partial class MainWindow : Window
         try
         {
             var text = data is null ? Clipboard.GetText() : data.GetData(DataFormats.UnicodeText, true) as string;
+            if (text is not null && WebInvitationLink.MayContainInvite(text))
+            {
+                ShowWebTransfer(WebInvitationLink.Parse(text));
+                return;
+            }
             state.ReadInvitation(text ?? "", true);
             input.Focus();
             input.CaretIndex = 0;
         }
         catch (ExternalException) { state.Say("剪贴板正被其他应用占用，请重试。"); }
+        catch (FormatException ex) { state.Say(ex.Message); }
     }
 
     private FrameworkElement ConnectionPage()
@@ -224,6 +240,7 @@ public partial class MainWindow : Window
         var inviteActions = Actions(join);
         On(Action(inviteActions, "粘贴邀请", () => PasteInvitation(input)), nameof(state.CanStart));
         On(Action(inviteActions, "使用邀请连接", async () => await state.JoinAsync(true), true), nameof(state.CanJoinInvitation));
+        Action(inviteActions, "跨平台传输", () => ShowWebTransfer());
         var preview = BoundText(join, nameof(state.InvitationPreview));
         AutomationProperties.SetLiveSetting(preview, AutomationLiveSetting.Polite);
         var cloudActions = Actions(join);

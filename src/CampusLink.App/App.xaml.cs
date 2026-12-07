@@ -91,7 +91,7 @@ public partial class App : Application
 
     internal bool RestartForUpdate(PreparedUpdate prepared)
     {
-        if (Quitting || state is null || profile is null || state.HasActive) return false;
+        if (Quitting || state is null || profile is null || state.HasActive || main?.WebSessionBusy == true) return false;
         Maintenance.Start(prepared, profile.IsDefault ? null : profile.Root);
         Quitting = true;
         state.Options.LastUpdateCheck = DateTimeOffset.UtcNow;
@@ -165,7 +165,9 @@ public partial class App : Application
     internal void Quit()
     {
         if (Quitting) return;
-        if (state?.HasActive == true && main?.Prompt("退出 CampusLink？", "正在传输的文件会中断。接收端保留尚未完成的数据。",
+        bool webBusy = main?.WebSessionBusy == true;
+        if ((state?.HasActive == true || webBusy) && main?.Prompt("退出 CampusLink？",
+            webBusy ? "正在进行的配对或传输会中断。跨平台工作台的当前会话将结束。" : "正在传输的文件会中断。接收端保留尚未完成的数据。",
             [("继续传输", 0), ("退出", 1)]) != 1) return;
         Quitting = true;
         state?.Shutdown();

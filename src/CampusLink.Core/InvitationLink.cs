@@ -47,7 +47,7 @@ public static class InvitationLink
 
     public static bool MayContainInvite(string text) =>
         text.Contains(Scheme, StringComparison.OrdinalIgnoreCase) || text.Contains("CL1|", StringComparison.Ordinal) ||
-        text.Contains("/pair/#", StringComparison.Ordinal);
+        text.Contains("/pair/#", StringComparison.Ordinal) || WebInvitationLink.MayContainInvite(text);
 
     private static string Encode(byte[] bytes) => Convert.ToBase64String(bytes)
         .TrimEnd('=').Replace('+', '-').Replace('/', '_');

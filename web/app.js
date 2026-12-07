@@ -6,6 +6,9 @@ import { bytes, Transfers } from "./transfers.js";
 const $ = id => document.getElementById(id);
 const hidden = (id, value) => { $(id).hidden = value; };
 const text = (id, value) => { $(id).textContent = value; };
+const desktop = window.chrome?.webview;
+const tellDesktop = message => desktop?.postMessage("campuslink:" + message);
+if (desktop) document.documentElement.dataset.embedded = "true";
 let connected = false, ticketLink = "", clipboardFiles = [], folderBusy = false;
 const status = (value, on = false) => { text("connection",value); $("connection").dataset.on = on; };
 const error = message => { text("pair-error",message); hidden("pair-error",!message); };
@@ -22,10 +25,12 @@ const workState = () => {
   clipboardState();
 };
 const pairLive = message => {
+  tellDesktop("active");
   error("");
   status("配对中");
   hidden("pair-form",true); hidden("pair-live",false);
-  hidden("manual",true); hidden("ticket",true); hidden("approval",true);
+  hidden("manual",true); hidden("ticket",true); hidden("ticket-link-field",true); hidden("approval",true);
+  $("ticket-link").value = "";
   text("pair-message",message);
   text("stop","取消配对");
 };
@@ -33,10 +38,12 @@ const pairLive = message => {
 const pairing = new Pairing({
   live:pairLive,
   reset(message, wasConnected) {
+    tellDesktop("idle");
     connected = false;
     status("未连接");
     hidden("pair-form",false); hidden("pair-live",true);
     $("manual-output").value = $("manual-input").value = "";
+    $("ticket-link").value = "";
     ticketLink = "";
     error(message);
     if (wasConnected && !message) note("已断开。重新配对后可继续未完成的传输。");
@@ -46,6 +53,7 @@ const pairing = new Pairing({
   ticket(code, link) {
     pairLive("配对码 5 分钟内有效。");
     ticketLink = link;
+    $("ticket-link").value = link;
     text("ticket-code",code);
     const qr = qrcode(0,"M");
     qr.addData(link); qr.make();
@@ -68,7 +76,8 @@ const pairing = new Pairing({
   connected(name) {
     connected = true;
     status("已直连",true);
-    hidden("approval",true); hidden("ticket",true); hidden("manual",true);
+    hidden("approval",true); hidden("ticket",true); hidden("ticket-link-field",true); hidden("manual",true);
+    $("ticket-link").value = "";
     $("manual-output").value = $("manual-input").value = "";
     ticketLink = "";
     text("pair-message","已与「" + (name || "对方设备") + "」建立加密直连。");
@@ -171,7 +180,10 @@ function paint() {
 async function copy(value, field) {
   try { await navigator.clipboard.writeText(value); note("已复制。"); }
   catch {
-    if (field?.select) { field.focus(); field.select(); }
+    if (field?.select) {
+      if (field.id === "ticket-link") hidden("ticket-link-field",false);
+      field.focus(); field.select();
+    }
     else if (field) {
       const selection = window.getSelection();
       if (selection) { const range = document.createRange(); range.selectNodeContents(field); selection.removeAllRanges(); selection.addRange(range); }
@@ -212,7 +224,7 @@ handle("manual-open",() => {
   return pairing.manual(deviceName());
 });
 handle("manual-form",e => { e.preventDefault(); return pairing.apply(deviceName(),$("manual-input").value); },"submit");
-handle("copy-ticket",() => copy(ticketLink), "click", note);
+handle("copy-ticket",() => copy(ticketLink,$("ticket-link")), "click", note);
 handle("copy-manual",() => copy($("manual-output").value,$("manual-output")), "click", note);
 
 function sendFiles(files) {
@@ -271,20 +283,45 @@ handle("clipboard-form",e => {
 handle("clear-history",() => transfers.clear());
 
 let initialInvite;
-function readFragment() {
-  const hash = location.hash.slice(1);
+function receiveInvite(url) {
+  const hash = url.hash.slice(1);
+  const invite = hash.startsWith("invite=") ? parseInvite(url.href) : null;
+  if (invite?.type === "answer" && pairing.active?.mode === "manual-host" && pairing.active.id === invite.id) {
+    $("manual-input").value = url.href;
+    error("");
+    $("manual-apply").focus();
+    return;
+  }
+  if (pairing.active) { error("请先结束当前配对或连接，再使用新的邀请。"); return; }
   if (hash.startsWith("code=") && codePattern.test(hash.slice(5))) {
+    initialInvite = null;
+    text("manual-open","手动交换邀请");
     $("code").value = hash.slice(5);
-    if (!pairing.active) $("join").focus();
-  }
-  if (hash.startsWith("invite=")) {
-    initialInvite = parseInvite(location.href);
-    if (initialInvite?.type === "offer") text("manual-open","接受「" + initialInvite.name + "」的邀请");
-    else error(initialInvite?.type === "answer" ? "请把此应答链接粘贴回原来的配对页面。" : "邀请无效或已过期。");
-  }
-  if (hash.startsWith("code=") || hash.startsWith("invite=")) history.replaceState(null,"",location.pathname + location.search);
+    error("");
+    $("join").focus();
+  } else if (invite?.type === "offer") {
+    initialInvite = invite;
+    text("manual-open","接受「" + invite.name + "」的邀请");
+    error("");
+    $("manual-open").focus();
+  } else error(invite?.type === "answer" ? "请把此应答链接粘贴回创建邀请的工作台。" : "邀请无效或已过期。");
 }
+function readFragment() {
+  if (!/^#(?:code|invite)=/.test(location.hash)) return;
+  receiveInvite(new URL(location.href));
+  history.replaceState(null,"",location.pathname + location.search);
+}
+desktop?.addEventListener("message", event => {
+  const data = event.data;
+  if (data?.type !== "campuslink:invite" || typeof data.url !== "string" || data.url.length > 46000) return;
+  try {
+    const url = new URL(data.url);
+    if (url.origin === "https://icebearhound.github.io" && url.pathname === "/CampusLink/" &&
+        !url.search && /^#(?:code|invite)=/.test(url.hash)) receiveInvite(url);
+  } catch { error("请粘贴完整的 CampusLink 网页配对链接。"); }
+});
 window.addEventListener("hashchange",readFragment);
 readFragment();
 workState();
+tellDesktop("ready");
 if ("serviceWorker" in navigator) void navigator.serviceWorker.register("./sw.js").catch(() => {});
