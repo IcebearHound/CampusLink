@@ -1,9 +1,9 @@
 import { clipValid } from "./clipboard-link.js";
+import { confirmationBytes, maxClipboard } from "./protocol.js";
 import { icon } from "./icons.js";
 
 const same = (a,b) => a === b || !!(a && b && a.kind === b.kind && a.bytes.length === b.bytes.length &&
   a.bytes.every((byte,i) => byte === b.bytes[i]));
-const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8",{fatal:true});
 const privateText = value => /campuslink:\/\/|CL1\||\/pair\/#|#(?:code|invite)=/i.test(value) ||
   /^(?=.*[0-9]|[A-Z-]+$)[a-zA-Z0-9]{4}-?[a-zA-Z0-9]{4}$/.test(value.trim());
@@ -22,9 +22,9 @@ function validate(row) {
   return pixels > 0 && pixels <= 16_000_000;
 }
 
-export function clipboardPanel(link, peerName) {
+export function clipboardPanel(link, peerName, sendLarge) {
   const $ = id => document.getElementById(id);
-  let active, last, pending, initialized = false, canRead = false, reading = false, writing = false;
+  let active, last, pending, largeReady = false, initialized = false, canRead = false, reading = false, writing = false;
   let warning = "", generation = 0, writeVersion = 0;
   const rows = [], urls = [];
   const focused = () => document.visibilityState === "visible" && document.hasFocus();
@@ -35,7 +35,7 @@ export function clipboardPanel(link, peerName) {
       active = live?.active ? live : null;
       generation++;
       pending = last = null;
-      initialized = false;
+      largeReady = initialized = false;
       warning = "";
     }
     $("clip-toggle").disabled = !live;
@@ -48,6 +48,7 @@ export function clipboardPanel(link, peerName) {
       : canRead ? "已绑定 · 正在准备浏览器剪贴板"
       : "已绑定 · 浏览器未开放自动读取，可在下面粘贴新内容。");
     $("clip-input").hidden = !active || canRead;
+    $("clip-send-large").hidden = !active || !largeReady;
     $("clip-apply").hidden = !pending || !active?.canApply(pending.rev);
   };
 
@@ -96,16 +97,21 @@ export function clipboardPanel(link, peerName) {
     paint();
   }
 
+  async function clipboardRow(kind,blob) {
+    if (!clipValid(kind,blob.size)) return blob.size > confirmationBytes ? {kind,blob} : null;
+    return {kind,bytes:new Uint8Array(await blob.arrayBuffer())};
+  }
   async function sample() {
-    if (!navigator.clipboard.read) return {kind:"text",bytes:encoder.encode(await navigator.clipboard.readText())};
+    if (!navigator.clipboard.read)
+      return clipboardRow("text", new Blob([await navigator.clipboard.readText()]));
+
     const items = await navigator.clipboard.read();
     for (const kind of ["text","image"]) {
       const type = kind === "text" ? "text/plain" : "image/png";
       const item = items.find(i => i.types.includes(type));
       if (!item) continue;
       const blob = await item.getType(type);
-      if (!clipValid(kind,blob.size)) return null;
-      return {kind,bytes:new Uint8Array(await blob.arrayBuffer())};
+      return clipboardRow(kind,blob);
     }
     return null;
   }
@@ -155,7 +161,8 @@ export function clipboardPanel(link, peerName) {
       if (version !== generation || write !== writeVersion || !focused()) return;
       const previous = last;
       last = row;
-      if (initialized && row && !same(previous,row)) publish(row);
+      largeReady = !!row?.blob;
+      if (initialized && row?.bytes && (!previous?.bytes || !same(previous,row))) publish(row);
       initialized = true;
     } catch {
       if (version === generation && focused()) canRead = false;
@@ -180,15 +187,35 @@ export function clipboardPanel(link, peerName) {
     live.enable(true);
     void poll();
   };
+  async function offerLarge(row, version) {
+    if (row.blob.size > maxClipboard) { warning = "大剪贴板单项最多 256 MiB，未发送。"; update(); return; }
+    if (row.kind === "text" && privateText(await row.blob.text())) {
+      if (version === generation) { warning = "配对邀请不会通过剪贴板发送。"; update(); }
+      return;
+    }
+    if (version !== generation || !active) return;
+    try { sendLarge(row.kind,row.blob); warning = "接收请求已加入传输记录。"; }
+    catch (e) { warning = e.message; }
+    update();
+  }
+  $("clip-send-large").onclick = async () => {
+    const version = generation;
+    try {
+      const row = await sample();
+      if (row?.blob && version === generation) await offerLarge(row,version);
+    } catch { warning = "未能读取剪贴板，请重试。"; update(); }
+  };
   $("clip-input").addEventListener("paste",async e => {
     if (!active || !e.clipboardData) return;
     e.preventDefault();
     const version = generation;
     const files = [...e.clipboardData.files];
-    const image = files.find(f => f.type === "image/png" && clipValid("image",f.size));
-    const row = image ? {kind:"image",bytes:new Uint8Array(await image.arrayBuffer())}
-      : files.length ? null : {kind:"text",bytes:encoder.encode(e.clipboardData.getData("text/plain"))};
-    if (row && version === generation) publish(row);
+    const image = files.find(f => f.type === "image/png");
+    const row = image ? await clipboardRow("image",image)
+      : files.length ? null : await clipboardRow("text",new Blob([e.clipboardData.getData("text/plain")]));
+    if (!row || version !== generation) return;
+    if (row.blob) await offerLarge(row,version);
+    else publish(row);
   });
   $("clip-apply").onclick = () => { if (pending) void apply(pending,true); };
   $("clip-clear").onclick = () => {

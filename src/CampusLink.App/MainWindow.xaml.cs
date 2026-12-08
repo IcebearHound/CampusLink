@@ -68,7 +68,7 @@ public partial class MainWindow : Window
         SourceInitialized += (_, _) =>
         {
             if (HwndSource.FromHwnd(new WindowInteropHelper(this).Handle) is { } source)
-                clipboardBridge = new(source, ClipboardFeedback, () => browser.ClipboardBinding, RecordBoundClipboard);
+                clipboardBridge = new(source, ClipboardFeedback, () => browser.ClipboardBinding, RecordBoundClipboard,browser.ShareClipboardAsync);
         };
         StateChanged += (_, _) =>
         {
@@ -121,7 +121,7 @@ public partial class MainWindow : Window
         ConnectionChannel.Text = active ? browser.Channel : "";
         ConnectionDetail.Text = browser.Detail;
         ConnectionDetail.ToolTip = ConnectionDetail.Text;
-        WorkspaceImportHint.Text = InMeshRoom ? "拖入文件或文件夹，加入工作区后可选择接收设备。" : "拖入文件或文件夹。连接时自动共享，断开时保留在本机。";
+        WorkspaceImportHint.Text = InMeshRoom ? "拖入文件或文件夹，加入工作区后可选择接收设备。" : "拖入文件或文件夹。连接时共享，超过 100 MB 需对方确认；断开时保留在本机。";
         RefreshClipboardBinding();
         diskWatch?.SetPeer(state.Options.ShareFolderWrites ? FileConnection : null);
         foreach (var button in workspaceSendButtons) button.IsEnabled = active;
@@ -384,7 +384,7 @@ public partial class MainWindow : Window
         Bind(picker, Selector.SelectedValueProperty, nameof(state.Appearance), true);
         appearance.Children.Add(picker);
         var pair = TwoColumns(outer);
-        var receive = Card(pair, "共享工作区", "已配对的设备发送文件时自动存入工作区。同名保留两份。", "folder");
+        var receive = Card(pair, "共享工作区", "校验成功的文件存入工作区，超过 100 MB 需先确认接收。同名保留两份。", "folder");
         Label(receive, SharedFiles.Root);
         var shellEntry = new CheckBox { Content = "在「此电脑」中显示共享文件夹", IsChecked = state.Options.ShowWorkspaceInThisPc };
         shellEntry.Click += (_, _) => { state.Options.ShowWorkspaceInThisPc = shellEntry.IsChecked == true; state.Save(); ConfigureWorkspace(); };

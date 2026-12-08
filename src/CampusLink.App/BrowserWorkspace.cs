@@ -18,25 +18,33 @@ internal sealed partial class BrowserWorkspace : IDisposable
     private readonly BrowserTransfers transfers;
     private readonly BrowserPairing signaling = new(new Uri(BrowserPairing.DefaultService));
     private readonly CacheLocations cache;
-    private readonly SemaphoreSlim sendQueue = new(1, 1);
+    private readonly List<SendJob> sendQueue = [];
+    private sealed record SendJob(Guid Peer,string Name,Func<CancellationToken,Task<BrowserOutgoing>> Prepare,BrowserFolder? Group = null,string? Binding = null)
+    {
+        public BrowserOutgoing? Item { get; set; }
+        public bool Attempted { get; set; }
+    }
     private readonly TextBlock sent = new() { TextWrapping = TextWrapping.Wrap, Margin = new(0, 5, 0, 0) };
     private readonly Border emptyActivity = new();
     private readonly ProgressBar sendMeter = new() { Margin = new(0,6,0,0), Visibility = Visibility.Collapsed };
     private readonly StackPanel incomingList = new();
     private readonly Dictionary<BrowserIncoming,(Border Container, TextBlock Status, ProgressBar Meter, WrapPanel Actions)> incoming = [];
-    private readonly Button cancel, retry;
+    private readonly Button cancel, pause, retry, abandon;
     private readonly MainWindow main;
     private Attempt? attempt;
-    private CancellationTokenSource? sending;
-    private BrowserOutgoing? retryItem;
+    private CancellationTokenSource? sending, pausing;
+    private SendJob? outgoing;
+    private string sendStage = "";
+    private bool resumeRequested;
     private bool closed;
-    public bool CacheInUse => sending is not null || saving || room is not null || roomSending;
+    public bool CacheInUse => sending is not null || saving || clipboardWrites != 0 || room is not null || roomSending;
+    private int clipboardWrites;
     private bool saving;
     private string peerName = "", channel = "", detail = "";
     public FrameworkElement PairingPanel { get; }
     public FrameworkElement ActivityPanel { get; }
     internal BrowserClipboard? ClipboardBinding => transfers.Clipboard;
-    public bool HasActivity => incoming.Count != 0 || sent.Text.Length != 0;
+    public bool HasActivity => incoming.Count != 0 || sent.Text.Length != 0 || roomOutgoingList.Children.Count != 0;
     public object? FileConnection => transfers.Connection;
     public bool Connected => transfers.Peer is not null || RoomConnected;
     public bool Pairing => attempt is not null || room is not null && !RoomConnected;
@@ -65,11 +73,32 @@ internal sealed partial class BrowserWorkspace : IDisposable
         transfers.IncomingChanged += row => main.Dispatcher.InvokeAsync(() => { if (!closed) { PaintIncoming(row); Refresh(); } });
         transfers.SentProgress += (row,n) => main.Dispatcher.InvokeAsync(() =>
         {
-            if (closed || sending is null) return;
+            if (closed || sending is null || outgoing?.Item?.Id != row.Id) return;
+            sendStage = "sending";
             sent.Text = $"发送 · {row.Relative ?? row.Name} · {FileSize.Format(n)} / {FileSize.Format(row.Size)}";
             sendMeter.IsIndeterminate = false;
             sendMeter.Maximum = Math.Max(1,row.Size);
             sendMeter.Value = n;
+        });
+        transfers.SentStage += (row,stage) => main.Dispatcher.InvokeAsync(() =>
+        {
+            if (closed || sending is null || outgoing?.Item?.Id != row.Id) return;
+            sendStage = stage;
+            sent.Text = (stage == "offered" ? "等待对方接收 · " : "等待对方校验 · ") + (row.Relative ?? row.Name);
+            Refresh();
+        });
+        transfers.ResumeRequested += id => main.Dispatcher.InvokeAsync(async () =>
+        {
+            if (outgoing?.Item?.Id != id) return;
+            if (sending is null) await RunSending();
+            else resumeRequested = true;
+        });
+        transfers.OutgoingCanceled += id => main.Dispatcher.InvokeAsync(() =>
+        {
+            if (sending is not null || outgoing?.Item?.Id != id) return;
+            sendStage = "canceled";
+            sent.Text = "对方取消了接收。 · " + outgoing.Name;
+            Refresh();
         });
         transfers.Disconnected += () => main.Dispatcher.InvokeAsync(() =>
         {
@@ -87,12 +116,23 @@ internal sealed partial class BrowserWorkspace : IDisposable
         ActivityPanel=activity;
         var files=Card(activity,"传输活动","history");
         var row=Actions(files);
-        cancel=Button(row,"取消发送",() => { sending?.Cancel(); roomSendCancellation?.Cancel(); },"close");
-        retry=Button(row,"继续 / 重试",async () => {
-            if(retryItem is { } item) await RunSending(async token => await SendItem(item,true,token));
-        },"history");
+        pause=Button(row,"暂停发送",() => pausing?.Cancel());
+        cancel=Button(row,"取消发送",CancelOutgoing,"close");
+        retry=Button(row,"重试发送",RunSending,"history");
+        abandon=Button(row,"放弃此项",async () =>
+        {
+            if (outgoing is { } job)
+            {
+                CancelOutgoing();
+                SkipFolder(job.Group);
+                outgoing=null;
+                Refresh();
+                await RunSending();
+            }
+        });
         files.Children.Add(sent);
         files.Children.Add(sendMeter);
+        files.Children.Add(roomOutgoingList);
         emptyActivity.SetResourceReference(FrameworkElement.StyleProperty,"WorkspaceState");
         var emptyDock = new DockPanel();
         var emptyGlyph = new Glyph { Kind="transfer", Width=19, Height=19, Margin=new(0,1,9,0), VerticalAlignment=VerticalAlignment.Top };
@@ -148,8 +188,14 @@ internal sealed partial class BrowserWorkspace : IDisposable
         Show(currentPair,peer is not null);
         currentPeer.Text=peerName;
         disconnectButton.IsEnabled=attempt is null;
-        Show(cancel,sending is not null || roomSending);
-        Show(retry,sending is null && peer is not null && retryItem?.Peer==peer);
+        Show(pause,sending is not null && sendStage != "checking");
+        Show(cancel,(sending is not null && sendStage != "checking") || (outgoing is not null && sendStage is "paused" or "interrupted"));
+        retry.Content = sendStage == "paused" ? "继续发送" : "重试发送";
+        Show(retry,sending is null && peer is not null && outgoing?.Peer==peer &&
+            (sendStage != "canceled" || transfers.SupportsControls) &&
+            (outgoing?.Binding is null || transfers.CanSendClipboard(outgoing.Binding)));
+        Show(abandon,sending is null && outgoing is not null);
+        foreach (var row in incoming.Keys) if (row.Status is "paused" or "interrupted" or "canceled" or "failed") PaintIncoming(row);
         Show(emptyActivity,!HasActivity);
         if (notify) main.RefreshConnectionView();
     }
@@ -460,7 +506,23 @@ internal sealed partial class BrowserWorkspace : IDisposable
         if (ClipboardBinding is { } live)
         {
             string source = peerName;
-            live.Changed += () => main.Dispatcher.InvokeAsync(main.RefreshClipboardBinding);
+            live.Changed += () => main.Dispatcher.InvokeAsync(async () =>
+            {
+                if (closed) return;
+                main.RefreshClipboardBinding();
+                sendQueue.RemoveAll(job => job.Binding is not null && !transfers.CanSendClipboard(job.Binding));
+                if (outgoing is { Binding: not null } job && !transfers.CanSendClipboard(job.Binding))
+                {
+                    if (sending is not null) sending.Cancel();
+                    else
+                    {
+                        outgoing = null;
+                        sent.Text = "剪贴板绑定已解除，大剪贴板未发送。";
+                        Refresh();
+                        await RunSending();
+                    }
+                }
+            });
             live.Received += (revision,kind,bytes) => main.Dispatcher.InvokeAsync(
                 () => main.ApplyBoundClipboard(live,revision,kind,bytes,source));
         }
@@ -507,28 +569,84 @@ internal sealed partial class BrowserWorkspace : IDisposable
         else if(Connected || sending is not null) transfers.Disconnect();
     }
 
-    internal Task ShareAsync(IReadOnlyList<Source> sources) => RunSending(async token =>
+    internal async Task ShareAsync(IReadOnlyList<Source> sources)
     {
-        bool supportsPaths = transfers.SupportsPaths;
-        var groups = sources.GroupBy(source => supportsPaths ? source.Relative : source.Relative.Split('/')[0]);
-        foreach (var group in groups)
+        if (transfers.Peer is not { } peer) return;
+        try
         {
-            token.ThrowIfCancellationRequested();
-            var source = group.First();
-            if (!supportsPaths && source.Relative.Contains('/'))
-            {
-                var staged = cache.NewOutgoing(false, "文件夹.zip");
-                await Task.Run(() => ZipFolder(group, staged, token), token);
-                await SendItem(await transfers.PrepareAsync(staged, "file", group.Key + ".zip", token), false, token);
-            }
-            else
+            var jobs = BuildShareJobs(sources,transfers,peer);
+            if (sendQueue.Count + jobs.Count > 5000) throw new IOException("发送队列最多 5000 项。");
+            sendQueue.AddRange(jobs);
+            if (outgoing is null) await RunSending();
+        }
+        catch (Exception ex) when (Expected(ex)) { if (!closed) main.ToastMessage(Message(ex)); }
+    }
+
+    private List<SendJob> BuildShareJobs(IReadOnlyList<Source> sources,BrowserTransfers engine,Guid peer)
+    {
+        bool supportsPaths = engine.SupportsPaths;
+        var jobs = new List<SendJob>();
+        foreach (var group in sources.GroupBy(source => source.Relative.Split('/')[0]))
+        {
+            bool folder = group.First().Relative.Contains('/');
+            long total = group.Sum(source =>
             {
                 ReceivePaths.CheckChain(source.Local);
-                await SendItem(await transfers.PrepareAsync(source.Local, "file", Path.GetFileName(source.Local), token,
-                    supportsPaths ? source.Relative : null), false, token);
+                return new FileInfo(source.Local).Length;
+            });
+            bool large = BrowserTransfers.NeedsConsent(total);
+            if (large && (!engine.SupportsControls || folder && !supportsPaths))
+                throw new IOException("对方版本不支持大内容接收确认。文件已保存在本机工作区。");
+            if (!supportsPaths && folder)
+            {
+                jobs.Add(new(peer,group.Key,async token =>
+                {
+                    var staged = cache.NewOutgoing(false,"文件夹.zip");
+                    await Task.Run(() => ZipFolder(group,staged,token),token);
+                    return await engine.PrepareAsync(staged,"file",group.Key + ".zip",token);
+                }));
+                continue;
+            }
+            BrowserFolder? batch = large && folder ? new(Guid.NewGuid(),total) : null;
+            foreach (var source in group)
+            {
+                jobs.Add(new(peer,source.Relative,token =>
+                {
+                    ReceivePaths.CheckChain(source.Local);
+                    return engine.PrepareAsync(source.Local,"file",Path.GetFileName(source.Local),token,source.Relative,batch);
+                },batch));
             }
         }
-    });
+        return jobs;
+    }
+
+    internal async Task ShareClipboardAsync(string kind, byte[] bytes, int consent)
+    {
+        if (transfers.Peer is not { } peer || transfers.ClipboardTransferToken(consent) is not { } binding ||
+            !transfers.CanSendClipboard(binding))
+        { main.ToastMessage("对方版本不支持大剪贴板接收确认，请先更新。"); return; }
+        if (main.CacheCleaning) { main.ToastMessage("正在清理缓存，请重新复制大剪贴板。"); return; }
+        if (sendQueue.Count >= 5000) { main.ToastMessage("发送队列已满，请稍后重新复制。"); return; }
+        string name = kind == "text" ? "剪贴板文本.txt" : "剪贴板图片.png";
+        clipboardWrites++;
+        try
+        {
+            var path = cache.NewOutgoing(true,name);
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(transfers.ConnectionClosed);
+            try { await File.WriteAllBytesAsync(path,bytes,stop.Token); }
+            catch
+            {
+                try { File.Delete(path); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+                throw;
+            }
+            if (closed || !transfers.CanSendClipboard(binding)) { File.Delete(path); return; }
+            sendQueue.Add(new(peer,name,token => transfers.PrepareAsync(path,"clipboard-"+kind,name,token,binding:binding),Binding:binding));
+            main.ToastMessage("大剪贴板已加入传输队列，等待对方接收。");
+            if (outgoing is null) _ = RunSending();
+        }
+        catch (Exception ex) when (Expected(ex)) { if (!closed) main.ToastMessage("大剪贴板未发送，请重新复制。"); }
+        finally { clipboardWrites--; }
+    }
 
     private static void ZipFolder(IEnumerable<Source> sources,string staged,CancellationToken token)
     {
@@ -543,52 +661,94 @@ internal sealed partial class BrowserWorkspace : IDisposable
         }
     }
 
-    private async Task RunSending(Func<CancellationToken,Task> sendWork)
+    private void CancelOutgoing()
     {
-        if (FileConnection is not { } connection) return;
-        var disconnected = transfers.ConnectionClosed;
-        await sendQueue.WaitAsync();
-        if (closed || !ReferenceEquals(FileConnection, connection))
-        {
-            sendQueue.Release();
-            return;
-        }
+        if (sending is not null) { sending.Cancel(); return; }
+        if (outgoing is not { } job) return;
+        if (job.Item is { } item && job.Attempted) transfers.CancelOutgoing(item);
+        sendStage = "canceled";
+        sent.Text = "已取消发送 · " + job.Name;
+        Refresh();
+    }
+
+    private void SkipFolder(BrowserFolder? folder)
+    {
+        if (folder is null) return;
+        sendQueue.RemoveAll(job => job.Group == folder);
+    }
+
+    private async Task RunSending()
+    {
+        if (closed || sending is not null || transfers.Peer is not { } peer || outgoing is { } held && held.Peer != peer) return;
         if (main.CacheCleaning)
         {
-            sendQueue.Release();
             main.ToastMessage("正在清理缓存。文件已保留在工作区，可重试发送。");
             return;
         }
-        using var ct=CancellationTokenSource.CreateLinkedTokenSource(disconnected);
-        sending=ct;
-        sent.Text="正在准备…";
-        sendMeter.IsIndeterminate=true;
-        Show(sendMeter,true);
-        Refresh();
-        try { await sendWork(ct.Token); }
-        catch(Exception ex) when(Expected(ex)) { if(!closed) sent.Text=Message(ex); }
-        finally
+        var disconnected = transfers.ConnectionClosed;
+        while (!closed && !disconnected.IsCancellationRequested)
         {
-            if(ct.IsCancellationRequested && !disconnected.IsCancellationRequested) retryItem=null;
-            sending=null;
-            sendQueue.Release();
-            if (!closed) { Show(sendMeter,false); Refresh(); }
+            if (outgoing is null)
+            {
+                int next = sendQueue.FindIndex(job => job.Peer == peer);
+                if (next < 0) break;
+                outgoing = sendQueue[next];
+                sendQueue.RemoveAt(next);
+            }
+            var job = outgoing;
+            if (job.Binding is not null && !transfers.CanSendClipboard(job.Binding)) { outgoing = null; continue; }
+            using var cancelToken = new CancellationTokenSource();
+            using var pauseToken = new CancellationTokenSource();
+            using var prep = CancellationTokenSource.CreateLinkedTokenSource(cancelToken.Token,pauseToken.Token,disconnected);
+            sending=cancelToken;
+            pausing=pauseToken;
+            sendStage="preparing";
+            sent.Text="正在准备 · " + job.Name;
+            sendMeter.IsIndeterminate=true;
+            Show(sendMeter,true);
+            Refresh();
+            try
+            {
+                job.Item ??= await job.Prepare(prep.Token);
+                var retrying = job.Attempted;
+                job.Attempted=true;
+                await transfers.SendAsync(job.Item,retrying,cancelToken.Token,pauseToken.Token);
+                outgoing=null;
+                sent.Text="已发送 · " + job.Name;
+            }
+            catch (BrowserTransferDeclined ex)
+            {
+                SkipFolder(job.Group);
+                outgoing=null;
+                sent.Text=ex.Message + " · " + job.Name;
+            }
+            catch (Exception ex) when (Expected(ex))
+            {
+                sendStage=ex is BrowserTransferStopped stopped ? stopped.Status :
+                    disconnected.IsCancellationRequested ? "interrupted" : cancelToken.IsCancellationRequested ? "canceled" :
+                    pauseToken.IsCancellationRequested ? "paused" : "interrupted";
+                if (job.Binding is not null && !transfers.CanSendClipboard(job.Binding)) outgoing = null;
+                sent.Text=(ex is OperationCanceledException ? sendStage switch {
+                    "paused"=>"已暂停发送", "canceled"=>"已取消发送", _=>"连接已断开"
+                } : Message(ex)) + " · " + job.Name;
+            }
+            finally
+            {
+                sending=pausing=null;
+                if (!closed) { Show(sendMeter,false); Refresh(); }
+            }
+            bool resume = resumeRequested && sendStage is "paused" or "interrupted" or "canceled";
+            resumeRequested=false;
+            if (outgoing is not null && !resume) break;
         }
     }
-    private async Task SendItem(BrowserOutgoing item,bool continuing,CancellationToken token)
-    {
-        retryItem=item;
-        sent.Text=$"正在发送 · {item.Relative ?? item.Name}";
-        try { await transfers.SendAsync(item,continuing,token); }
-        catch(BrowserTransferDeclined) { retryItem=null; throw; }
-        retryItem=null;
-        if(!closed) sent.Text=$"已发送 · {item.Name}";
-    }
 
+    private BrowserTransfers Receiver(BrowserIncoming row) => roomOffers.TryGetValue(row,out var source) ? source.Engine : transfers;
     private void PaintIncoming(BrowserIncoming row)
     {
         if(row.Status=="expired")
         {
+            roomOffers.Remove(row);
             if(incoming.Remove(row,out var expired))
             {
                 incomingList.Children.Remove(expired.Container);
@@ -610,25 +770,35 @@ internal sealed partial class BrowserWorkspace : IDisposable
             ui=(container,detail,meter,Actions(body));
             label.Text=row.Relative ?? row.Name;
             incoming[row]=ui;
-            if (row.Status=="waiting") main.ToastMessage($"收到文件邀请：{row.Name}");
+            if (row.Status=="waiting") main.ToastMessage(row.Group is not null
+                ? $"收到大文件夹邀请：{row.Relative?.Split('/')[0]}" : $"等待接收：{row.Name}");
         }
         var stage=row.Status switch { "waiting"=>"等待接收","receiving"=>"接收中","checking"=>"正在校验","done"=>"已完成",
-            "interrupted"=>"已中断","canceled"=>"已取消",_=>"失败" };
+            "paused"=>"已暂停","interrupted"=>"已中断","canceled"=>"已取消","skipped"=>"已拒绝",_=>"失败" };
         ui.Status.Text=(roomOffers.TryGetValue(row,out var source) ? source.Name+" · " : "")+$"{stage} · {FileSize.Format(row.Count)} / {FileSize.Format(row.Size)}";
+        if (row.Status=="waiting" && row.Group is { } group)
+            ui.Status.Text += $" · 整个文件夹：{row.Relative?.Split('/')[0]} · {FileSize.Format(group.Size)}";
         ui.Status.SetResourceReference(TextBlock.ForegroundProperty,row.Status switch { "done"=>"Success", "failed"=>"Warn", _=>"Soft" });
         ui.Meter.IsIndeterminate=row.Status=="checking";
         ui.Meter.Maximum=Math.Max(1,row.Size);
         ui.Meter.Value=row.Count;
-        Show(ui.Meter,row.Status is "receiving" or "checking");
-        if (Equals(ui.Actions.Tag,row.Status)) return;
-        ui.Actions.Tag=row.Status;
+        Show(ui.Meter,row.Status is "receiving" or "checking" or "paused" or "interrupted");
+        var engine = Receiver(row);
+        bool canRetry = engine.CanRetry(row);
+        bool active = engine.Peer == row.Peer;
+        var actionState = (row.Status,canRetry,active);
+        if (Equals(ui.Actions.Tag,actionState)) return;
+        ui.Actions.Tag=actionState;
         ui.Actions.Children.Clear();
         if(row.Status=="waiting")
         {
-            Button(ui.Actions,"接收",() => Decide(row,true),"download");
-            Button(ui.Actions,"跳过",() => Decide(row,false));
+            Button(ui.Actions,row.Group is null ? "接收" : "接收文件夹",() => Decide(row,true),"download");
+            Button(ui.Actions,"拒绝",() => Decide(row,false));
         }
-        if(row.Status=="receiving") Button(ui.Actions,"取消接收",() => Decide(row,false),"close");
+        if (row.Status=="receiving") Button(ui.Actions,"暂停接收",() => RunReceiveAction(() => engine.PauseAsync(row)));
+        if (canRetry) Button(ui.Actions,row.Status=="paused" ? "继续接收" : "重试接收",() => engine.RequestRetry(row),"history");
+        if (active && row.Status is "receiving" or "paused" or "interrupted")
+            Button(ui.Actions,"取消接收",() => Decide(row,false),"close");
         if(row.Status=="done")
         {
             if (row.Kind == "file")
@@ -641,9 +811,10 @@ internal sealed partial class BrowserWorkspace : IDisposable
             if(row.Kind=="image") Button(ui.Actions,"复制图片",() => Copy(row),"copy");
         }
     }
-    private async Task Decide(BrowserIncoming row,bool accept)
+    private Task Decide(BrowserIncoming row,bool accept) => RunReceiveAction(() => Receiver(row).DecideAsync(row,accept));
+    private async Task RunReceiveAction(Func<Task> action)
     {
-        try { await (roomOffers.TryGetValue(row,out var source) ? source.Engine : transfers).DecideAsync(row,accept); }
+        try { await action(); }
         catch(Exception ex) when(Expected(ex)) { main.ToastMessage(Message(ex)); }
     }
     private void Save(BrowserIncoming row)
@@ -715,9 +886,9 @@ internal sealed partial class BrowserWorkspace : IDisposable
             current.Deleted.UnionWith(legacy.Deleted);
             return new TransferCache.Cleanup(current.Deleted, current.Failed + legacy.Failed);
         }));
-        if (retryItem is { } retry && result.Deleted.Contains(retry.Path))
+        if (outgoing?.Item is { } retained && result.Deleted.Contains(retained.Path))
         {
-            retryItem = null;
+            outgoing = null;
             sent.Text = "发送缓存已清理。需要重试时，请重新选择源内容。";
         }
         if (!closed) Refresh();

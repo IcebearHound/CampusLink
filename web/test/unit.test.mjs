@@ -222,3 +222,106 @@ test("resume from a persisted nonzero offset, then cancel a new transfer before 
     assert.equal(row(b).count,0);
   } finally { again.close(); }
 });
+
+test("large offers wait before opening storage; the boundary and legacy gate are strict", async () => {
+  const a = new Transfers(() => {},() => {},store,null,async () => {});
+  let opened = 0;
+  const b = new Transfers(() => {},() => {},() => { opened++; return store(); },null,async () => {});
+  const [x,y] = attach(a,b);
+  try {
+    await until(() => a.link.peer && b.link.peer);
+    const offer = {type:"offer",kind:"file",name:"size.bin",hash:"0".repeat(64)};
+    const send = (m) => x.send(JSON.stringify(m));
+    const exact = crypto.randomUUID();
+    send({...offer,id:exact,size:100_000_000});
+    await until(() => row(b)?.status === "receiving");
+    assert.equal(opened,1);
+    send({type:"cancel",id:exact});
+    await until(() => row(b).status === "canceled");
+    const id = crypto.randomUUID();
+    send({...offer,id,size:100_000_001});
+    await until(() => row(b).status === "waiting");
+    assert.equal(opened,1);
+    x.send(new ArrayBuffer(10));
+    await b.inbox;
+    assert.equal(row(b).count,0);
+    b.cancel(row(b),true);
+    await until(() => row(b).status === "skipped");
+    assert.equal(opened,1);
+    a.link.controls = false;  // A legacy hello omits the feature bit.
+    assert.throws(() => a.queue([{blob:{size:100_000_001},name:"legacy.bin"}]),/请先更新/);
+  } finally { y.close(); }
+});
+
+test("either side can pause and resume; cancellation discards the partial and retries from zero", async () => {
+  const a = new Transfers(() => {},() => {},store,null,async () => {});
+  let contents, opens = [];
+  const b = new Transfers(() => {},() => {},() => {
+    const entry = store();
+    return {...entry, open(n) { opens.push(n); return entry.open(n); }};
+  },null,async (_,blob) => contents = Buffer.from(await blob.arrayBuffer()));
+  const [x,y] = attach(a,b);
+  const bytes = Buffer.alloc(windowBytes * 3 + 17,73);
+  try {
+    await until(() => a.link.peer && b.link.peer);
+    let blocked = 0;
+    y.check = m => m.type !== "ack" || (++blocked,false);
+    a.queue([{blob:new Blob([bytes]),name:"control.bin"}]);
+    await until(() => blocked === 1);
+    b.pause(row(b));
+    await until(() => row(a).status === "paused" && row(b).status === "paused");
+    assert.equal(row(b).count,windowBytes);
+    b.retry(row(b));
+    await until(() => blocked === 2);
+    a.pause(row(a));
+    await until(() => row(a).status === "paused" && row(b).status === "paused");
+    assert.equal(row(b).count,windowBytes * 2);
+    a.retry(row(a));
+    await until(() => blocked === 3);
+    b.cancel(row(b));
+    await until(() => row(a).status === "canceled" && row(b).status === "canceled");
+    assert.equal(row(b).count,0);
+    y.check = undefined;
+    b.retry(row(b));
+    await until(() => row(a).status === "done" && row(b).status === "done");
+    assert.deepEqual(opens,[0,windowBytes,windowBytes * 2,0]);
+    assert.deepEqual(contents,bytes);
+  } finally { x.close(); }
+});
+
+test("folder confirmation covers only the recorded root and byte budget", async () => {
+  const b = new Transfers(() => {},() => {},store,null,async () => {});
+  const a = new Transfers(() => {},() => {},store,null,async () => {});
+  const [x,y] = attach(a,b);
+  const sent = [];
+  try {
+    await until(() => a.link.peer && b.link.peer);
+    y.check = m => { sent.push(m); return true; };
+    const group = {id:crypto.randomUUID(),size:100_000_001};
+    const offer = {type:"offer",kind:"file",name:"piece.bin",relative:"project/piece.bin",hash:"0".repeat(64),group,size:51_000_000};
+    const send = m => x.send(JSON.stringify(m));
+    const first = crypto.randomUUID();
+    send({...offer,id:first});
+    await until(() => row(b)?.status === "waiting");
+    assert.equal(sent.length,0);
+    await b.accept(row(b));
+    assert.equal(sent.at(-1).type,"ready");
+    send({type:"cancel",id:first});
+    await until(() => row(b).status === "canceled");
+    send({...offer,id:crypto.randomUUID(),relative:"other/piece.bin",size:49_000_001});
+    await until(() => sent.at(-1).type === "skip");
+    send({...offer,id:crypto.randomUUID(),size:49_000_002});
+    await until(() => sent.length === 3);
+    assert.equal(sent.at(-1).type,"skip");
+    const second = crypto.randomUUID();
+    send({...offer,id:second,size:49_000_001});
+    await until(() => row(b).status === "receiving");
+    assert.equal(sent.at(-1).type,"ready");
+    send({type:"cancel",id:second});
+    await until(() => row(b).status === "canceled");
+    b.rows.delete(first); // Evicted history must not turn a replay into an approved new file.
+    send({...offer,id:first});
+    await until(() => sent.length === 5);
+    assert.equal(sent.at(-1).type,"skip");
+  } finally { x.close(); }
+});

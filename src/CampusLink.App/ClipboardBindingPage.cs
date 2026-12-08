@@ -18,7 +18,7 @@ public partial class MainWindow
 
     private void AddClipboardBinding(Panel page)
     {
-        var card = Card(page,"绑定剪贴板","两端都开启后，新复制的文本和图片会自动出现在对方的剪贴板。","clipboard");
+        var card = Card(page,"绑定剪贴板","两端都开启后，新复制的文本和图片可自动同步。超过 100 MB 时，由对方在传输活动中确认接收。","clipboard");
         bindingToggle = Action(Actions(card),"开启绑定",ToggleClipboardBinding,true,"link");
         bindingStatus.Margin = new(0,5,0,1);
         bindingStatus.SetResourceReference(TextBlock.ForegroundProperty,"Soft");

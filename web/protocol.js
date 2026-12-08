@@ -5,6 +5,12 @@ import { Unzlib, Zip, ZipPassThrough, zlibSync } from "fflate";
 export const MiB = 1024 * 1024;
 export const maxFile = 1024 * MiB;
 export const maxMemory = 64 * MiB;
+export const confirmationBytes = 100_000_000;
+export const largeClipboard = kind => kind === "clipboard-text" || kind === "clipboard-image";
+export const maxClipboard = 256 * MiB;
+export const transferLimit = kind => kind === "file" ? maxFile : kind === "text" ? maxText
+  : kind === "image" ? maxImage : largeClipboard(kind) ? maxClipboard : 0;
+export const needsConsent = ({size, group}) => size > confirmationBytes || group != null;
 export const maxText = MiB;
 export const maxImage = 12 * MiB;
 export const packet = 16 * 1024;
@@ -66,9 +72,13 @@ export function validOffer(m) {
   if (!idPattern.test(m.id) || typeof m.name !== "string" || !m.name || m.name !== fileName(m.name) ||
       typeof m.hash !== "string" || !/^[0-9a-f]{64}$/.test(m.hash) || !Number.isSafeInteger(m.size) || m.size < 0) return false;
   if (m.relative != null && (m.kind !== "file" || !validRelative(m.relative))) return false;
-  return m.kind === "file" ? m.size <= maxFile
-    : m.kind === "text" ? m.size > 0 && m.size <= maxText
-    : m.kind === "image" && m.size > 0 && m.size <= maxImage;
+  if (m.group != null && (m.kind !== "file" || !m.relative?.includes("/") ||
+      typeof m.group.id !== "string" || !idPattern.test(m.group.id) ||
+      !Number.isSafeInteger(m.group.size) || m.group.size <= confirmationBytes ||
+      m.group.size < m.size || m.group.size > maxFile * 5000)) return false;
+  const limit = transferLimit(m.kind);
+  return limit > 0 && m.size <= limit && (m.kind === "file" || m.size > 0) &&
+    (!largeClipboard(m.kind) || m.size > confirmationBytes);
 }
 
 export async function hashBlob(blob, check = () => {}) {

@@ -69,9 +69,9 @@ internal static class BrowserSmoke
         var done=new TaskCompletionSource<BrowserIncoming>(TaskCreationOptions.RunContinuationsAsynchronously);
         service.IncomingChanged += row =>
         {
-            if (row.Kind == "file" && row.Status == "waiting")
-                done.TrySetException(new IOException("A shared file waited for confirmation."));
-            if(row.Kind!="file" && row.Status=="waiting") _=Task.Run(async () => {
+            if (row.Kind == "file" && row.Status == "waiting" && !BrowserTransfers.NeedsConsent(row.Size,row.Group))
+                done.TrySetException(new IOException("A small shared file waited for confirmation."));
+            if (row.Kind is "text" or "image" && row.Status=="waiting") _=Task.Run(async () => {
                 try
                 {
                     await service.DecideAsync(row,true);
@@ -138,6 +138,7 @@ internal static class BrowserSmoke
         var back = await toA.Task.WaitAsync(TimeSpan.FromSeconds(5),token);
         if (back.Kind != "text" || Encoding.UTF8.GetString(back.Data) != "复制到另一端" || !clipboardA.CanApply(back.Revision))
             throw new IOException("Clipboard did not synchronize in the reverse direction.");
+        await TestControlledNativeTransfers(a,b,workspace,path,sandbox,token);
         var disabled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         clipboardA.Changed += () => { if (!clipboardA.Active) disabled.TrySetResult(); };
         clipboardB.Enable(false);
@@ -172,6 +173,67 @@ internal static class BrowserSmoke
             !File.Exists(saved) || !File.Exists(result.Path) || !File.Exists(unrelated))
             throw new InvalidOperationException("Manual cleanup did not preserve non-cache copies.");
         Console.WriteLine("PASS separate file/clipboard cache, 7-day expiration, manual cleanup and preserved source/saved copies");
+    }
+
+    private static async Task TestControlledNativeTransfers(BrowserTransfers a,BrowserTransfers b,WorkspaceFiles workspace,
+        string small,string sandbox,CancellationToken token)
+    {
+        async Task<BrowserIncoming> Wait(Guid id,string status,Func<Task> action)
+        {
+            var changed = new TaskCompletionSource<BrowserIncoming>(TaskCreationOptions.RunContinuationsAsynchronously);
+            void OnChange(BrowserIncoming row) { if (id == row.Id && row.Status == status) changed.TrySetResult(row); }
+            b.IncomingChanged += OnChange;
+            try
+            {
+                await action();
+                return await changed.Task.WaitAsync(TimeSpan.FromSeconds(10),token);
+            }
+            finally { b.IncomingChanged -= OnChange; }
+        }
+
+        var big = Path.Combine(sandbox,"confirmation-boundary.bin");
+        using (var file = File.Create(big)) file.SetLength(BrowserTransfers.ConfirmationBytes+1);
+        var item = await a.PrepareAsync(big,"file","confirmation-boundary.bin",token);
+        Task send = Task.CompletedTask;
+        var offered = await Wait(item.Id,"waiting",() => { send=a.SendAsync(item,false,token); return Task.CompletedTask; });
+        if (send.IsCompleted || File.Exists(offered.Path) || File.Exists(Path.Combine(workspace.Root,item.Name)))
+            throw new IOException("The sender streamed a large file before approval.");
+        await b.DecideAsync(offered,false);
+        try { await send; throw new IOException("A declined transfer succeeded."); }
+        catch (BrowserTransferDeclined) { }
+
+        var batch = new BrowserFolder(Guid.NewGuid(),BrowserTransfers.ConfirmationBytes+1);
+        var grouped = await a.PrepareAsync(small,"file","part.bin",token,"big-folder/part.bin",batch);
+        using var pause = new CancellationTokenSource();
+        void PauseAtCheckpoint(BrowserOutgoing row,long offset)
+        { if (row.Id == grouped.Id && offset >= BrowserTransfers.WindowBytes) pause.Cancel(); }
+        a.SentProgress += PauseAtCheckpoint;
+        var pending = await Wait(grouped.Id,"waiting",() =>
+        { send=a.SendAsync(grouped,false,token,pause.Token); return Task.CompletedTask; });
+        var paused = await Wait(grouped.Id,"paused",() => b.DecideAsync(pending,true));
+        try { await send; throw new IOException("A paused transfer did not stop."); }
+        catch (BrowserTransferStopped ex) when (ex.Status=="paused") { }
+        a.SentProgress -= PauseAtCheckpoint;
+        if (pending.Group != batch || paused.Count != BrowserTransfers.WindowBytes || !b.CanRetry(paused))
+            throw new IOException("The folder scope or retained download checkpoint was lost.");
+        var request = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        a.ResumeRequested += id => { if (id == grouped.Id) request.TrySetResult(); };
+        b.RequestRetry(paused);
+        await request.Task.WaitAsync(TimeSpan.FromSeconds(5),token);
+        var done = await Wait(grouped.Id,"done",() => a.SendAsync(grouped,true,token));
+        var received = await File.ReadAllBytesAsync(done.Path,token);
+        var original = await File.ReadAllBytesAsync(small,token);
+        if (!received.AsSpan().SequenceEqual(original))
+            throw new IOException("The resumed file differs from its source.");
+
+        var consent = a.Clipboard!.CaptureConsent()!.Value;
+        var clip = await a.PrepareAsync(big,"clipboard-text","large-clipboard.txt",token,binding:a.ClipboardTransferToken(consent));
+        var clipOffer = await Wait(clip.Id,"waiting",() => { send=a.SendAsync(clip,false,token); return Task.CompletedTask; });
+        if (File.Exists(clipOffer.Path)) throw new IOException("Large clipboard storage opened before acceptance.");
+        await b.DecideAsync(clipOffer,false);
+        try { await send; throw new IOException("A rejected large clipboard transfer succeeded."); }
+        catch (BrowserTransferDeclined) { }
+        Console.WriteLine("PASS native large file, folder and clipboard consent; pause at a checkpoint and resume from receiver");
     }
 
     internal static async Task RunProbeAsync(string sandbox,bool cloud,bool join,CancellationToken token)

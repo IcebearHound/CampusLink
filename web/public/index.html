@@ -91,7 +91,7 @@
         </div>
         <p id="pair-error" class="error" role="alert" hidden></p>
         <button type="button" id="last-pair-debug" class="flat pairing-debug" aria-haspopup="dialog" hidden>查看上次配对诊断</button>
-        <div id="incoming-alert" aria-live="polite"><a id="incoming-link" href="#activity-title" hidden>有待查看的剪贴板</a></div>
+        <div id="incoming-alert" aria-live="polite"><a id="incoming-link" href="#activity-title" hidden>有待确认的传输</a></div>
         <noscript><p class="error">传输需要启用 JavaScript。仍可<a href="#desktop-app">下载 Windows App</a>。</p></noscript>
       </section>
     </div>
@@ -100,7 +100,7 @@
     <div class="work workspace-tools" id="workspace-tools">
       <div class="workspace-column">
       <section id="drop" class="card tool" aria-labelledby="send-title">
-        <div class="card-title tool-title"><span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg></span><div><h2 id="send-title">添加到工作区</h2><p id="import-hint">拖入文件或文件夹。已连接时自动共享，未连接时只存本机。</p></div></div>
+        <div class="card-title tool-title"><span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg></span><div><h2 id="send-title">添加到工作区</h2><p id="import-hint">拖入文件或文件夹。已连接时共享；超过 100 MB 需对方确认。未连接时只存本机。</p></div></div>
         <div class="actions"><button id="choose-files"><svg class="icon" aria-hidden="true"><use href="#i-file"/></svg>选择文件</button><button id="choose-folder"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>选择文件夹</button></div>
         <button id="room-import-send" type="button" class="flat" hidden>发送刚添加的文件…</button>
         <input type="file" id="files" multiple hidden>
@@ -126,8 +126,8 @@
       </section>
       </div>
       <section class="card tool clipboard" id="clipboard-tool" aria-labelledby="clip-title">
-        <div class="card-title tool-title"><span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-clipboard"/></svg></span><div><h2 id="clip-title">绑定剪贴板</h2><p>两端开启后，同步新复制的文本和图片。</p></div></div>
-        <div class="actions"><button id="clip-toggle" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg><span id="clip-toggle-label">开启绑定</span></button><button id="clip-apply" class="flat" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg>复制最新内容</button></div>
+        <div class="card-title tool-title"><span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-clipboard"/></svg></span><div><h2 id="clip-title">绑定剪贴板</h2><p>两端开启后同步文本和图片；超过 100 MB 需对方确认。</p></div></div>
+        <div class="actions"><button id="clip-toggle" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg><span id="clip-toggle-label">开启绑定</span></button><button id="clip-apply" class="flat" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg>复制最新内容</button><button id="clip-send-large" type="button" hidden>发送大剪贴板</button></div>
         <p id="clip-status" role="status">先配对设备。</p>
         <textarea id="clip-input" rows="2" aria-label="粘贴新内容到已绑定剪贴板" placeholder="在这里粘贴即可同步" hidden></textarea>
         <div class="clip-history">

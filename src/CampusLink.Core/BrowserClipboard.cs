@@ -28,6 +28,11 @@ public sealed class BrowserClipboard(Guid session, Guid peer, Action<object> con
     public bool Enabled { get { lock (gate) return local is not null; } }
     public bool Active { get { lock (gate) return !closed && local is not null && remote is not null; } }
     public int? CaptureConsent() { lock (gate) return Active ? consentVersion : null; }
+    internal string? TransferToken(int consent) { lock (gate) return Active && consent == consentVersion ? local : null; }
+    internal bool AuthorizesTransfer(string? token,bool outbound)
+    {
+        lock (gate) return Active && token == (outbound ? local : remote);
+    }
     public bool CanApply(int revision) { lock (gate) return Active && fromPeer && latest == revision; }
 
     public void Enable(bool value)

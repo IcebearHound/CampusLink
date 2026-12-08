@@ -46,6 +46,31 @@ test("three web room members connect directly, send to one, broadcast, and survi
     await expect(host.locator("#transfers")).not.toContainText("只给丙.txt");
     await send(host,"发给所有设备.txt","same source to two receivers");
     await Promise.all([first,second].map(p=>accept(p,"发给所有设备.txt","same source to two receivers")));
+    await host.locator("#folders").evaluate(input => {
+      const dt = new DataTransfer();
+      for (const [name,size] of [["first.bin",52_000_000],["second.bin",49_000_001]]) {
+        const file = new File([new Uint8Array(size)],name);
+        Object.defineProperty(file,"webkitRelativePath",{value:"大项目/"+name});
+        dt.items.add(file);
+      }
+      input.files = dt.files;
+      input.dispatchEvent(new Event("change",{bubbles:true}));
+    });
+    await host.getByRole("button",{name:"发送刚添加的文件…"}).click();
+    const d=host.getByRole("dialog",{name:"发送文件"});
+    await d.getByLabel("发送给").selectOption("all");
+    await d.getByRole("button",{name:"发送",exact:true}).click();
+    const offered = p => p.locator("#transfers li").filter({hasText:"首项：first.bin"});
+    for (const p of [first,second]) await expect(offered(p).getByRole("button",{name:"接收文件夹"})).toBeVisible({timeout:15000});
+    await offered(first).getByRole("button",{name:"拒绝",exact:true}).click();
+    await expect(offered(second).getByRole("button",{name:"接收文件夹"})).toBeVisible();
+    const toSecond=host.locator("#transfers li").filter({hasText:"first.bin"}).filter({hasText:"丙手机"});
+    await toSecond.getByRole("button",{name:"暂停",exact:true}).click();
+    const paused=second.locator("#transfers li").filter({hasText:"first.bin"});
+    await expect(paused).toContainText("已暂停");
+    await paused.getByRole("button",{name:"继续",exact:true}).click();
+    await expect(offered(second).getByRole("button",{name:"接收文件夹"})).toBeVisible();
+    await offered(second).getByRole("button",{name:"拒绝",exact:true}).click();
     await host.getByRole("button",{name:"离开房间",exact:true}).click();
     for (const p of [first,second]) await expect(p.locator("#connection")).toHaveText("房间 · 1 台已直连");
     await send(second,"房主离开后.txt","C to B still direct","乙手机");

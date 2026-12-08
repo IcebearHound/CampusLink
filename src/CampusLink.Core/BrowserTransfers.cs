@@ -4,8 +4,14 @@ using System.Text.RegularExpressions;
 
 namespace CampusLink.Core;
 
-public sealed record BrowserOutgoing(Guid Id,Guid Peer,string Kind,string Name,string Path,long Size,string Hash,string? Relative = null);
+public sealed record BrowserFolder(Guid Id,long Size);
+public sealed record BrowserOutgoing(Guid Id,Guid Peer,string Kind,string Name,string Path,long Size,string Hash,
+    string? Relative = null,BrowserFolder? Group = null,string? Binding = null);
 public sealed class BrowserTransferDeclined(string message) : IOException(message);
+public sealed class BrowserTransferStopped(string status,string message) : IOException(message)
+{
+    public string Status { get; } = status;
+}
 public sealed class BrowserIncoming(Guid id, Guid peer, string kind, string name, long size, string hash, string path, string? relative = null)
 {
     public Guid Id { get; } = id;
@@ -16,6 +22,9 @@ public sealed class BrowserIncoming(Guid id, Guid peer, string kind, string name
     public string Hash { get; } = hash;
     public string Path { get; internal set; } = path;
     public string? Relative { get; } = relative;
+    public BrowserFolder? Group { get; internal init; }
+    internal string? Binding { get; init; }
+    internal BrowserTransfers.FolderApproval? Approval { get; init; }
     public long Count { get; internal set; }
     public string Status { get; internal set; } = "waiting";
     internal bool Accepted, Completed;
@@ -28,6 +37,16 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
 {
     public const int Chunk = 16384, WindowBytes = 16 * Chunk;
     public const long MaxFile = 1L << 30, MaxText = 1L << 20, MaxImage = 12L << 20;
+    public const long ConfirmationBytes = 100_000_000, MaxClipboard = 256L << 20;
+    private readonly Dictionary<(Guid Peer, Guid Group),FolderApproval> folders = [];
+    internal sealed class FolderApproval(string root,long size)
+    {
+        public readonly string Root = root;
+        public readonly long Size = size;
+        public readonly Dictionary<Guid,long> Seen = [];
+        public long Total;
+        public bool Accepted, Declined;
+    }
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private readonly Guid session = Guid.NewGuid();
     private readonly SemaphoreSlim gate = new(1);
@@ -38,6 +57,10 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
     public object? Connection => current is { Peer: var p } link && p != Guid.Empty ? link : null;
     public CancellationToken ConnectionClosed => current?.Rtc.Closed ?? new CancellationToken(true);
     public bool SupportsPaths => current?.Paths == true;
+    public bool SupportsControls => current?.Controls == true;
+    public event Action<Guid>? ResumeRequested;
+    public event Action<Guid>? OutgoingCanceled;
+    public event Action<BrowserOutgoing,string>? SentStage;
     public event Action<BrowserIncoming>? IncomingChanged;
     public event Action<BrowserOutgoing,long>? SentProgress;
     public event Action? Disconnected;
@@ -47,7 +70,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
         public BrowserRtc Rtc { get; } = rtc;
         public Guid Peer;
         public BrowserClipboard? Clipboard;
-        public bool Paths;
+        public bool Paths, Controls;
         public readonly TaskCompletionSource<Guid> Hello = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public BrowserIncoming? Receiving;
         public Sending? Sending;
@@ -68,13 +91,18 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
         _ = ReceiveAsync(link);
         try
         {
-            Send(link,new {type="hello",version=1,session,clipboard=clipboardEnabled ? 1 : 0,paths=workspace is not null});
+            Send(link,new {type="hello",version=1,session,clipboard=clipboardEnabled ? 1 : 0,paths=workspace is not null,transferControl=1});
             await link.Hello.Task.WaitAsync(TimeSpan.FromSeconds(8),token).ConfigureAwait(false);
         }
         catch { rtc.Dispose(); throw; }
     }
 
-    public static long Limit(string kind) => kind switch { "file" => MaxFile, "text" => MaxText, "image" => MaxImage, _ => 0 };
+    public static bool IsLargeClipboard(string kind) => kind is "clipboard-text" or "clipboard-image";
+    public static long Limit(string kind) => kind switch
+        { "file" => MaxFile, "text" => MaxText, "image" => MaxImage, "clipboard-text" or "clipboard-image" => MaxClipboard, _ => 0 };
+    public static bool NeedsConsent(long size,BrowserFolder? group = null) => size > ConfirmationBytes || group is not null;
+    public string? ClipboardTransferToken(int consent) => Clipboard?.TransferToken(consent);
+    public bool CanSendClipboard(string? binding) => SupportsControls && Clipboard?.AuthorizesTransfer(binding,true) == true;
     public static string SafeName(string name)
     {
         var value = Regex.Replace(name,"[<>:\"/\\\\|?*\\p{Cc}\\p{Cf}]","_").Trim();
@@ -84,31 +112,43 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
         return value.Length == 0 ? "CampusLink" : value;
     }
 
-    public async Task<BrowserOutgoing> PrepareAsync(string path,string kind,string name,CancellationToken token,string? relative=null)
+    public async Task<BrowserOutgoing> PrepareAsync(string path,string kind,string name,CancellationToken token,string? relative=null,
+        BrowserFolder? group=null,string? binding=null)
     {
         token.ThrowIfCancellationRequested();
         var peer = Peer ?? throw new IOException("请先连接对方设备。");
         if (relative is not null) ReceivePaths.Validate(relative);
         using var file = File.OpenRead(path);
-        if (file.Length > Limit(kind) || kind != "file" && file.Length == 0) throw new IOException("超出单项限制：文件 1 GiB，文本 1 MiB，图片 12 MiB。");
+        if (Limit(kind) == 0 || file.Length > Limit(kind) || kind != "file" && file.Length == 0 ||
+            IsLargeClipboard(kind) && file.Length <= ConfirmationBytes) throw new IOException("超出传输大小限制。");
+        if (NeedsConsent(file.Length,group) && (!SupportsControls || group is not null && !SupportsPaths))
+            throw new IOException("对方版本不支持大内容接收确认，请先更新。");
+        if (IsLargeClipboard(kind) && !CanSendClipboard(binding)) throw new IOException("剪贴板绑定已解除。");
         string hash = Convert.ToHexStringLower(await SHA256.HashDataAsync(file,token).ConfigureAwait(false));
-        return new(Guid.NewGuid(),peer,kind,SafeName(name),path,file.Length,hash,relative);
+        return new(Guid.NewGuid(),peer,kind,SafeName(name),path,file.Length,hash,relative,group,binding);
     }
 
-    public async Task SendAsync(BrowserOutgoing item,bool retry,CancellationToken token)
+    public async Task SendAsync(BrowserOutgoing item,bool retry,CancellationToken token,CancellationToken pause = default)
     {
         var link = current;
         if (link is null || link.Peer != item.Peer) throw new IOException("请用原工作台重新配对，再继续传输。");
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(token,link.Rtc.Closed);
+        if (NeedsConsent(item.Size,item.Group) && (!link.Controls || item.Group is not null && !link.Paths))
+            throw new IOException("对方版本不支持大内容接收确认，请先更新。");
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(token,pause,link.Rtc.Closed);
         var ct = cts.Token;
         var sending = new Sending(item.Id);
         if (Interlocked.CompareExchange(ref link.Sending,sending,null) is not null) throw new IOException("请等待上一项完成。");
+        bool offered = false;
         try
         {
             using var input = File.OpenRead(item.Path);
             if (input.Length != item.Size || Convert.ToHexStringLower(await SHA256.HashDataAsync(input,ct).ConfigureAwait(false)) != item.Hash)
                 throw new IOException("源文件已改变，无法续传。请重新选择文件。");
-            var offset = await Step("ready",new {type="offer",item.Id,item.Name,item.Size,item.Kind,item.Hash,retry,relative=link.Paths ? item.Relative : null}).ConfigureAwait(false);
+            Check();
+            SentStage?.Invoke(item,"offered");
+            offered = true;
+            var offset = await Step("ready",new {type="offer",item.Id,item.Name,item.Size,item.Kind,item.Hash,retry,
+                relative=link.Paths ? item.Relative : null,group=item.Group,binding=item.Binding}).ConfigureAwait(false);
             if (offset < 0 || offset > item.Size) throw new IOException("对方返回了无效的续传偏移。");
             SentProgress?.Invoke(item,offset);
             input.Position = offset;
@@ -120,8 +160,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
                 {
                     int count = (int)Math.Min(Chunk,checkpoint-offset);
                     await input.ReadExactlyAsync(buffer.AsMemory(0,count),ct).ConfigureAwait(false);
-                    ct.ThrowIfCancellationRequested();
-                    if (sending.Error is { } failure) throw failure;
+                    Check();
                     link.Rtc.Send(buffer.AsSpan(0,count));
                     offset += count;
                 }
@@ -129,19 +168,38 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
                     throw new IOException("接收进度不一致。");
                 SentProgress?.Invoke(item,offset);
             }
+            SentStage?.Invoke(item,"checking");
             await Step("done",new {type="finish",item.Id}).ConfigureAwait(false);
         }
-        catch
+        catch (Exception) when (token.IsCancellationRequested && !link.Rtc.Closed.IsCancellationRequested)
         {
-            TrySend(link,new {type=token.IsCancellationRequested ? "cancel" : "interrupt",item.Id});
+            if (offered || retry) TrySend(link,new {type="cancel",item.Id});
+            throw new BrowserTransferStopped("canceled","已取消发送。");
+        }
+        catch (Exception) when (pause.IsCancellationRequested && !link.Rtc.Closed.IsCancellationRequested)
+        {
+            if (offered || retry) TrySend(link,new {type=link.Controls ? "pause" : "interrupt",item.Id});
+            throw new BrowserTransferStopped("paused","已暂停发送。");
+        }
+        catch (Exception ex)
+        {
+            if (offered && ex is not (BrowserTransferStopped or BrowserTransferDeclined))
+                TrySend(link,new {type="interrupt",item.Id});
             throw;
         }
         finally { Interlocked.Exchange(ref link.Sending,null); }
 
-        async Task<long> Step(string expected,object message)
+        void Check()
         {
             ct.ThrowIfCancellationRequested();
             if (sending.Error is { } failure) throw failure;
+            if (IsLargeClipboard(item.Kind) && link.Clipboard?.AuthorizesTransfer(item.Binding,true) != true)
+                throw new IOException("剪贴板绑定已解除。");
+        }
+
+        async Task<long> Step(string expected,object message)
+        {
+            Check();
             var reply = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
             sending.Expected = expected;
             sending.Reply = reply;
@@ -149,7 +207,8 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
             {
                 if (sending.Error is { } immediate) throw immediate;
                 Send(link,message);
-                return await reply.Task.WaitAsync(TimeSpan.FromSeconds(expected == "ack" ? 25 : 120),ct).ConfigureAwait(false);
+                var wait = expected == "ready" && link.Controls ? Timeout.InfiniteTimeSpan : TimeSpan.FromSeconds(expected == "ack" ? 25 : 120);
+                return await reply.Task.WaitAsync(wait,ct).ConfigureAwait(false);
             }
             catch (TimeoutException) { throw new IOException("等待对方响应超时。"); }
             finally { sending.Reply = null; sending.Expected = null; }
@@ -161,13 +220,18 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
         await gate.WaitAsync().ConfigureAwait(false);
         try
         {
-            if (current is not { } link || link.Receiving != item || item.Completed) return;
+            if (current is not { } link || link.Peer != item.Peer || item.Completed) return;
             if (!accept)
             {
-                TrySend(link,new {type=item.Accepted ? "cancel" : "skip",item.Id});
-                Drop(link,item,"canceled");
+                if (item.Status is not ("waiting" or "receiving" or "paused" or "interrupted")) return;
+                bool refuse = item.Status == "waiting";
+                if (refuse && item.Approval is { } approval) approval.Declined = true;
+                TrySend(link,new {type=refuse ? "skip" : "cancel",item.Id});
+                Drop(link,item,refuse ? "skipped" : "canceled");
                 return;
             }
+            if (link.Receiving != item || item.Status != "waiting") return;
+            if (IsLargeClipboard(item.Kind) && link.Clipboard?.AuthorizesTransfer(item.Binding,false) != true) return;
             try { Accept(link,item); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
             {
@@ -177,6 +241,32 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
             }
         }
         finally { gate.Release(); }
+    }
+
+    public async Task PauseAsync(BrowserIncoming item)
+    {
+        await gate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (current is not { } link || link.Receiving != item || item.Status != "receiving") return;
+            TrySend(link,new {type=link.Controls ? "pause" : "interrupt",item.Id});
+            Hold(link,item,"paused");
+        }
+        finally { gate.Release(); }
+    }
+
+    public bool CanRetry(BrowserIncoming item) => current is { Controls:true } link && link.Peer == item.Peer &&
+        item.Status is "paused" or "interrupted" or "canceled" or "failed" &&
+        (!IsLargeClipboard(item.Kind) || link.Clipboard?.AuthorizesTransfer(item.Binding,false) == true);
+
+    public void RequestRetry(BrowserIncoming item)
+    {
+        if (CanRetry(item) && current is { } link) TrySend(link,new {type="resume",item.Id});
+    }
+
+    public void CancelOutgoing(BrowserOutgoing item)
+    {
+        if (current is { } link && link.Peer == item.Peer) TrySend(link,new {type="cancel",item.Id});
     }
 
     private async Task ReceiveAsync(Link link)
@@ -211,9 +301,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
             {
                 if (link.Receiving is { } item && !item.Completed)
                 {
-                    item.Stream?.Dispose();
-                    item.Stream = null;
-                    Change(item,"interrupted");
+                    Hold(link,item,"interrupted");
                 }
                 link.Clipboard?.Close();
                 if (Interlocked.CompareExchange(ref current,null,link) == link) Disconnected?.Invoke();
@@ -239,8 +327,15 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
                 other == Guid.Empty || other == session) throw new IOException("对方协议不兼容。");
             link.Paths = obj.TryGetProperty("paths",out var paths) && paths.ValueKind == JsonValueKind.True;
             link.Peer = other;
+            link.Controls = Number(obj,"transferControl") == 1;
             if (clipboardEnabled && Number(obj,"clipboard") == 1)
+            {
                 link.Clipboard = new(session, other, message => Send(link,message), bytes => link.Rtc.Send(bytes));
+                link.Clipboard.Changed += () =>
+                {
+                    if (!link.Clipboard.Active) _ = InvalidateClipboardAsync(link);
+                };
+            }
             link.Hello.TrySetResult(other);
             return;
         }
@@ -250,14 +345,20 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
             return;
         }
         if (!Guid.TryParseExact(Value(obj,"id"),"D",out var id) || id == Guid.Empty) return;
+        if (type == "resume" && link.Controls)
+        {
+            ResumeRequested?.Invoke(id);
+            return;
+        }
         if (link.Sending is { } sending && sending.Id == id)
         {
-            if (type is "skip" or "cancel" or "interrupt")
+            if (type is "skip" or "cancel" or "interrupt" or "pause")
             {
-                var fault = type switch {
-                    "skip" => new BrowserTransferDeclined("对方跳过了接收。"),
-                    "cancel" => new BrowserTransferDeclined("对方取消了接收。"),
-                    _ => new IOException("对方中断了接收。")
+                IOException fault = type switch {
+                    "skip" => new BrowserTransferDeclined("对方拒绝了接收。"),
+                    "cancel" => new BrowserTransferStopped("canceled","对方取消了接收。"),
+                    "pause" => new BrowserTransferStopped("paused","对方暂停了接收。"),
+                    _ => new BrowserTransferStopped("interrupted","对方中断了接收。")
                 };
                 sending.Error = fault;
                 sending.Reply?.TrySetException(fault);
@@ -282,24 +383,55 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
                 !Regex.IsMatch(hash,"^[0-9a-f]{64}$") || kind is null || Limit(kind) == 0 ||
                 size < 0 || size > Limit(kind) || kind != "file" && size == 0)
             { TrySend(link,new {type="skip",id}); return; }
-            if (incoming.TryGetValue(id,out var old))
+            string? binding = IsLargeClipboard(kind) ? Value(obj,"binding") : null;
+            if (IsLargeClipboard(kind) && (size <= ConfirmationBytes || !link.Controls ||
+                link.Clipboard?.AuthorizesTransfer(binding,false) != true))
+            { TrySend(link,new {type="skip",id}); return; }
+            incoming.TryGetValue(id,out var old);
+            BrowserFolder? group = null;
+            FolderApproval? approval = null;
+            if (obj.TryGetProperty("group",out var g) && g.ValueKind != JsonValueKind.Null)
             {
-                if (!retry || old.Peer != link.Peer || old.Name != name || old.Size != size || old.Hash != hash || old.Kind != kind || old.Relative != relative)
+                if (g.ValueKind != JsonValueKind.Object || relative is null || relative.IndexOf('/') is not (>0) ||
+                    !Guid.TryParseExact(Value(g,"id"),"D",out var groupId) || groupId == Guid.Empty)
+                { TrySend(link,new {type="skip",id}); return; }
+                long total = Number(g,"size");
+                if (total <= ConfirmationBytes || total < size || total > MaxFile * 5000)
+                { TrySend(link,new {type="skip",id}); return; }
+                group = new(groupId,total);
+                var key = (link.Peer,groupId);
+                string root = relative.Split('/')[0];
+                if (!folders.TryGetValue(key,out approval))
+                {
+                    if (folders.Count >= 400) { TrySend(link,new {type="skip",id}); return; }
+                    folders.Add(key,approval = new(root,total));
+                }
+                if (approval.Declined || approval.Root != root || approval.Size != total ||
+                    (approval.Seen.TryGetValue(id,out var known) ? old is null || known != size :
+                        approval.Seen.Count >= 5000 || approval.Total + size > total))
+                { TrySend(link,new {type="skip",id}); return; }
+                if (approval.Seen.TryAdd(id,size)) approval.Total += size;
+            }
+            if (old is not null)
+            {
+                if (!retry || old.Peer != link.Peer || old.Name != name || old.Size != size || old.Hash != hash || old.Kind != kind ||
+                    old.Relative != relative || old.Group != group || old.Binding != binding || old.Status == "skipped")
                 { TrySend(link,new {type="skip",id}); return; }
                 link.Receiving = old;
                 if (old.Completed) { TrySend(link,new {type="ready",id,count=size}); return; }
-                if (old.Accepted || autoAccept && workspace is not null && old.Kind == "file") AcceptAutomatically(link,old);
+                if (old.Accepted || approval?.Accepted == true || !NeedsConsent(size,group) && autoAccept && workspace is not null && old.Kind == "file") AcceptAutomatically(link,old);
                 else Change(old,"waiting");
                 return;
             }
             if (incoming.Count >= 400)
             {
-                var evict = incoming.Values.FirstOrDefault(x => x.Completed);
+                var evict = incoming.Values.FirstOrDefault(x => x.Completed || x.Status is "canceled" or "skipped" or "failed");
                 if (evict is not null) incoming.Remove(evict.Id);
                 else { TrySend(link,new {type="skip",id}); return; }
             }
             var item = new BrowserIncoming(id,link.Peer,kind,name,size,hash,
-                cachePayload?.Invoke(kind) ?? Path.Combine(directory,id.ToString("N")+".partial"),relative);
+                cachePayload?.Invoke(kind) ?? Path.Combine(directory,id.ToString("N")+".partial"),relative)
+                { Group=group, Approval=approval, Binding=binding };
             if (cachePayload is null && workspace is not null && kind == "file")
             {
                 try { item.Path = workspace.NewPart(); }
@@ -308,16 +440,22 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
             }
             incoming[id] = item;
             link.Receiving = item;
-            if (autoAccept && workspace is not null && kind == "file") AcceptAutomatically(link,item);
+            if (approval?.Accepted == true || !NeedsConsent(size,group) && autoAccept && workspace is not null && kind == "file") AcceptAutomatically(link,item);
             else Change(item,"waiting");
             return;
         }
-        if (link.Receiving is not { } r || r.Id != id) return;
-        if (type == "cancel") { if (!r.Completed) Drop(link,r,"canceled"); else link.Receiving=null; return; }
-        if (type == "interrupt")
+        if (type == "cancel")
         {
-            link.Receiving = null;
-            if (!r.Completed) { r.Stream?.Dispose(); r.Stream=null; Change(r,"interrupted"); }
+            if (link.Sending?.Id != id) OutgoingCanceled?.Invoke(id);
+            if (incoming.TryGetValue(id,out var canceled) && canceled.Peer == link.Peer && !canceled.Completed &&
+                canceled.Status is not ("skipped" or "canceled")) Drop(link,canceled,"canceled");
+            return;
+        }
+        if (link.Receiving is not { } r || r.Id != id) return;
+        if (type is "interrupt" or "pause")
+        {
+            if (!r.Completed) Hold(link,r,type == "pause" ? "paused" : "interrupted");
+            else link.Receiving = null;
             return;
         }
         if (type == "checkpoint" && r.Stream is not null)
@@ -342,6 +480,12 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
                     Drop(link,r,"failed");
                     return;
                 }
+            }
+            if (IsLargeClipboard(r.Kind) && link.Clipboard?.AuthorizesTransfer(r.Binding,false) != true)
+            {
+                TrySend(link,new {type="cancel",id});
+                Drop(link,r,"canceled");
+                return;
             }
             if (workspace is not null && r.Kind == "file")
             {
@@ -384,8 +528,9 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
         if (file.Length != row.Count) { file.SetLength(0); row.Count = 0; }
         file.Position = row.Count;
         row.Checkpoint = row.Count;
-        row.Accepted = true;
         Send(link,new {type="ready",row.Id,count=row.Count});
+        row.Accepted = true;
+        if (row.Approval is { } approval) approval.Accepted = true;
         Change(row,"receiving");
     }
 
@@ -405,12 +550,38 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
         finally { gate.Release(); }
     }
 
-    private void Drop(Link link,BrowserIncoming row,string status)
+    private async Task InvalidateClipboardAsync(Link link)
+    {
+        await gate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            foreach (var row in incoming.Values)
+            {
+                if (row.Peer != link.Peer || row.Status is not ("waiting" or "receiving" or "paused" or "interrupted" or "failed") ||
+                    !IsLargeClipboard(row.Kind) || link.Clipboard?.AuthorizesTransfer(row.Binding,false) == true) continue;
+                TrySend(link,new {type="cancel",row.Id});
+                Drop(link,row,"canceled");
+            }
+        }
+        finally { gate.Release(); }
+    }
+
+    private void Hold(Link link,BrowserIncoming row,string status)
     {
         link.Receiving = null;
-        row.Stream?.Dispose();
+        try { row.Stream?.Dispose(); }
+        catch (IOException) { Drop(link,row,"failed"); return; }
         row.Stream = null;
-        incoming.Remove(row.Id);
+        Change(row,status);
+    }
+
+    private void Drop(Link link,BrowserIncoming row,string status)
+    {
+        if (link.Receiving == row) link.Receiving = null;
+        try { row.Stream?.Dispose(); } catch (IOException) { }
+        row.Stream = null;
+        row.Count = 0;
+        row.Accepted = false;
         try { File.Delete(row.Path); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         Change(row,status);

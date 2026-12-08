@@ -13,8 +13,17 @@ internal sealed partial class BrowserWorkspace
     private readonly TextBlock roomNotice = new() { TextWrapping=TextWrapping.Wrap };
     private readonly Dictionary<BrowserIncoming,(BrowserTransfers Engine,string Name)> roomOffers = [];
     private Room? room;
-    private CancellationTokenSource? roomSendCancellation;
-    private bool roomSending => roomSendCancellation is not null;
+    private readonly StackPanel roomOutgoingList = new();
+    private bool roomSending => room?.Peers.Values.Any(p => p.Upload?.Cancel is not null) == true;
+    private sealed class RoomUpload(List<SendJob> jobs,TextBlock status,WrapPanel actions)
+    {
+        public readonly List<SendJob> Jobs = jobs;
+        public readonly TextBlock Status = status;
+        public readonly WrapPanel Actions = actions;
+        public CancellationTokenSource? Cancel, Pause;
+        public string Stage = "preparing";
+        public bool ResumeRequested;
+    }
     private sealed class Room
     {
         public readonly CancellationTokenSource Lifetime = new();
@@ -31,6 +40,7 @@ internal sealed partial class BrowserWorkspace
         public readonly CancellationTokenSource Lifetime = new();
         public bool Started, Ended;
         public BrowserRtc? Rtc;
+        public RoomUpload? Upload;
         public string State = "正在直连";
     }
     private bool RoomConnected => room?.Peers.Values.Any(p=>!p.Ended && p.Engine.Peer is not null)==true;
@@ -130,6 +140,23 @@ internal sealed partial class BrowserWorkspace
                             PaintIncoming(row);
                             Refresh();
                         });
+                        engine.SentStage+=(row,stage)=>main.Dispatcher.InvokeAsync(()=>{
+                            if (closed || owner.Upload is not { Cancel:not null } upload || upload.Jobs.FirstOrDefault()?.Item?.Id!=row.Id) return;
+                            PaintRoomUpload(owner,upload,stage,(stage=="offered" ? "等待对方接收" : "等待对方校验")+" · "+(row.Relative ?? row.Name));
+                        });
+                        engine.SentProgress+=(row,count)=>main.Dispatcher.InvokeAsync(()=>{
+                            if (closed || owner.Upload is not { Cancel:not null } upload || upload.Jobs.FirstOrDefault()?.Item?.Id!=row.Id) return;
+                            PaintRoomUpload(owner,upload,"sending",$"发送中 · {row.Relative ?? row.Name} · {FileSize.Format(count)} / {FileSize.Format(row.Size)}");
+                        });
+                        engine.ResumeRequested+=id=>main.Dispatcher.InvokeAsync(async ()=>{
+                            if (closed || owner.Ended || owner.Upload is not { } upload || upload.Jobs.FirstOrDefault()?.Item?.Id!=id) return;
+                            if (upload.Cancel is null) await RunRoomUpload(owner,upload);
+                            else upload.ResumeRequested=true;
+                        });
+                        engine.OutgoingCanceled+=id=>main.Dispatcher.InvokeAsync(()=>{
+                            if (closed || owner.Upload is not { Cancel:null } upload || upload.Jobs.FirstOrDefault()?.Item?.Id!=id) return;
+                            PaintRoomUpload(owner,upload,"canceled","对方取消了接收。");
+                        });
                         engine.Disconnected+=()=>main.Dispatcher.InvokeAsync(()=>{
                             if (room==current && !closed) { FinishPeer(owner,"连接已断开"); RenderRoomMembers(current); }
                         });
@@ -216,11 +243,16 @@ internal sealed partial class BrowserWorkspace
         { FinishPeer(p,"无法直连"); }
         if (room==current && !closed) RenderRoomMembers(current);
     }
-    private static void FinishPeer(RoomPeer p,string state)
+    private void FinishPeer(RoomPeer p,string state)
     {
         if (p.Ended) return;
         p.Ended=true;
         p.State=state;
+        if (p.Upload is { Cancel:null } upload)
+        {
+            PaintRoomUpload(p,upload,"interrupted",state);
+            p.Upload=null;
+        }
         p.Lifetime.Cancel();
         p.Rtc?.Dispose();
         p.Engine.Dispose();
@@ -255,7 +287,7 @@ internal sealed partial class BrowserWorkspace
 
     internal async Task SendToRoom(IReadOnlyList<Source> sources,Window? owner=null)
     {
-        if (room is not { } current || roomSending || !RoomConnected) return;
+        if (room is not { } current || !RoomConnected) return;
         // Snapshot device identities before the modal is shown. Never broaden a
         // chosen recipient if a new device joins while the dialog is open.
         var peers=ReadyRoomPeers.ToArray();
@@ -280,35 +312,108 @@ internal sealed partial class BrowserWorkspace
         recipients.SelectionChanged+=(_,_)=>send.IsEnabled=recipients.SelectedIndex>0;
         if (picker.ShowDialog()!=true || room!=current) return;
         var targets=recipients.SelectedIndex==1 ? peers : [peers[recipients.SelectedIndex-2]];
-        if (main.CacheCleaning || roomSending) { main.ToastMessage("文件尚未发送，请稍后重试。"); return; }
-        using var cancelRoomSend=CancellationTokenSource.CreateLinkedTokenSource(current.Lifetime.Token);
-        var ct=cancelRoomSend.Token;
-        roomSendCancellation=cancelRoomSend;
-        var results=new Dictionary<RoomPeer,string>();
-        void Record(RoomPeer p,string value) {
-            results[p]=value;
-            sent.Text=string.Join(Environment.NewLine,targets.Where(results.ContainsKey).Select(t=>t.Member.Name+" · "+results[t]));
-        }
-        Refresh();
-        try
+        if (main.CacheCleaning) { main.ToastMessage("文件尚未发送，请稍后重试。"); return; }
+        var errors = new List<string>();
+        await Task.WhenAll(targets.Select(async peer =>
         {
-            await Task.WhenAll(targets.Select(async peer=>{
-                Record(peer,"正在发送");
-                try
-                {
-                    int accepted=0, skipped=0;
-                    foreach (var source in sources)
-                    {
-                        ReceivePaths.CheckChain(source.Local);
-                        var item=await peer.Engine.PrepareAsync(source.Local,"file",Path.GetFileName(source.Local),ct,source.Relative);
-                        try { await peer.Engine.SendAsync(item,false,ct); accepted++; }
-                        catch (BrowserTransferDeclined) { skipped++; }
-                    }
-                    Record(peer,skipped==0 ? "已发送" : $"已发送 {accepted} 项 · 跳过 {skipped} 项");
-                }
-                catch (Exception ex) when (Expected(ex)) { Record(peer,ct.IsCancellationRequested ? "发送已取消" : Message(ex)); }
-            }));
+            if (peer.Upload is not null) { errors.Add(peer.Member.Name+"：请先处理原来的发送。"); return; }
+            if (peer.Ended || peer.Engine.Peer is not { } peerId) { errors.Add(peer.Member.Name+"：设备已断开。"); return; }
+            List<SendJob> jobs;
+            try { jobs=BuildShareJobs(sources,peer.Engine,peerId); }
+            catch (Exception ex) when (Expected(ex)) { errors.Add(peer.Member.Name+"："+Message(ex)); return; }
+            if (jobs.Count > 5000) { errors.Add(peer.Member.Name+"：一次最多发送 5000 项。"); return; }
+            var pane = new StackPanel();
+            var border=new Border { Child=pane, Margin=new(0,8,0,0) };
+            border.SetResourceReference(FrameworkElement.StyleProperty,"WorkspaceState");
+            var status = new TextBlock { TextWrapping=TextWrapping.Wrap };
+            pane.Children.Add(status);
+            var upload=peer.Upload=new(jobs,status,Actions(pane));
+            roomOutgoingList.Children.Add(border);
+            await RunRoomUpload(peer,upload);
+        }));
+        if (errors.Count != 0 && !closed) main.ToastMessage(string.Join("；",errors));
+    }
+
+    private void PaintRoomUpload(RoomPeer peer,RoomUpload upload,string stage,string detail)
+    {
+        upload.Stage=stage;
+        if (closed) return;
+        upload.Status.Text=peer.Member.Name+" · "+detail;
+        var key=(stage,peer.Ended,upload.Cancel is not null);
+        if (Equals(upload.Actions.Tag,key)) return;
+        upload.Actions.Tag=key;
+        upload.Actions.Children.Clear();
+        if (peer.Ended) return;
+        if (upload.Cancel is not null)
+        {
+            if (stage=="checking") return;
+            Button(upload.Actions,"暂停发送",()=>upload.Pause?.Cancel());
+            Button(upload.Actions,"取消发送",()=>upload.Cancel?.Cancel(),"close");
         }
-        finally { roomSendCancellation=null; if (!closed) Refresh(); }
+        else if (stage is "paused" or "interrupted" or "canceled")
+        {
+            if (stage!="canceled" || peer.Engine.SupportsControls)
+                Button(upload.Actions,stage=="paused" ? "继续发送" : "重试发送",()=>RunRoomUpload(peer,upload),"history");
+            if (stage!="canceled") Button(upload.Actions,"取消发送",()=>{
+                CancelRoomUpload(peer,upload);
+                PaintRoomUpload(peer,upload,"canceled","已取消发送");
+            },"close");
+            Button(upload.Actions,"放弃此次发送",()=>{
+                CancelRoomUpload(peer,upload);
+                peer.Upload=null;
+                PaintRoomUpload(peer,upload,"abandoned","已放弃发送");
+            });
+        }
+    }
+
+    private static void CancelRoomUpload(RoomPeer peer,RoomUpload upload)
+    {
+        if (upload.Jobs.FirstOrDefault()?.Item is { } item) peer.Engine.CancelOutgoing(item);
+    }
+
+    private async Task RunRoomUpload(RoomPeer peer,RoomUpload upload)
+    {
+        if (peer.Ended || closed || upload.Cancel is not null || peer.Upload!=upload) return;
+        var disconnected=peer.Engine.ConnectionClosed;
+        while (!closed && !peer.Ended && !disconnected.IsCancellationRequested && upload.Jobs.FirstOrDefault() is { } job)
+        {
+            using var cancel=new CancellationTokenSource();
+            using var pause=new CancellationTokenSource();
+            using var prep=CancellationTokenSource.CreateLinkedTokenSource(cancel.Token,pause.Token,disconnected);
+            upload.Cancel=cancel;
+            upload.Pause=pause;
+            string stage="done", message="已发送 · "+job.Name;
+            PaintRoomUpload(peer,upload,"preparing","正在准备 · "+job.Name);
+            Refresh();
+            try
+            {
+                job.Item ??= await job.Prepare(prep.Token);
+                var retrying=job.Attempted;
+                job.Attempted=true;
+                await peer.Engine.SendAsync(job.Item,retrying,cancel.Token,pause.Token);
+                upload.Jobs.RemoveAt(0);
+            }
+            catch (BrowserTransferDeclined)
+            {
+                upload.Jobs.RemoveAt(0);
+                if (job.Group is not null) upload.Jobs.RemoveAll(next=>next.Group==job.Group);
+                message="对方拒绝了接收 · "+job.Name;
+            }
+            catch (Exception ex) when (Expected(ex))
+            {
+                stage=ex is BrowserTransferStopped stopped ? stopped.Status :
+                    disconnected.IsCancellationRequested ? "interrupted" : cancel.IsCancellationRequested ? "canceled" :
+                    pause.IsCancellationRequested ? "paused" : "interrupted";
+                message=(ex is OperationCanceledException ? stage switch
+                    { "paused"=>"已暂停发送", "canceled"=>"已取消发送", _=>"连接已断开" } : Message(ex))+" · "+job.Name;
+            }
+            finally { upload.Cancel=upload.Pause=null; }
+            PaintRoomUpload(peer,upload,stage,message);
+            if (!closed) Refresh();
+            bool resume=upload.ResumeRequested;
+            upload.ResumeRequested=false;
+            if (stage!="done" && !resume && !peer.Ended && !disconnected.IsCancellationRequested) return;
+        }
+        if (peer.Upload==upload) peer.Upload=null;
     }
 }

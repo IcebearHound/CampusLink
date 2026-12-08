@@ -330,3 +330,75 @@ test("A scanned invitation opens the join dialog; rejection and Escape return to
     await expect(mobile.getByRole("dialog",{name:"加入配对"})).toBeVisible();
   } finally { await host.close(); await mobile.close(); }
 });
+
+test("large folder and clipboard requests need a receiver decision; receiver controls a live download", async ({browser,baseURL},info) => {
+  const a = await browser.newPage({baseURL,colorScheme:"light",viewport:{width:1250,height:960}});
+  const b = await browser.newPage({baseURL,...devices["iPhone 13"],defaultBrowserType:undefined,colorScheme:"light"});
+  const activity = (page,name) => page.locator("#transfers li").filter({hasText:name});
+  try {
+    await a.goto("./");
+    await connect(a,b,info);
+    await a.locator("#folders").evaluate(input => {
+      const dt = new DataTransfer();
+      const piece = new Uint8Array(50_000_001);
+      for (const name of ["first.bin","second.bin"]) {
+        const file = new File([piece],name);
+        Object.defineProperty(file,"webkitRelativePath",{value:"大文件夹/子目录/"+name});
+        dt.items.add(file);
+      }
+      input.files = dt.files;
+      input.dispatchEvent(new Event("change",{bubbles:true}));
+    });
+    const folder = activity(b,"first.bin");
+    await expect(folder.getByRole("button",{name:"接收文件夹"})).toBeVisible({timeout:20000});
+    await expect(folder.locator("strong")).toHaveText("大文件夹");
+    await expect(folder).toContainText("整个文件夹");
+    await expect(b.locator("#workspace-files")).not.toContainText("大文件夹");
+    await folder.screenshot({path:info.outputPath("folder-consent-mobile.png")});
+    await folder.getByRole("button",{name:"拒绝"}).click();
+    await expect(activity(a,"second.bin")).toContainText("对方拒绝了这个文件夹");
+    await expect(b.locator("#workspace-files")).not.toContainText("大文件夹");
+
+    await b.evaluate(() => {
+      const send = RTCDataChannel.prototype.send;
+      RTCDataChannel.prototype.send = function (data) {
+        if (typeof data === "string" && JSON.parse(data).type === "ack" && window.blockTransferAck) return;
+        return send.call(this,data);
+      };
+      window.blockTransferAck = true;
+    });
+    const payload = Buffer.alloc(720000,86);
+    await a.locator("#files").setInputFiles({name:"pause.bin",mimeType:"application/octet-stream",buffer:payload});
+    const download = activity(b,"pause.bin");
+    await expect(download).toContainText("接收中");
+    await download.getByRole("button",{name:"暂停",exact:true}).click();
+    await expect(activity(a,"pause.bin")).toContainText("已暂停");
+    await expect(download.getByRole("button",{name:"继续",exact:true})).toBeVisible();
+    await download.screenshot({path:info.outputPath("paused-mobile.png")});
+    await download.getByRole("button",{name:"取消",exact:true}).click();
+    await expect(activity(a,"pause.bin")).toContainText("已取消");
+    await b.evaluate(() => { window.blockTransferAck = false; });
+    await download.getByRole("button",{name:"重试",exact:true}).click();
+    await expect(download).toContainText("已完成");
+    const save = b.waitForEvent("download");
+    await b.locator("#workspace-files li").filter({hasText:"pause.bin"}).getByRole("link",{name:"保存文件"}).click();
+    expect(await readFile(await (await save).path())).toEqual(payload);
+
+    await a.locator("#clip-toggle").click();
+    await b.evaluate(() => Object.defineProperty(navigator.permissions,"query",{value:async () => ({state:"denied"})}));
+    await b.locator("#clip-toggle").click();
+    await expect(b.locator("#clip-input")).toBeVisible();
+    await b.locator("#clip-input").evaluate(input => {
+      const dt = new DataTransfer();
+      // Use a PNG with trailing bytes to exercise byte-size routing without rendering a huge bitmap.
+      dt.items.add(new File([new Uint8Array([137,80,78,71,13,10,26,10]),new Uint8Array(100_000_000)],
+        "big.png",{type:"image/png"}));
+      input.dispatchEvent(new ClipboardEvent("paste",{clipboardData:dt,bubbles:true,cancelable:true}));
+    });
+    const clipboard = activity(a,"剪贴板图片.png");
+    await expect(clipboard.getByRole("button",{name:"接收",exact:true})).toBeVisible({timeout:20000});
+    await expect(a.locator("#clip-records li")).toHaveCount(0);
+    await clipboard.getByRole("button",{name:"拒绝"}).click();
+    await expect(activity(b,"剪贴板图片.png")).toContainText("已拒绝");
+  } finally { await a.close(); await b.close(); }
+});

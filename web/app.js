@@ -3,7 +3,7 @@ import { setupWebInstall } from "./install.js";
 import { icon } from "./icons.js";
 import { Pairing } from "./pairing.js";
 import { pairingScanner } from "./qr-scanner.js";
-import { cleanName, codePattern, inviteUrl, maxFile, packFolder, pairingTarget, parseInvite } from "./protocol.js";
+import { cleanName, codePattern, confirmationBytes, inviteUrl, largeClipboard, maxFile, packFolder, pairingTarget, parseInvite } from "./protocol.js";
 import { droppedFiles, listFiles, localPath, removeFile, saveFile } from "./workspace.js";
 import { bytes, Transfers } from "./transfers.js";
 import { clipboardPanel } from "./clipboard-panel.js";
@@ -25,9 +25,12 @@ const error = message => {
 };
 const targetHint = message => { text("target-hint",message); hidden("target-hint",!message); };
 const note = message => text("notice",message);
-const clipboard = clipboardPanel(() => connected ? transfers?.link?.clipboard : null,() => clipboardPeer);
+const clipboard = clipboardPanel(() => connected ? transfers?.link?.clipboard : null,() => clipboardPeer,(kind,blob) => {
+  transfers.queue([{kind:"clipboard-" + kind,blob,name:kind === "text" ? "剪贴板文本.txt" : "剪贴板图片.png"}]);
+});
 const workState = () => {
   $("choose-files").disabled = folderBusy;
+  $("room-import-send").disabled = folderBusy;
   $("choose-folder").disabled = folderBusy || !("webkitdirectory" in $("folders"));
   clipboard.changed();
 };
@@ -192,7 +195,7 @@ function renderRoom(message) {
   hidden("clipboard-tool",!!room);
   $("workspace-tools").toggleAttribute("data-room",!!room);
   hidden("room-import-send",!room || !lastImported.length || !usablePeers().length);
-  text("import-hint",room ? "添加只保存在本机；选择设备后再发送。" : "拖入文件或文件夹。已连接时自动共享，未连接时只存本机。");
+  text("import-hint",room ? "添加只保存在本机；选择设备后再发送。" : "拖入文件或文件夹。已连接时共享；超过 100 MB 需对方确认。未连接时只存本机。");
   if (message !== undefined) error(message);
   if (!room) {
     if (roomDialog.open) roomDialog.close();
@@ -271,7 +274,7 @@ transfers = new Transfers(paint, () => pairing.markConnected(), undefined, clipb
 const rows = new Map();
 const names = {
   queued:"排队中",hashing:"正在校验源文件",offered:"等待对方接收",waiting:"等待你接收",opening:"准备接收",
-  sending:"发送中",receiving:"接收中",checking:"正在校验",interrupted:"已中断",done:"已完成",canceled:"已取消",skipped:"已跳过"
+  sending:"发送中",receiving:"接收中",checking:"正在校验",paused:"已暂停",interrupted:"已中断",done:"已完成",canceled:"已取消",skipped:"已拒绝"
 };
 
 function addButton(parent,label,fn,primary = false,glyph) {
@@ -318,30 +321,43 @@ function paint() {
       direction.append(icon(row.dir === "in" ? "download" : "upload"));
       body.append(title,sub); li.append(direction,body,actions,progress);
       $("transfers").prepend(li);
-      rows.set(id,ui = {li,body,sub,actions,progress});
+      rows.set(id,ui = {li,body,title,sub,actions,progress});
     }
+    const folderOffer = row.dir === "in" && row.status === "waiting" && row.group;
+    ui.title.textContent = folderOffer ? row.relative.split("/")[0] : row.relative ?? row.name;
     const time = row.started ? (performance.now()-row.started)/1000 : 0;
     const speed = time > .3 ? (row.count-row.startCount)/time : 0;
     const info = ["sending","receiving"].includes(row.status) && speed > 0 ?
       " · " + bytes(speed) + "/s · 约 " + Math.ceil((row.size-row.count)/speed) + " 秒" : "";
     ui.sub.textContent = (row.dir === "in" ? "接收" : "发送") + " · " + (engine.recipient ? engine.recipient + " · " : "") + names[row.status] + " · " +
-      (row.count > 0 && row.count < row.size ? bytes(row.count) + " / " : "") + bytes(row.size) + info + (row.detail ? " · " + row.detail : "");
+      (folderOffer ? "整个文件夹 · " + bytes(row.group.size) : (row.count > 0 && row.count < row.size ? bytes(row.count) + " / " : "") + bytes(row.size))
+      + info + (row.detail ? " · " + row.detail : "");
     ui.progress.max = Math.max(1,row.size);
     ui.progress.value = row.status === "done" ? ui.progress.max : row.count;
-    ui.progress.hidden = !["sending","receiving","checking","interrupted"].includes(row.status);
+    ui.progress.hidden = !["sending","receiving","checking","paused","interrupted"].includes(row.status);
     const current = row.peer === engine.link?.peer && engine.link?.channel.readyState === "open";
-    const key = row.status + current;
+    const canRetry = current && engine.canRetry(row);
+    const canAbandon = row.dir === "out" && row.status === "canceled" && !!row.group && !!row.blob;
+    const key = row.status + current + canRetry + canAbandon;
     if (ui.key === key) continue;
     ui.key = key;
     ui.actions.replaceChildren();
     if (row.dir === "in" && row.status === "waiting") {
-      addButton(ui.actions,"接收",() => engine.act(() => engine.accept(row)),true,"download");
-      addButton(ui.actions,"跳过",() => engine.cancel(row,true));
+      if (row.group) {
+        const scope = document.createElement("span");
+        scope.textContent = "首项：" + row.relative.split("/").slice(1).join("/");
+        ui.actions.append(scope);
+      }
+      addButton(ui.actions,row.group ? "接收文件夹" : "接收",() => engine.act(() => engine.accept(row)),true,"download");
+      addButton(ui.actions,"拒绝",() => engine.cancel(row,true));
     }
-    if (row.dir === "out" && row.status === "interrupted" && current)
-      addButton(ui.actions,"继续 / 重试",() => engine.retry(row),true,"history");
-    if (["queued","hashing","offered","sending","receiving","interrupted"].includes(row.status))
-      addButton(ui.actions,row.status === "interrupted" ? "放弃" : "取消",() => engine.cancel(row),false,"close");
+    if (canRetry)
+      addButton(ui.actions,row.status === "paused" ? "继续" : "重试",() => engine.retry(row),true,"history");
+    if (["queued","hashing","offered","sending","receiving"].includes(row.status))
+      addButton(ui.actions,"暂停",() => engine.pause(row));
+    if (["queued","hashing","offered","sending","receiving","paused","interrupted"].includes(row.status))
+      addButton(ui.actions,"取消",() => engine.cancel(row),false,"close");
+    if (canAbandon) addButton(ui.actions,"放弃文件夹",() => engine.abandonFolder(row));
     if (row.dir !== "in" || row.status !== "done") continue;
     if (row.kind === "text") {
       if (!ui.preview) {
@@ -351,7 +367,7 @@ function paint() {
         ui.body.append(ui.preview);
       }
       addButton(ui.actions,"复制文本",() => copy(row.text,ui.preview),false,"copy");
-    } else if (row.kind === "image") {
+    } else if (row.kind === "image" || largeClipboard(row.kind)) {
       if (!ui.url) ui.url = URL.createObjectURL(row.blob); // Generic byte stream: no active content preview.
       row.url = ui.url;
       addLink(ui.actions,row);
@@ -361,7 +377,7 @@ function paint() {
   }
   hidden("empty",recent.length !== 0);
   const waiting = recent.filter(({row}) => row.status === "waiting");
-  text("incoming-link",waiting.some(({row})=>row.kind==="file") ? "有文件等待接收" : "有待查看的剪贴板");
+  text("incoming-link",waiting.some(({row})=>row.kind==="file") ? "有文件等待接收" : "有剪贴板等待接收");
   hidden("incoming-link",!waiting.length);
   hidden("clear-history",!recent.some(({row}) => ["done","canceled","skipped"].includes(row.status)));
 }
@@ -637,26 +653,34 @@ handle("workspace-more",() => {
   requestAnimationFrame(() => $("workspace-files").children[firstNew]?.querySelector("button, a")?.focus());
 });
 
-async function sendWorkspace(files, link) {
-  if (!connected || !link?.peer || link !== transfers.link) return;
+async function sendWorkspace(files, link, engine = transfers) {
+  if (!link?.peer || link !== engine.link || link.channel.readyState !== "open") return false;
   let items = files.map(f => ({blob:f.blob,name:f.path.split("/").at(-1),relative:f.path}));
-  if (!link.paths) {
-    // Older workspaces still support flat file offers. Keep a folder together as ZIP.
-    const folders = new Map(), flat = [];
-    for (const item of items) {
-      if (!item.relative.includes("/")) { flat.push(item); continue; }
-      const root = item.relative.split("/")[0];
-      if (!folders.has(root)) folders.set(root,[]);
-      folders.get(root).push(item);
+  const folders = new Map();
+  for (const item of items) {
+    if (!item.relative.includes("/")) continue;
+    const root = item.relative.split("/")[0];
+    if (!folders.has(root)) folders.set(root,[]);
+    folders.get(root).push(item);
+  }
+  if (!link.paths) items = items.filter(item => !item.relative.includes("/"));
+  for (const entries of folders.values()) {
+    const size = entries.reduce((sum,item) => sum+item.blob.size,0);
+    if (size > confirmationBytes) {
+      if (!link.controls || !link.paths) throw new Error("对方版本不支持大文件夹接收确认，请先更新。");
+      const group = {id:crypto.randomUUID(),size};
+      for (const item of entries) item.group = group;
     }
-    for (const entries of folders.values()) {
+    if (!link.paths) {
+      // Older workspaces use a flat ZIP for folders within the legacy limit.
       const byBlob = new Map(entries.map(f => [f.blob,f.relative]));
       const archive = await packFolder([...byBlob.keys()],blob => byBlob.get(blob));
-      flat.push({blob:archive,name:archive.name});
+      items.push({blob:archive,name:archive.name});
     }
-    items = flat;
   }
-  if (link === transfers.link && connected) transfers.queue(items);
+  if (link !== engine.link || link.channel.readyState !== "open") return false;
+  engine.queue(items);
+  return true;
 }
 
 async function importFiles(read) {
@@ -739,16 +763,19 @@ handle("room-copy",async ()=>{
 handle("room-leave",()=>mesh.stop());
 handle("room-import-send",e=>openRoomSend(lastImported,e.currentTarget));
 handle("room-send-peers",e=>{ $("room-send-confirm").disabled = !e.target.value; },"change");
-handle("room-send-confirm",()=>{
+handle("room-send-confirm",async ()=>{
   const selected = $("room-send-peers").value;
   const targets = usablePeers().filter(p=>selected==="all" || p.id===selected);
   if (!targets.length) { renderRecipients(); return; }
-  const items = roomFiles.map(f=>({blob:f.blob,name:f.path.split("/").at(-1),relative:f.path}));
-  const errors = [];
-  for (const p of targets)
-    try { p.engine.queue(items); } catch (e) { errors.push(p.name+"："+e.message); }
-  note(errors.length ? errors.join("；") : "已向 "+targets.length+" 台设备发出文件邀请。");
+  const files = roomFiles;
   roomDialog.close();
+  const errors = [];
+  await Promise.all(targets.map(async p => {
+    try {
+      if (!await sendWorkspace(files,p.engine.link,p.engine)) throw new Error("设备已断开。");
+    } catch (e) { errors.push(p.name+"："+e.message); }
+  }));
+  note(errors.length ? errors.join("；") : "已向 "+targets.length+" 台设备发出文件邀请。");
 });
 window.addEventListener("pagehide",()=>mesh.stop());
 
