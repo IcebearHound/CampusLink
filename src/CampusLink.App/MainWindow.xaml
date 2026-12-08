@@ -6,6 +6,7 @@
  FontFamily="{StaticResource BodyFont}" UseLayoutRounding="True" PreviewKeyDown="Hotkeys">
  <shell:WindowChrome.WindowChrome><shell:WindowChrome CaptionHeight="0" ResizeBorderThickness="7" GlassFrameThickness="0" CornerRadius="10"/></shell:WindowChrome.WindowChrome>
  <Grid>
+ <Grid x:Name="DesktopShell">
   <Grid.RowDefinitions><RowDefinition Height="56"/><RowDefinition Height="*"/></Grid.RowDefinitions>
   <Border Background="{DynamicResource Rail}" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1" MouseLeftButtonDown="MoveWindow">
    <Grid Margin="21,0,8,0">
@@ -123,5 +124,7 @@
    Padding="15,11" Margin="18" MaxWidth="510" HorizontalAlignment="Right" VerticalAlignment="Bottom" Visibility="Collapsed" IsHitTestVisible="False">
    <TextBlock x:Name="ToastText" TextWrapping="Wrap" FontSize="13"/>
   </Border>
+ </Grid>
+ <ContentControl x:Name="GuideHost" Visibility="Collapsed" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
  </Grid>
 </Window>

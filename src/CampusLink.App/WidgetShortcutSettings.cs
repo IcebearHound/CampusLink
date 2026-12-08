@@ -5,11 +5,14 @@ namespace CampusLink.App;
 public partial class MainWindow
 {
     private sealed record ShortcutChoice(int Value, string Label);
-    private readonly List<Action> reloadShortcutRows = [];
-
     private void WidgetShortcutSettings(Panel outer)
     {
         var card = Card(outer, "小组件快捷键", "CampusLink 在托盘运行时也可使用。每项可单独更改或停用。");
+        AddWidgetShortcutRows(card);
+    }
+
+    private void AddWidgetShortcutRows(Panel card)
+    {
         var modifiers = new ShortcutChoice[] { new(0, "停用"), new(3, "Ctrl + Alt"), new(6, "Ctrl + Shift"),
             new(5, "Alt + Shift"), new(7, "Ctrl + Alt + Shift") };
         var keys = Enumerable.Range('A', 26).Concat(Enumerable.Range('0', 10)).Select(key => new ShortcutChoice(key, ((char)key).ToString()))
@@ -49,8 +52,7 @@ public partial class MainWindow
             AutomationProperties.SetName(apply, "应用" + title + "快捷键");
             var reset = Action(row, "恢复默认", () => Apply(pin ? WidgetKey.PinDefault : WidgetKey.ShowDefault));
             AutomationProperties.SetName(reset, "恢复" + title + "默认快捷键");
-            reloadShortcutRows.Add(Refresh);
+            card.Loaded += (_, _) => Refresh();
         }
-        Loaded += (_, _) => { foreach (var refresh in reloadShortcutRows) refresh(); };
     }
 }

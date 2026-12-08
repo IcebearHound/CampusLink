@@ -225,7 +225,7 @@ public partial class App : Application
             KeepWidgetAfterDrop();
             return;
         }
-        if (Quitting || state is null || main is null) return;
+        if (Quitting || state is null || main is null || main is { GuideVisible: true, IsVisible: true, WindowState: not WindowState.Minimized }) return;
         widget ??= new(state, main);
         dragLift = true;
         dragReveal = !widget.IsVisible;

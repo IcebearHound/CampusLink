@@ -141,7 +141,9 @@
       </ControlTemplate.Triggers>
      </ControlTemplate></ToggleButton.Template>
     </ToggleButton>
-    <ContentPresenter IsHitTestVisible="False" Margin="10,0,29,0" VerticalAlignment="Center" Content="{TemplateBinding SelectionBoxItem}" ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"/>
+    <ContentPresenter IsHitTestVisible="False" Margin="10,0,29,0" VerticalAlignment="Center" Content="{TemplateBinding SelectionBoxItem}"
+     ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}" ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}"
+     ContentStringFormat="{TemplateBinding SelectionBoxItemStringFormat}"/>
     <Popup x:Name="PART_Popup" IsOpen="{TemplateBinding IsDropDownOpen}" Placement="Bottom" AllowsTransparency="True" Focusable="False">
      <Border MinWidth="{TemplateBinding ActualWidth}" Background="{DynamicResource Panel}" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="7" Padding="4">
       <ScrollViewer MaxHeight="245"><ItemsPresenter/></ScrollViewer>

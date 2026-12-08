@@ -5,29 +5,33 @@ using System.Text;
 
 internal static class BrowserSmoke
 {
+    private static async Task<T> WithResponse<T>(string request, string status, string json,
+        Func<BrowserPairing, Task<T>> call, CancellationToken token)
+    {
+        var socket=new TcpListener(IPAddress.Loopback,0);
+        socket.Start();
+        var root=new Uri("http://127.0.0.1:"+((IPEndPoint)socket.LocalEndpoint).Port);
+        var respond=Task.Run(async () => {
+            using var client=await socket.AcceptTcpClientAsync(token);
+            using var stream=client.GetStream();
+            using var reader=new StreamReader(stream,Encoding.ASCII,leaveOpen:true);
+            string? line;
+            if(await reader.ReadLineAsync(token)!=request)
+                throw new IOException("Unexpected pairing service request.");
+            while((line=await reader.ReadLineAsync(token)) is { Length:>0 }) {}
+            var body=Encoding.UTF8.GetBytes(json);
+            var headers=Encoding.ASCII.GetBytes($"HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n");
+            await stream.WriteAsync(headers,token);
+            await stream.WriteAsync(body,token);
+        },token);
+        try { return await call(new BrowserPairing(root)); }
+        finally { socket.Stop(); await respond; }
+    }
+
     internal static async Task TestCodeRoutingAsync(CancellationToken token)
     {
-        async Task<BrowserPairTicket> WithStatus(string code,string json)
-        {
-            var socket=new TcpListener(IPAddress.Loopback,0);
-            socket.Start();
-            var root=new Uri("http://127.0.0.1:"+((IPEndPoint)socket.LocalEndpoint).Port);
-            var respond=Task.Run(async () => {
-                using var client=await socket.AcceptTcpClientAsync(token);
-                using var stream=client.GetStream();
-                using var reader=new StreamReader(stream,Encoding.ASCII,leaveOpen:true);
-                string? line;
-                if(await reader.ReadLineAsync(token)!="POST /api/web/join HTTP/1.1")
-                    throw new IOException("Pairing codes must use the WebRTC signaling endpoint.");
-                while((line=await reader.ReadLineAsync(token)) is { Length:>0 }) {}
-                var body=Encoding.UTF8.GetBytes(json);
-                var headers=Encoding.ASCII.GetBytes($"HTTP/1.1 {code}\r\nContent-Type: application/json\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n");
-                await stream.WriteAsync(headers,token);
-                await stream.WriteAsync(body,token);
-            },token);
-            try { return await new BrowserPairing(root).JoinAsync("验证端","0123ABCD",token); }
-            finally { socket.Stop(); await respond; }
-        }
+        Task<BrowserPairTicket> WithStatus(string status, string json) =>
+            WithResponse("POST /api/web/join HTTP/1.1", status, json, p => p.JoinAsync("验证端","0123ABCD",token), token);
 
         var ticket=await WithStatus("200 OK", """{"code":"0123ABCD","key":"fixture","expires":90000}""");
         if(ticket.Code!="0123ABCD") throw new IOException("Pairing service returned an unexpected code.");
@@ -41,6 +45,23 @@ internal static class BrowserSmoke
             catch(IOException ex) when(ex.Message=="配对不可用") { }
         }
         Console.WriteLine("PASS codes use only WebRTC signaling, including expired and unavailable rooms");
+    }
+
+    internal static async Task TestServiceHealthAsync(CancellationToken token)
+    {
+        foreach (var (status, payload, reachable) in new[]
+        {
+            ("200 OK", """{"product":"CampusLink","protocol":1}""", true),
+            ("200 OK", "<html>Sign in to Wi-Fi</html>", false),
+            ("200 OK", """{"product":"CampusLink","protocol":2}""", false),
+            ("200 OK", """{"product":"Other","protocol":1}""", false),
+            ("503 Unavailable", """{"product":"CampusLink","protocol":1}""", false)
+        })
+        {
+            if (await WithResponse("GET /api/health HTTP/1.1", status, payload, p => p.CheckServiceAsync(token), token) != reachable)
+                throw new IOException("Pairing health check misclassified a response: " + payload);
+        }
+        Console.WriteLine("PASS Cloudflare health requires the correct CampusLink service, not a captive portal or generic HTTPS response");
     }
 
     private static TaskCompletionSource<BrowserIncoming> Receive(BrowserTransfers service)

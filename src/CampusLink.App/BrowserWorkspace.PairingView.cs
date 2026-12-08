@@ -19,6 +19,10 @@ internal sealed partial class BrowserWorkspace
     private DispatcherTimer? codeClock;
     private string dialogScene = "";
 
+    internal void GuideCreate() => _ = Cloud(true);
+    internal void GuideJoin() => OpenJoin();
+    internal void GuideOffline() => _ = ManualOffer();
+
     private FrameworkElement BuildPairingPanel()
     {
         var root = new StackPanel();

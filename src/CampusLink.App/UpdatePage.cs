@@ -60,7 +60,7 @@ public partial class MainWindow
     private async Task CheckUpdatesAsync(bool manual)
     {
         if (checkingUpdates || applyingUpdate || Program.Quitting) return;
-        if (!manual && (!state.Options.AutoCheckUpdates || !IsEnabled ||
+        if (!manual && (!state.Options.AutoCheckUpdates || !IsEnabled || GuideVisible ||
             state.Options.LastUpdateCheck is { } last && DateTimeOffset.UtcNow - last < TimeSpan.FromDays(1))) return;
         checkingUpdates = true;
         if (updateStatus is not null) updateStatus.Text = "正在检查 GitHub 发行版…";

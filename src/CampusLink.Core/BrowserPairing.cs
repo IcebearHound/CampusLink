@@ -19,6 +19,25 @@ public sealed class BrowserPairing(Uri origin)
     private static readonly HttpClient Client = new(new HttpClientHandler { AllowAutoRedirect = false }) {
         Timeout = TimeSpan.FromSeconds(12), MaxResponseContentBufferSize = 32768
     };
+    public async Task<bool> CheckServiceAsync(CancellationToken token)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(6));
+        try
+        {
+            using var response = await Client.GetAsync(new Uri(origin, "/api/health"), timeout.Token).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode) return false;
+            using var json = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(timeout.Token).ConfigureAwait(false));
+            return json.RootElement.ValueKind == JsonValueKind.Object &&
+                json.RootElement.TryGetProperty("product", out var product) && product.ValueKind == JsonValueKind.String &&
+                product.GetString() == "CampusLink" && json.RootElement.TryGetProperty("protocol", out var protocol) &&
+                protocol.ValueKind == JsonValueKind.Number && protocol.TryGetInt32(out int version) && version == 1;
+        }
+        catch (HttpRequestException) { return false; }
+        catch (JsonException) { return false; }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested) { return false; }
+    }
+
     public Task<BrowserPairTicket> CreateAsync(string name, string sdp, CancellationToken token) =>
         Post<BrowserPairTicket>("create",new {name,sdp},token);
     public Task<BrowserPairTicket> JoinAsync(string name, string code, CancellationToken token) =>

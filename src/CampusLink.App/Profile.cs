@@ -17,6 +17,8 @@ public sealed class Preferences
     public bool WidgetShown { get; set; }
     public bool WidgetOnDrag { get; set; } = true;
     public bool WidgetOnReceive { get; set; } = true;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? FirstRunGuideCompleted { get; set; }
     public string? FileCacheFolder { get; set; }
     public string? ClipboardCacheFolder { get; set; }
     public List<string> PreviousCacheRoots { get; set; } = [];
@@ -55,7 +57,7 @@ public sealed class Profile
         IsDefault = directory is null;
         Root = directory ?? DefaultRoot;
         Directory.CreateDirectory(Root);
-        Settings = Read<Preferences>("settings.json") ?? new();
+        Settings = Read<Preferences>("settings.json") ?? new() { FirstRunGuideCompleted = false };
         History = Read<List<HistoryEntry>>("received.json") ?? [];
         CacheKey = Settings.CacheKey ?? ReadCacheKey();
         if (CacheKey.Length != 12 || !CacheKey.All(Uri.IsHexDigit))

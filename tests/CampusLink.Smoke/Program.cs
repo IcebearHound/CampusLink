@@ -29,6 +29,8 @@ try
     }
     await TestUpdatesAsync(sandbox, ct);
     await BrowserSmoke.TestCodeRoutingAsync(ct);
+    await BrowserSmoke.TestServiceHealthAsync(ct);
+    NetworkSmoke.Run();
     if (OperatingSystem.IsWindows()) await BrowserSmoke.RunNativeAsync(sandbox,ct);
     TestPairingInputs();
 }

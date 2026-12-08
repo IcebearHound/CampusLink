@@ -50,6 +50,11 @@ public partial class MainWindow : Window
         _ = Task.Run(() => SharedFiles.PruneAbandonedParts(DateTime.UtcNow.AddDays(-7)));
         BrowserActivity.Content = browser.ActivityPanel;
         pages = new() { ["Connect"] = browser.PairingPanel, ["Clipboard"] = ClipboardPage(), ["Settings"] = OptionsPage() };
+        IsVisibleChanged += (_, _) =>
+        {
+            if (IsVisible && state.Options.FirstRunGuideCompleted == false && !initialGuidePresented)
+                ShowGuide();
+        };
         RefreshConnectionView();
         toastClock = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
         toastClock.Tick += (_, _) => { toastClock.Stop(); Toast.Visibility = Visibility.Collapsed; };
@@ -137,6 +142,7 @@ public partial class MainWindow : Window
     }
     private void Hotkeys(object sender, KeyEventArgs e)
     {
+        if (GuideHost.Visibility == Visibility.Visible) return;
         if (e.Key == Key.W && Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift)) { Program.ShowWidget(); e.Handled = true; }
         if (e.Key == Key.O && Keyboard.Modifiers == ModifierKeys.Control) { PickFiles(sender, e); e.Handled = true; }
     }
@@ -312,6 +318,10 @@ public partial class MainWindow : Window
     private FrameworkElement OptionsPage()
     {
         var outer = new StackPanel();
+        var network = Card(outer, "网络自检与修复", null, "devices");
+        network.Children.Add(new NetworkCheckPanel(diagnostics, () => WebSessionBusy));
+        var guide = Actions(network);
+        Action(guide, "重看使用导览", ShowGuide, icon: "arrow");
         var appearance = Card(outer, "外观", "选择浅色或深色，或随 Windows 应用模式切换。主窗口和小组件同步更新。", "sun");
         var picker = new AppearancePicker { Width = 140, Margin = new(0, 7, 0, 0), HorizontalAlignment = HorizontalAlignment.Left };
         Bind(picker, Selector.SelectedValueProperty, nameof(state.Appearance), true);
