@@ -15,7 +15,7 @@ internal sealed class BrowserWorkspace : IDisposable
 {
     private readonly BrowserTransfers transfers;
     private readonly BrowserPairing signaling = new(new Uri(BrowserPairing.DefaultService));
-    private readonly string directory;
+    private readonly CacheLocations cache;
     private readonly TextBox device = new() { MaxLength = 48 };
     private readonly TextBox target = new() { MaxLength = 46_000, MinWidth = 210 };
     private readonly TextBlock status = new() { TextWrapping = TextWrapping.Wrap, Margin = new(0, 6, 0, 0) };
@@ -33,6 +33,8 @@ internal sealed class BrowserWorkspace : IDisposable
     private BrowserOutgoing? retryItem;
     private string? latestLink;
     private bool closed;
+    public bool CacheInUse => sending is not null || saving;
+    private bool saving;
     private string peerName = "", channel = "";
     public FrameworkElement PairingPanel { get; }
     public FrameworkElement ActivityPanel { get; }
@@ -58,12 +60,11 @@ internal sealed class BrowserWorkspace : IDisposable
     }
     public bool SessionBusy => attempt is not null || transfers.Peer is not null || sending is not null;
 
-    public BrowserWorkspace(MainWindow main,string profileDirectory)
+    public BrowserWorkspace(MainWindow main, CacheLocations cache)
     {
         this.main = main;
-        directory = Path.Combine(profileDirectory,"web-transfers",Guid.NewGuid().ToString("N"));
-        PruneStaging(Path.GetDirectoryName(directory)!);
-        transfers = new(directory);
+        this.cache = cache;
+        transfers = new(cache.LegacyWebRoot, kind => TransferCache.NewPayload(cache.Root(kind != "file"), TransferCache.PartialName));
         transfers.IncomingChanged += row => main.Dispatcher.InvokeAsync(() => { if (!closed) { PaintIncoming(row); Refresh(); } });
         transfers.SentProgress += (row,n) => main.Dispatcher.InvokeAsync(() =>
         {
@@ -456,8 +457,7 @@ internal sealed class BrowserWorkspace : IDisposable
             token.ThrowIfCancellationRequested();
             if(Directory.Exists(path))
             {
-                Directory.CreateDirectory(directory);
-                var staged=Path.Combine(directory,Guid.NewGuid().ToString("N")+".zip");
+                var staged=cache.NewOutgoing(false, "文件夹.zip");
                 await Task.Run(() => ZipFolder(path,staged,token),token);
                 var name=Path.GetFileName(Path.TrimEndingDirectorySeparator(path))+".zip";
                 await SendItem(await transfers.PrepareAsync(staged,"file",name,token),false,token);
@@ -486,6 +486,7 @@ internal sealed class BrowserWorkspace : IDisposable
     private async Task RunSending(Func<CancellationToken,Task> sendWork)
     {
         if(sending is not null || transfers.Peer is null) return;
+        if(main.CacheCleaning) { main.ToastMessage("正在清理缓存，请稍后再发送。"); return; }
         using var ct=new CancellationTokenSource();
         sending=ct;
         sent.Text="正在准备…";
@@ -506,6 +507,15 @@ internal sealed class BrowserWorkspace : IDisposable
 
     private void PaintIncoming(BrowserIncoming row)
     {
+        if(row.Status=="expired")
+        {
+            if(incoming.Remove(row.Id,out var expired))
+            {
+                incomingList.Children.Remove(expired.Status);
+                incomingList.Children.Remove(expired.Actions);
+            }
+            return;
+        }
         if(!incoming.TryGetValue(row.Id,out var ui))
         {
             var label=new TextBlock { TextWrapping=TextWrapping.Wrap,Margin=new(0,8,0,0) };
@@ -528,6 +538,7 @@ internal sealed class BrowserWorkspace : IDisposable
         if(row.Status=="receiving") Button(ui.Actions,"取消接收",() => Decide(row,false));
         if(row.Status=="done")
         {
+            if(row.Kind=="file") main.RecordReceived(row.Id,row.Path,row.Size,temporary:true,notify:true);
             Button(ui.Actions,"保存文件",() => Save(row));
             if(row.Kind=="text") Button(ui.Actions,"复制文本",() => Copy(row));
             if(row.Kind=="image") Button(ui.Actions,"复制图片",() => Copy(row));
@@ -540,19 +551,26 @@ internal sealed class BrowserWorkspace : IDisposable
     }
     private void Save(BrowserIncoming row)
     {
-        var picker=new SaveFileDialog { FileName=row.Kind=="text" ? row.Name+".txt" : row.Name, OverwritePrompt=true };
+        if(main.CacheCleaning) { main.ToastMessage("正在清理缓存，请稍后再保存。"); return; }
+        var picker=new SaveFileDialog { FileName=row.Kind=="text" ? row.Name+".txt" : row.Name, OverwritePrompt=true,
+            InitialDirectory = main.ReceiveDirectory };
+        saving=true;
         try
         {
             if(picker.ShowDialog(main)==true)
             {
+                if(cache.Contains(picker.FileName)) throw new IOException("请将文件保存到 CampusLink 缓存区以外。");
                 File.Copy(row.Path,picker.FileName,true);
                 main.RecordReceived(row.Id,picker.FileName,row.Size);
+                main.ToastMessage("文件已保存。");
             }
         }
-        catch(Exception ex) when(Expected(ex)) { Status(Message(ex)); }
+        catch(Exception ex) when(Expected(ex)) { main.ToastMessage(Message(ex)); }
+        finally { saving=false; }
     }
     private void Copy(BrowserIncoming row)
     {
+        if(main.CacheCleaning) { main.ToastMessage("正在清理缓存，请稍后再复制。"); return; }
         try
         {
             if(row.Kind=="text") main.CopyPrivate(File.ReadAllText(row.Path),"已复制跨平台剪贴板文本。");
@@ -586,35 +604,26 @@ internal sealed class BrowserWorkspace : IDisposable
 
     public void Dispose()
     {
-        bool busy=SessionBusy;
         closed=true; sending?.Cancel(); attempt?.Lifetime.Cancel();
         transfers.Dispose();
-        if(!busy) RemoveStaging(directory);
     }
 
-    private static void PruneStaging(string root)
+    internal async Task<TransferCache.Cleanup> CleanCacheAsync(DateTime? cutoff)
     {
-        try
+        var roots = cache.Roots();
+        var result = await Task.Run(() => transfers.CleanCacheAsync(active =>
         {
-            if(!Directory.Exists(root) || File.GetAttributes(root).HasFlag(FileAttributes.ReparsePoint)) return;
-            foreach(var item in Directory.EnumerateDirectories(root))
-                if(Guid.TryParseExact(Path.GetFileName(item),"N",out _) && Directory.GetLastWriteTimeUtc(item)<DateTime.UtcNow.AddDays(-7))
-                    RemoveStaging(item);
-        }
-        catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) { }
-    }
-    private static void RemoveStaging(string folder)
-    {
-        try
+            var current = TransferCache.Clean(roots, cutoff, active);
+            var legacy = TransferCache.Clean([cache.LegacyWebRoot], cutoff, null, legacy:true);
+            current.Deleted.UnionWith(legacy.Deleted);
+            return new TransferCache.Cleanup(current.Deleted, current.Failed + legacy.Failed);
+        }));
+        if (retryItem is { } retry && result.Deleted.Contains(retry.Path))
         {
-            if(!Directory.Exists(folder) || File.GetAttributes(folder).HasFlag(FileAttributes.ReparsePoint)) return;
-            foreach(var file in Directory.EnumerateFiles(folder))
-            {
-                if(Guid.TryParseExact(Path.GetFileNameWithoutExtension(file),"N",out _) &&
-                    Path.GetExtension(file) is ".partial" or ".zip" or ".clip") File.Delete(file);
-            }
-            if(!Directory.EnumerateFileSystemEntries(folder).Any()) Directory.Delete(folder);
+            retryItem = null;
+            sent.Text = "发送缓存已清理。需要重试时，请重新选择源内容。";
         }
-        catch(Exception ex) when(ex is IOException or UnauthorizedAccessException) { }
+        if (!closed) Refresh();
+        return result;
     }
 }

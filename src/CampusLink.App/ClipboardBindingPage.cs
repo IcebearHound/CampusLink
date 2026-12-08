@@ -13,7 +13,7 @@ public partial class MainWindow
     private Button? bindingToggle, clearClips;
     private string? clipboardProblem;
     private static readonly UTF8Encoding StrictUtf8 = new(false,true);
-    private ClipboardHistory History => clipHistory ??= new(state.DataDirectory);
+    private ClipboardHistory History => clipHistory ??= new(cache);
 
     private void AddClipboardBinding(Panel page)
     {
@@ -28,7 +28,7 @@ public partial class MainWindow
         {
             if (Prompt("清空剪贴板记录？","本机记录将被删除，当前系统剪贴板和对方记录不受影响。",
                 [("取消",0),("清空记录",1)]) == 1)
-                ChangeHistory(() => History.Clear());
+                CleanClipboardHistory(null, showFailures:true);
         });
         history.Children.Add(clipRows);
         ChangeHistory(() => { });
@@ -113,6 +113,14 @@ public partial class MainWindow
         try { change(); PaintClipboardHistory(); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException)
         { state.Say("无法更新本机剪贴板记录，请检查配置目录权限。"); }
+    }
+
+    private (int Removed, int Failed) CleanClipboardHistory(DateTime? cutoff, bool showFailures = false)
+    {
+        var result = History.Trim(cutoff);
+        PaintClipboardHistory();
+        if (showFailures && result.Failed > 0) state.Say("部分剪贴板记录无法清理，请检查缓存目录权限。");
+        return result;
     }
 
     private void PaintClipboardHistory()

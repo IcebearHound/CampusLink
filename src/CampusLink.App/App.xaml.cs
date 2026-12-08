@@ -11,6 +11,8 @@ public partial class App : Application
     private MainWindow? main;
     private WidgetWindow? widget;
     private WidgetShortcuts? shortcuts;
+    private ShellDragMonitor? dragMonitor;
+    private bool dragReveal, dragLift;
     private Forms.NotifyIcon? tray;
     private Mutex? instance;
     private bool ownsInstance;
@@ -43,6 +45,9 @@ public partial class App : Application
             main = new MainWindow(state);
             MainWindow = main;
             InitializeShortcuts();
+            dragMonitor = new(DragChanged);
+            dragMonitor.Enable(state.WidgetOnDrag);
+            state.FileReceived += FileReceived;
             CreateTray();
             if (!e.Args.Contains("--tray")) main.Show();
             else
@@ -51,6 +56,7 @@ public partial class App : Application
                 _ = new System.Windows.Interop.WindowInteropHelper(main).EnsureHandle();
             }
             if (state.Options.WidgetShown && !e.Args.Contains("--tray")) ShowWidget();
+            main.StartCacheCleanup();
             main.BeginUpdateChecks();
             if (e.Args.Length >= 3 && e.Args[0] is "--maintenance-probe" or "--maintenance-result" &&
                 Guid.TryParseExact(e.Args[1], "N", out Guid id) && int.TryParse(e.Args[2], out int helper))
@@ -103,7 +109,11 @@ public partial class App : Application
     }
 
     private void ThemeChanged(object? sender, PropertyChangedEventArgs e)
-    { if (e.PropertyName == nameof(RelayState.LightTheme) && state is not null) Theme(state.LightTheme); }
+    {
+        if (state is null) return;
+        if (e.PropertyName == nameof(RelayState.LightTheme)) Theme(state.LightTheme);
+        if (e.PropertyName == nameof(RelayState.WidgetOnDrag)) dragMonitor?.Enable(state.WidgetOnDrag);
+    }
 
     private void Theme(bool light)
     {
@@ -138,6 +148,7 @@ public partial class App : Application
     {
         if (state is null || main is null) return;
         widget ??= new(state, main);
+        KeepWidgetAfterDrop();
         widget.Show();
         widget.Activate();
         state.Options.WidgetShown = true;
@@ -146,8 +157,44 @@ public partial class App : Application
 
     internal void HideWidget()
     {
+        KeepWidgetAfterDrop();
         widget?.Hide();
         if (state is not null) { state.Options.WidgetShown = false; state.Save(); }
+    }
+
+    internal bool WidgetDraggingOut => widget?.DraggingOut == true;
+
+    private void DragChanged(bool active)
+    {
+        if (!active)
+        {
+            if (dragReveal && !Quitting) widget?.Hide();
+            KeepWidgetAfterDrop();
+            return;
+        }
+        if (Quitting || state is null || main is null) return;
+        widget ??= new(state, main);
+        dragLift = true;
+        dragReveal = !widget.IsVisible;
+        if (dragReveal) widget.PresentAtCorner(dragging:true);
+        else widget.LiftForDrop();
+    }
+
+    internal void KeepWidgetAfterDrop()
+    {
+        if (!dragLift) return;
+        dragReveal = dragLift = false;
+        if (!Quitting && state is not null) widget?.RestorePin(state.WidgetPinned);
+    }
+
+    private void FileReceived(HistoryEntry file)
+    {
+        if (Quitting || state?.WidgetOnReceive != true || main is null) return;
+        widget ??= new(state, main);
+        KeepWidgetAfterDrop();
+        if (!widget.IsVisible) widget.PresentAtCorner(dragging:false);
+        else widget.SurfaceWithoutFocus();
+        widget.Notice("已收到：" + Path.GetFileName(file.Local));
     }
 
     internal WidgetKey? WidgetShortcut(bool pin) => pin ? state?.Options.WidgetPinShortcut : state?.Options.WidgetShowShortcut;
@@ -209,6 +256,7 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        dragMonitor?.Dispose();
         shortcuts?.Dispose();
         if (tray is not null) { tray.Visible = false; tray.Icon?.Dispose(); tray.Dispose(); }
         profile?.Identity.Dispose();

@@ -3,24 +3,23 @@ using System.Text;
 
 namespace CampusLink.App;
 
-internal sealed record ClipboardRecord(Guid Id, DateTimeOffset At, string Source, string Kind, byte[] Bytes);
+internal sealed record ClipboardRecord(Guid Id, DateTimeOffset At, string Source, string Kind, byte[] Bytes, string Path);
 
 internal sealed class ClipboardHistory
 {
     private const int MaxItems = 30;
     private const long MaxBytes = 32L << 20;
     private static readonly byte[] Entropy = "CampusLink.ClipboardHistory.v1"u8.ToArray();
-    private readonly string directory;
+    private readonly CacheLocations cache;
     private readonly List<ClipboardRecord> items = [];
     public IReadOnlyList<ClipboardRecord> Items => items;
 
-    public ClipboardHistory(string profile)
+    public ClipboardHistory(CacheLocations cache)
     {
-        directory = Path.Combine(profile,"clipboard-history");
-        if (!Directory.Exists(directory)) return;
-        foreach (string path in Directory.EnumerateFiles(directory,"*.clip").OrderByDescending(File.GetLastWriteTimeUtc))
+        this.cache = cache;
+        foreach (var (path, id) in Files(out _).OrderByDescending(x => File.GetLastWriteTimeUtc(x.Path)))
         {
-            if (!Guid.TryParseExact(Path.GetFileNameWithoutExtension(path),"N",out var id)) continue;
+            if (items.Any(x => x.Id == id)) continue;
             try
             {
                 if (new FileInfo(path).Length > BrowserTransfers.MaxImage + 4096) continue;
@@ -33,11 +32,11 @@ internal sealed class ClipboardHistory
                     string kind = reader.ReadByte() switch { 1 => "text", 2 => "image", _ => "" };
                     int count = (int)(raw.Length-reader.BaseStream.Position);
                     if (count > 0 && count <= BrowserTransfers.Limit(kind) && source.Length is > 0 and <= 100)
-                        items.Add(new(id,at,source,kind,reader.ReadBytes(count)));
+                        items.Add(new(id,at,source,kind,reader.ReadBytes(count),path));
                 }
                 finally { CryptographicOperations.ZeroMemory(raw); }
             }
-            catch (Exception ex) when (ex is IOException or CryptographicException or ArgumentException) { }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException or ArgumentException) { }
             if (items.Count >= MaxItems || items.Sum(x => (long)x.Bytes.Length) >= MaxBytes) break;
         }
         items.Sort((a,b) => b.At.CompareTo(a.At));
@@ -48,10 +47,17 @@ internal sealed class ClipboardHistory
         source = new string(source.Where(c => !char.IsControl(c)).Take(100).ToArray());
         if (source.Length == 0) source = "未知来源";
         var newest = items.FirstOrDefault();
-        bool duplicate = newest is not null && newest.Kind == kind && newest.Source == source && newest.Bytes.AsSpan().SequenceEqual(bytes);
-        var item = new ClipboardRecord(duplicate ? newest!.Id : Guid.NewGuid(),DateTimeOffset.UtcNow,source,kind,bytes);
+        string directory = cache.ClipboardHistoryRoot;
+        bool duplicate = newest is not null && newest.Kind == kind && newest.Source == source &&
+            string.Equals(directory,Path.GetDirectoryName(newest.Path),StringComparison.OrdinalIgnoreCase) &&
+            newest.Bytes.AsSpan().SequenceEqual(bytes);
+        Guid id = duplicate ? newest!.Id : Guid.NewGuid();
+        string path = Path.Combine(directory,id.ToString("N")+".clip");
+        string stage = path + ".tmp";
+        ReceivePaths.CheckChain(stage);
+        ReceivePaths.CheckChain(path);
         Directory.CreateDirectory(directory);
-        string stage = PathFor(item.Id) + ".tmp";
+        var item = new ClipboardRecord(id,DateTimeOffset.UtcNow,source,kind,bytes,path);
         try
         {
             using var plain = new MemoryStream(bytes.Length + 512);
@@ -63,7 +69,7 @@ internal sealed class ClipboardHistory
             byte[] secret = plain.ToArray();
             try { File.WriteAllBytes(stage,ProtectedData.Protect(secret,Entropy,DataProtectionScope.CurrentUser)); }
             finally { CryptographicOperations.ZeroMemory(secret); }
-            File.Move(stage,PathFor(item.Id),true);
+            File.Move(stage,path,true);
         }
         finally { File.Delete(stage); }
         if (duplicate) items.RemoveAt(0);
@@ -78,19 +84,51 @@ internal sealed class ClipboardHistory
 
     public void Remove(ClipboardRecord item)
     {
-        File.Delete(PathFor(item.Id));
+        ReceivePaths.CheckChain(item.Path);
+        File.Delete(item.Path);
         items.RemoveAll(x => x.Id == item.Id);
     }
 
-    public void Clear()
+    public (int Removed, int Failed) Trim(DateTime? cutoff)
     {
-        if (Directory.Exists(directory))
-            foreach (string path in Directory.EnumerateFiles(directory,"*.clip*"))
-                if (Guid.TryParseExact(Path.GetFileName(path).Split('.')[0],"N",out _) &&
-                    (path.EndsWith(".clip",StringComparison.Ordinal) || path.EndsWith(".clip.tmp",StringComparison.Ordinal)))
-                    File.Delete(path);
-        items.Clear();
+        int removed = 0;
+        var candidates = Files(out int failures, includeStage:true);
+        foreach (var (path, _) in candidates)
+        {
+            try
+            {
+                if (cutoff is { } time && File.GetLastWriteTimeUtc(path) >= time) continue;
+                ReceivePaths.CheckChain(path);
+                File.Delete(path);
+                items.RemoveAll(x => string.Equals(x.Path,path,StringComparison.OrdinalIgnoreCase));
+                removed++;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { failures++; }
+        }
+        return (removed, failures);
     }
 
-    private string PathFor(Guid id) => Path.Combine(directory,id.ToString("N") + ".clip");
+    private List<(string Path, Guid Id)> Files(out int failures, bool includeStage = false)
+    {
+        var files = new List<(string, Guid)>();
+        failures = 0;
+        foreach (string directory in cache.ClipboardHistoryRoots())
+        {
+            try
+            {
+                ReceivePaths.CheckChain(directory);
+                foreach (string path in Directory.EnumerateFiles(directory,"*.clip*"))
+                {
+                    string name = Path.GetFileName(path);
+                    if (name.Length <= 32 || !Guid.TryParseExact(name.AsSpan(0,32),"N",out var id) ||
+                        (name[32..] != ".clip" && !(includeStage && name[32..] == ".clip.tmp"))) continue;
+                    if (File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint)) continue;
+                    files.Add((path,id));
+                }
+            }
+            catch (DirectoryNotFoundException) { }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { failures++; }
+        }
+        return files;
+    }
 }

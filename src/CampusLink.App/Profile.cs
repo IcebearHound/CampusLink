@@ -17,6 +17,12 @@ public sealed class Preferences
     public bool TrayOnClose { get; set; } = true;
     public bool WidgetPinned { get; set; } = true;
     public bool WidgetShown { get; set; }
+    public bool WidgetOnDrag { get; set; } = true;
+    public bool WidgetOnReceive { get; set; } = true;
+    public string? FileCacheFolder { get; set; }
+    public string? ClipboardCacheFolder { get; set; }
+    public List<string> PreviousCacheRoots { get; set; } = [];
+    public int CacheRetentionDays { get; set; }
     public WidgetKey? WidgetShowShortcut { get; set; } = WidgetKey.ShowDefault;
     public WidgetKey? WidgetPinShortcut { get; set; } = WidgetKey.PinDefault;
     public bool LightTheme { get; set; }
@@ -30,7 +36,10 @@ public sealed class Preferences
     public DateTimeOffset? LastUpdateCheck { get; set; }
 }
 
-public sealed record HistoryEntry(Guid Id, string Local, long Size, DateTimeOffset At);
+public sealed record HistoryEntry(Guid Id, string Local, long Size, DateTimeOffset At, bool Temporary = false)
+{
+    public string StorageLabel => Temporary ? "临时缓存" : "已保存";
+}
 
 public sealed class Profile
 {
@@ -100,6 +109,12 @@ public sealed class Profile
     {
         File.Delete(Path.Combine(Root, "received.json"));
         History.Clear();
+    }
+
+    public void ForgetCacheFiles(IReadOnlySet<string> deleted)
+    {
+        if (History.RemoveAll(x => x.Temporary && deleted.Contains(x.Local)) > 0)
+            Atomic("received.json", JsonSerializer.SerializeToUtf8Bytes(History));
     }
 
     public bool Startup

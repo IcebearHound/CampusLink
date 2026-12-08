@@ -18,12 +18,16 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer toastClock;
     private readonly Dictionary<string, FrameworkElement> pages;
     private readonly BrowserWorkspace browser;
+    private readonly CacheLocations cache;
+    private readonly DispatcherTimer cacheClock;
     private FrameworkElement? legacyControls, legacyClipboard, knownDevices;
     private Button? rejoinKnown;
     internal bool WebSessionBusy => browser.SessionBusy;
     internal bool LegacyIdle => state.CanStart;
     internal bool DeviceConnected => browser.Connected || state.Connected;
     internal string DeviceConnectionStatus => DeviceConnected ? "已连接" : browser.Pairing ? "正在配对" : state.Status;
+    internal bool CacheCleaning { get; private set; }
+    internal string ReceiveDirectory => state.ReceiveDirectory;
     internal string DeviceDisplayName => browser.Connected ? browser.PeerName : state.PeerName;
     internal event Action? ConnectionViewChanged;
     private App Program => (App)Application.Current;
@@ -33,7 +37,8 @@ public partial class MainWindow : Window
         this.state = state;
         InitializeComponent();
         DataContext = state;
-        browser = new(this,state.DataDirectory);
+        cache = new(state);
+        browser = new(this,cache);
         BrowserActivity.Content = browser.ActivityPanel;
         pages = new() { ["Connect"] = ConnectionPage(), ["Clipboard"] = ClipboardPage(), ["Settings"] = OptionsPage() };
         state.PropertyChanged += (_, e) =>
@@ -49,6 +54,8 @@ public partial class MainWindow : Window
         RefreshConnectionView();
         toastClock = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
         toastClock.Tick += (_, _) => { toastClock.Stop(); Toast.Visibility = Visibility.Collapsed; };
+        cacheClock = new DispatcherTimer(DispatcherPriority.ApplicationIdle) { Interval = TimeSpan.FromHours(1) };
+        cacheClock.Tick += async (_, _) => await CleanCacheAsync(manual:false);
         state.Notice += ToastMessage;
         SourceInitialized += (_, _) =>
         {
@@ -115,7 +122,8 @@ public partial class MainWindow : Window
     }
 
     internal void StopLegacyConnection() => state.Stop();
-    internal void RecordReceived(Guid id,string path,long size) => state.RecordReceived(id,path,size);
+    internal void RecordReceived(Guid id,string path,long size,bool temporary=false,bool notify=false) =>
+        state.RecordReceived(id,path,size,temporary,notify);
     internal void ShowWorkspaceAfterPairing()
     {
         if (state.Page == "Connect") Switch("Workspace");
@@ -152,6 +160,7 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        cacheClock.Stop();
         browser.Dispose();
         base.OnClosed(e);
     }
@@ -346,7 +355,11 @@ public partial class MainWindow : Window
         Action(actions, "更改目录", () =>
         {
             var dialog = new OpenFolderDialog { Title = "选择接收目录", InitialDirectory = state.ReceiveDirectory };
-            if (dialog.ShowDialog(this) == true) state.SetReceiveDirectory(dialog.FolderName);
+            if (dialog.ShowDialog(this) == true)
+            {
+                if (cache.Contains(dialog.FolderName)) state.Say("正式接收目录不能设在缓存区内。");
+                else state.SetReceiveDirectory(dialog.FolderName);
+            }
         });
         Action(actions, "打开目录", () => OpenDir(state.ReceiveDirectory));
         Toggle(receive, "自动接收可信设备的新文件", nameof(state.AutoAccept));
@@ -357,7 +370,11 @@ public partial class MainWindow : Window
         Toggle(desktop, "断开后自动重连", nameof(state.AutoReconnect));
         Toggle(desktop, "关闭窗口时保留托盘", nameof(state.TrayOnClose));
         Toggle(desktop, "登录 Windows 时启动", nameof(state.Startup));
+        var popups = Card(outer, "小组件自动弹出", "弹出时不抢焦点；关闭主窗口后，托盘模式下也可使用。");
+        Toggle(popups, "从文件资源管理器或桌面拖文件时弹出", nameof(state.WidgetOnDrag));
+        Toggle(popups, "文件接收完成时弹出", nameof(state.WidgetOnReceive));
         WidgetShortcutSettings(outer);
+        CacheSettings(outer);
         var trusted = Card(outer, "可信设备", "撤销信任后，双方需要重新配对。");
         var list = new StackPanel(); trusted.Children.Add(list);
         void Populate()

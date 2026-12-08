@@ -14,7 +14,7 @@ public sealed class BrowserIncoming(Guid id, Guid peer, string kind, string name
     public string Name { get; } = name;
     public long Size { get; } = size;
     public string Hash { get; } = hash;
-    public string Path { get; } = path;
+    public string Path { get; internal set; } = path;
     public long Count { get; internal set; }
     public string Status { get; internal set; } = "waiting";
     internal bool Accepted, Completed;
@@ -23,7 +23,7 @@ public sealed class BrowserIncoming(Guid id, Guid peer, string kind, string name
 }
 
 /// <summary>Web workspace v1 protocol. One file in each direction; receiver credits bound queued bytes.</summary>
-public sealed class BrowserTransfers(string directory) : IDisposable
+public sealed class BrowserTransfers(string directory, Func<string, string>? cachePayload = null) : IDisposable
 {
     public const int Chunk = 16384, WindowBytes = 16 * Chunk;
     public const long MaxFile = 1L << 30, MaxText = 1L << 20, MaxImage = 12L << 20;
@@ -278,7 +278,8 @@ public sealed class BrowserTransfers(string directory) : IDisposable
                 return;
             }
             if (incoming.Count >= 400) { TrySend(link,new {type="skip",id}); return; }
-            var item = new BrowserIncoming(id,link.Peer,kind,name,size,hash,System.IO.Path.Combine(directory,id.ToString("N")+".partial"));
+            var item = new BrowserIncoming(id,link.Peer,kind,name,size,hash,
+                cachePayload?.Invoke(kind) ?? Path.Combine(directory,id.ToString("N")+".partial"));
             incoming[id] = item;
             link.Receiving = item;
             Change(item,"waiting");
@@ -315,6 +316,8 @@ public sealed class BrowserTransfers(string directory) : IDisposable
                     return;
                 }
             }
+            if (cachePayload is not null)
+                r.Path = TransferCache.Publish(r.Path, r.Kind == "text" ? r.Name + ".txt" : r.Name);
             r.Completed = true;
             Change(r,"done");
         }
@@ -324,7 +327,9 @@ public sealed class BrowserTransfers(string directory) : IDisposable
     private void Accept(Link link,BrowserIncoming row)
     {
         if (row.Stream is not null) return;
-        Directory.CreateDirectory(directory);
+        var folder = Path.GetDirectoryName(row.Path)!;
+        if (cachePayload is not null) ReceivePaths.CheckChain(row.Path);
+        Directory.CreateDirectory(folder);
         var file = new FileStream(row.Path,FileMode.OpenOrCreate,FileAccess.Write,FileShare.None,65536,true);
         row.Stream = file;
         if (file.Length != row.Count) { file.SetLength(0); row.Count = 0; }
@@ -335,13 +340,30 @@ public sealed class BrowserTransfers(string directory) : IDisposable
         Change(row,"receiving");
     }
 
+    public async Task<TransferCache.Cleanup> CleanCacheAsync(Func<string?, TransferCache.Cleanup> clean)
+    {
+        await gate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            var result = clean(current?.Receiving?.Path);
+            foreach (var item in incoming.Values.Where(x => result.Deleted.Contains(x.Path)).ToArray())
+            {
+                incoming.Remove(item.Id);
+                Change(item, "expired");
+            }
+            return result;
+        }
+        finally { gate.Release(); }
+    }
+
     private void Drop(Link link,BrowserIncoming row,string status)
     {
         link.Receiving = null;
         row.Stream?.Dispose();
         row.Stream = null;
         incoming.Remove(row.Id);
-        File.Delete(row.Path);
+        try { File.Delete(row.Path); }
+        catch (DirectoryNotFoundException) { } // A declined offer may never have created its folder.
         Change(row,status);
     }
 

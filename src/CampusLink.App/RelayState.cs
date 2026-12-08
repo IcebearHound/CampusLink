@@ -41,6 +41,7 @@ public sealed class RelayState : INotifyPropertyChanged
     private Device? selectedDevice;
     public event PropertyChangedEventHandler? PropertyChanged;
     public event Action<string>? Notice;
+    public event Action<HistoryEntry>? FileReceived;
     public Func<Device, CancellationToken, Task<bool>>? PairPrompt { get; set; }
     public Func<ReceiveOffer, CancellationToken, Task<Conflict?>>? ReceivePrompt { get; set; }
     public ClipboardBridge? Bridge { get; set; }
@@ -110,6 +111,8 @@ public sealed class RelayState : INotifyPropertyChanged
     public bool AutoReconnect { get => Options.AutoReconnect; set { Options.AutoReconnect = value; Save(); } }
     public bool TrayOnClose { get => Options.TrayOnClose; set { Options.TrayOnClose = value; Save(); } }
     public bool WidgetPinned { get => Options.WidgetPinned; set { Options.WidgetPinned = value; Save(); Change(nameof(WidgetPinned)); } }
+    public bool WidgetOnDrag { get => Options.WidgetOnDrag; set { Options.WidgetOnDrag = value; Save(); Change(nameof(WidgetOnDrag)); } }
+    public bool WidgetOnReceive { get => Options.WidgetOnReceive; set { Options.WidgetOnReceive = value; Save(); } }
     public bool LightTheme { get => Options.LightTheme; set { Options.LightTheme = value; Save(); Change(nameof(LightTheme)); } }
     public bool Startup
     {
@@ -171,6 +174,14 @@ public sealed class RelayState : INotifyPropertyChanged
         try { profile.ClearHistory(); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Say("无法清除接收记录。"); return; }
         Received.Clear();
+        Change(nameof(HasReceived), nameof(ReceivedCount));
+    }
+
+    internal void ForgetCacheFiles(IReadOnlySet<string> deleted)
+    {
+        try { profile.ForgetCacheFiles(deleted); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Say("缓存已清理，但无法更新磁盘上的接收记录。"); }
+        foreach (var entry in Received.Where(x => x.Temporary && deleted.Contains(x.Local)).ToArray()) Received.Remove(entry);
         Change(nameof(HasReceived), nameof(ReceivedCount));
     }
 
@@ -576,15 +587,16 @@ public sealed class RelayState : INotifyPropertyChanged
         Change(nameof(HasTransfers), nameof(HasActive), nameof(TransferCount));
     }
 
-    internal void RecordReceived(Guid id,string path,long size)
+    internal void RecordReceived(Guid id,string path,long size, bool temporary = false, bool notify = true)
     {
-        var entry = new HistoryEntry(id,path,size,DateTimeOffset.Now);
+        var entry = new HistoryEntry(id,path,size,DateTimeOffset.Now,temporary);
         try { profile.Record(entry); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Say("已保存文件，但无法更新接收记录。"); }
         foreach (var old in Received.Where(x => x.Id == entry.Id).ToArray()) Received.Remove(old);
         Received.Insert(0,entry);
         if (Received.Count > 100) Received.RemoveAt(100);
         Change(nameof(HasReceived),nameof(ReceivedCount));
+        if (notify) FileReceived?.Invoke(entry);
     }
 
     public ClipAccess Access()
