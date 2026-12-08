@@ -85,7 +85,9 @@ for (const mode of ["cloud","cloud-join","manual","join"]) test("Windows native 
     }
     await native.wait("READY");
     await expect(page.locator("#connection")).toHaveText(/直连$/,{timeout:35000});
-    const received=page.locator("#workspace-files li").filter({hasText:"Windows/项目/native-offer.bin"});
+    await page.getByRole("button",{name:"打开文件夹 Windows",exact:true}).click();
+    await page.getByRole("button",{name:"打开文件夹 项目",exact:true}).click();
+    const received=page.locator("#workspace-files li").filter({hasText:"native-offer.bin"});
     await expect(received).toBeVisible();
     const saved=page.waitForEvent("download");
     await received.getByRole("link",{name:"保存文件"}).click();

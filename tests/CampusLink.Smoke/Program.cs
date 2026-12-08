@@ -27,6 +27,7 @@ try
         await BrowserSmoke.RunProbeAsync(sandbox,args.Contains("--cloud"),args.Contains("--join"),ct);
         return;
     }
+    await TestWorkspaceBrowsing(sandbox);
     await TestUpdatesAsync(sandbox, ct);
     await BrowserSmoke.TestCodeRoutingAsync(ct);
     await BrowserSmoke.TestServiceHealthAsync(ct);
@@ -35,6 +36,30 @@ try
     TestPairingInputs();
 }
 finally { Directory.Delete(sandbox, true); }
+
+static async Task TestWorkspaceBrowsing(string sandbox)
+{
+    var workspace = new WorkspaceFiles(Path.Combine(sandbox, "browse"));
+    Check(workspace.Browse("").Count == 0, "unpaired workspace opens to an empty directory");
+    var part = workspace.NewPart();
+    File.WriteAllText(part, "abc");
+    var saved = workspace.Publish(part, "材料/初稿/说明.txt");
+    File.WriteAllText(Path.Combine(workspace.Root, "记录.txt"), "ok");
+    File.WriteAllText(workspace.NewPart(), "still receiving");
+    Check(workspace.Browse("").SequenceEqual(new WorkspaceEntry[]
+    {
+        new("材料", "材料", null), new("记录.txt", "记录.txt", 2)
+    }) && workspace.Browse("材料").Single() == new WorkspaceEntry("初稿", "材料/初稿", null),
+        "browser lists immediate children, folders first, without incomplete payloads");
+    Check(workspace.Browse("材料/初稿").Single() == new WorkspaceEntry("说明.txt", "材料/初稿/说明.txt", 3) &&
+        workspace.BrowseFile("材料/初稿/说明.txt") == new Source(saved, "材料/初稿/说明.txt"),
+        "browser actions retain the saved path and the relative directory");
+    File.Move(saved, Path.Combine(Path.GetDirectoryName(saved)!, "终稿.txt"));
+    await Fail<FileNotFoundException>(() => Task.FromResult(workspace.BrowseFile("材料/初稿/说明.txt")));
+    Check(workspace.Browse("材料/初稿").Single().Name == "终稿.txt", "a fresh browse sees Explorer renames");
+    await Fail<IOException>(() => Task.FromResult(workspace.Browse("../")));
+    await Fail<IOException>(() => Task.FromResult(workspace.BrowseFile("../received.txt")));
+}
 
 static void TestPairingInputs()
 {

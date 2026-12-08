@@ -14,6 +14,35 @@ public sealed class WorkspaceFiles(string root)
         Directory.CreateDirectory(Root);
     }
 
+    public IReadOnlyList<WorkspaceEntry> Browse(string folder)
+    {
+        if (folder.Length == 0) Open();
+        var directory = folder.Length == 0 ? Root : ReceivePaths.Resolve(Root, folder);
+        var options = new EnumerationOptions
+        {
+            AttributesToSkip = FileAttributes.Hidden | FileAttributes.System | FileAttributes.ReparsePoint,
+            IgnoreInaccessible = false
+        };
+        var entries = new List<WorkspaceEntry>();
+        foreach (var item in new DirectoryInfo(directory).EnumerateFileSystemInfos("*", options))
+        {
+            var relative = folder.Length == 0 ? item.Name : folder + "/" + item.Name;
+            try { ReceivePaths.Validate(relative); }
+            catch (IOException) { continue; }
+            entries.Add(item is FileInfo file
+                ? new(item.Name, relative, file.Length)
+                : new(item.Name, relative, null));
+        }
+        return entries.OrderBy(e => e.Size.HasValue).ThenBy(e => e.Name, StringComparer.CurrentCultureIgnoreCase).ToArray();
+    }
+
+    public Source BrowseFile(string relative)
+    {
+        var path = ReceivePaths.Resolve(Root, relative);
+        if (!File.Exists(path)) throw new FileNotFoundException();
+        return new(path, relative);
+    }
+
     public string NewPart()
     {
         ReceivePaths.CheckChain(StagingRoot);
@@ -184,3 +213,5 @@ public sealed class WorkspaceFiles(string root)
         return (info.Length, info.LastWriteTimeUtc);
     }
 }
+
+public sealed record WorkspaceEntry(string Name, string Relative, long? Size);

@@ -8,13 +8,14 @@ internal sealed class WorkspaceWatch : IDisposable
     private readonly WorkspaceFiles files;
     private readonly Dispatcher dispatcher;
     private readonly Func<object, IReadOnlyList<Source>, Task> send;
-    private readonly FileSystemWatcher watch;
+    private readonly FileSystemWatcher watch, browseWatch;
     private readonly DispatcherTimer heartbeat;
     private readonly Dictionary<string, (object Peer, DateTime Due, int Retries)> pending = new(StringComparer.OrdinalIgnoreCase);
     private object? peer;
     private bool draining, disposed;
+    private int filesChanged;
 
-    public WorkspaceWatch(WorkspaceFiles files, Dispatcher dispatcher, Func<object, IReadOnlyList<Source>, Task> send, Action<string> notice)
+    public WorkspaceWatch(WorkspaceFiles files, Dispatcher dispatcher, Func<object, IReadOnlyList<Source>, Task> send, Action<string> notice, Action refreshFiles)
     {
         this.files = files; this.dispatcher = dispatcher; this.send = send;
         files.Open();
@@ -29,8 +30,22 @@ internal sealed class WorkspaceWatch : IDisposable
         watch.Renamed += (_, e) => { Changed(e.OldFullPath); Changed(e.FullPath); };
         watch.Deleted += (_, e) => Changed(e.FullPath);
         watch.Error += (_, _) => dispatcher.InvokeAsync(() => { if (!disposed) notice("文件夹变更过多。未发送的文件仍在共享工作区，可重新选择发送。"); });
+
+        // Browsing follows disk changes even when folder sharing is disabled or offline.
+        browseWatch = new(files.Root) { IncludeSubdirectories = true, NotifyFilter = watch.NotifyFilter };
+        void Invalidate() => Interlocked.Exchange(ref filesChanged, 1);
+        browseWatch.Created += (_, _) => Invalidate();
+        browseWatch.Deleted += (_, _) => Invalidate();
+        browseWatch.Renamed += (_, _) => Invalidate();
+        browseWatch.Changed += (_, _) => Invalidate();
+        browseWatch.Error += (_, _) => Invalidate();
+        browseWatch.EnableRaisingEvents = true;
         heartbeat = new(DispatcherPriority.Background, dispatcher) { Interval = TimeSpan.FromMilliseconds(350) };
-        heartbeat.Tick += async (_, _) => await DrainAsync();
+        heartbeat.Tick += async (_, _) =>
+        {
+            if (Interlocked.Exchange(ref filesChanged, 0) != 0) refreshFiles();
+            await DrainAsync();
+        };
         heartbeat.Start();
     }
 
@@ -81,5 +96,6 @@ internal sealed class WorkspaceWatch : IDisposable
         heartbeat.Stop();
         SetPeer(null);
         watch.Dispose();
+        browseWatch.Dispose();
     }
 }

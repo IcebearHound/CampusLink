@@ -92,15 +92,16 @@
         </div>
       </section>
       <section class="card workspace-files" aria-labelledby="workspace-title">
-        <div class="card-title"><div class="inline-title"><span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg></span><h2 id="workspace-title">共享工作区</h2></div><span id="workspace-count" class="status" hidden></span></div>
+        <div class="card-title"><div class="inline-title"><span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg></span><h2 id="workspace-title" tabindex="-1">共享工作区</h2></div><span id="workspace-count" class="status" hidden></span></div>
         <div class="workspace-state" id="workspace-state" data-kind="loading">
           <svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg>
           <div role="status"><strong id="workspace-state-title">正在加载工作区</strong><p id="workspace-state-detail">读取保存在本机的文件。</p></div>
           <progress id="workspace-loading" aria-label="正在加载工作区"></progress>
           <button id="workspace-retry" class="flat" type="button" hidden>重试</button>
         </div>
-        <ul id="workspace-files"></ul>
-        <button id="workspace-more" class="flat" hidden>显示更多文件</button>
+        <nav id="workspace-location" aria-label="文件夹路径" hidden><ol id="workspace-path"></ol></nav>
+        <ul id="workspace-files" aria-label="当前文件夹中的项目"></ul>
+        <button id="workspace-more" class="flat" hidden>显示更多</button>
         <p id="notice" class="notice" role="status"></p>
       </section>
       </div>

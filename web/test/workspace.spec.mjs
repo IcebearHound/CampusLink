@@ -1,6 +1,10 @@
 import { test, expect, devices } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 
+async function openFolders(page,...names) {
+  for (const name of names) await page.getByRole("button",{name:"打开文件夹 " + name,exact:true}).click();
+}
+
 async function connect(a,b,info) {
   await a.locator("#create").click();
   await expect(a.locator("#ticket-code")).toHaveText(/^[A-Z0-9]{8}$/,{timeout:15000});
@@ -89,11 +93,19 @@ test("Cloud pair, two-way verified transfers, clipboard, folder, mobile layout",
       dt.items.add(f); input.files = dt.files;
       input.dispatchEvent(new Event("change",{bubbles:true}));
     });
-    const folder = b.locator("#workspace-files li").filter({hasText:"demo/nested/note.txt"});
-    await expect(folder).toBeVisible();
+    await openFolders(b,"demo","nested");
+    const nestedFile = b.locator("#workspace-files li").filter({hasText:"note.txt"});
+    await expect(nestedFile).toBeVisible();
+    await expect(b.locator("#workspace-path [aria-current]")).toHaveText("nested");
     const download = b.waitForEvent("download");
-    await folder.getByRole("link",{name:"保存文件"}).click();
+    await nestedFile.getByRole("link",{name:"保存文件"}).click();
+    expect((await download).suggestedFilename()).toBe("note.txt");
     expect(await readFile(await (await download).path(),"utf8")).toBe("hello");
+    await nestedFile.getByRole("button",{name:"发送"}).click();
+    await openFolders(a,"demo","nested");
+    await expect(a.locator("#workspace-files")).toContainText("note (2).txt");
+    await a.locator("#workspace-path").getByRole("button",{name:"根目录"}).click();
+    await b.locator("#workspace-path").getByRole("button",{name:"根目录"}).click();
 
     await b.locator("#drop").evaluate(drop => {
       const file = {name:"note.txt",isFile:true,file:ok => ok(new File(["from browser drop"],"note.txt"))};
@@ -108,8 +120,11 @@ test("Cloud pair, two-way verified transfers, clipboard, folder, mobile layout",
       }]}});
       drop.dispatchEvent(event);
     });
-    await expect(a.locator("#workspace-files")).toContainText("拖入/子目录/note.txt");
-    await expect(a.locator("#workspace-files")).toContainText("拖入/second.txt");
+    await openFolders(a,"拖入");
+    await expect(a.locator("#workspace-files")).toContainText("second.txt");
+    await openFolders(a,"子目录");
+    await expect(a.locator("#workspace-files")).toContainText("note.txt");
+    await a.locator("#workspace-path").getByRole("button",{name:"根目录"}).click();
 
     await a.locator("#files").setInputFiles({name:"跨设备.bin",mimeType:"application/octet-stream",buffer:Buffer.from("second")});
     await expect(b.locator("#workspace-files")).toContainText("跨设备 (2).bin");
@@ -124,7 +139,9 @@ test("Cloud pair, two-way verified transfers, clipboard, folder, mobile layout",
     await b.locator("#disconnect").click();
     await expect(a.locator("#connection")).toHaveText("未连接",{timeout:15000});
     await b.reload();
-    await expect(b.locator("#workspace-files")).toContainText("demo/nested/note.txt");
+    await openFolders(b,"demo","nested");
+    await expect(nestedFile).toBeVisible();
+    await b.locator("#workspace-path").getByRole("button",{name:"根目录"}).click();
     const persisted = b.waitForEvent("download");
     await received.getByRole("link",{name:"保存文件"}).click();
     expect(await readFile(await (await persisted).path())).toEqual(payload);
@@ -164,6 +181,42 @@ test("Workspace loading, retry, empty and saved states stay in place", async ({p
   await expect(page.locator("#workspace-state")).toBeHidden();
   await expect(page.locator("#import-progress")).toBeHidden();
   await page.locator(".workspace-column").screenshot({path:info.outputPath("workspace-saved.png")});
+});
+
+test("Browse folders offline and return to a parent when the last file is removed", async ({page},info) => {
+  await page.setViewportSize({width:390,height:900});
+  await page.goto("./");
+  await page.locator("#folders").evaluate(input => {
+    const dt = new DataTransfer();
+    for (const path of ["设计文档/初稿/说明.txt","设计文档/计划.txt","资料/计划.txt"]) {
+      const file = new File([path],path.split("/").at(-1));
+      Object.defineProperty(file,"webkitRelativePath",{value:path});
+      dt.items.add(file);
+    }
+    input.files = dt.files;
+    input.dispatchEvent(new Event("change",{bubbles:true}));
+  });
+  await expect(page.locator("#workspace-count")).toHaveText("2 项");
+  await openFolders(page,"设计文档");
+  await expect(page.locator("#workspace-files li").first()).toHaveText("初稿");
+  await expect(page.locator("#workspace-files")).toContainText("计划.txt");
+  await expect(page.locator("#workspace-files")).not.toContainText("说明.txt");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await page.locator(".workspace-files").screenshot({path:info.outputPath("workspace-folders-mobile.png")});
+  await openFolders(page,"初稿");
+  await expect(page.locator("[aria-current=location]")).toBeFocused();
+  await expect(page.locator("#workspace-files").getByRole("button",{name:"发送"})).toHaveCount(0);
+  page.once("dialog", dialog => dialog.dismiss());
+  await page.locator("#workspace-files").getByRole("button",{name:"移除"}).click();
+  await expect(page.locator("#workspace-files")).toContainText("说明.txt");
+  page.once("dialog", dialog => dialog.accept());
+  await page.locator("#workspace-files").getByRole("button",{name:"移除"}).click();
+  await expect(page.locator("[aria-current=location]")).toHaveText("设计文档");
+  await expect(page.locator("#workspace-files")).toContainText("计划.txt");
+  await expect(page.locator("#workspace-files")).not.toContainText("初稿");
+  await page.locator("#workspace-path").getByRole("button",{name:"根目录"}).click();
+  await openFolders(page,"资料");
+  await expect(page.locator("#workspace-files")).toContainText("计划.txt");
 });
 
 test("Dark blue appearance uses the vector mark in the header", async ({page}, info) => {

@@ -47,6 +47,7 @@ public partial class MainWindow : Window
         workspaceFolder = new(SharedFiles.Root,state.DataDirectory,state.IsDefaultProfile,state.CacheKey);
         RetiredWorkspaceDrive.Remove(SharedFiles.Root);
         ConfigureWorkspace();
+        FileBrowser.IsVisibleChanged += (_, _) => RefreshVisibleFiles();
         _ = Task.Run(() => SharedFiles.PruneAbandonedParts(DateTime.UtcNow.AddDays(-7)));
         BrowserActivity.Content = browser.ActivityPanel;
         pages = new() { ["Connect"] = browser.PairingPanel, ["Clipboard"] = ClipboardPage(), ["Settings"] = OptionsPage() };
@@ -119,6 +120,7 @@ public partial class MainWindow : Window
         ConnectionDetail.ToolTip = ConnectionDetail.Text;
         RefreshClipboardBinding();
         diskWatch?.SetPeer(state.Options.ShareFolderWrites ? FileConnection : null);
+        foreach (var button in workspaceSendButtons) button.IsEnabled = active;
         ConnectionViewChanged?.Invoke();
     }
 
@@ -156,6 +158,7 @@ public partial class MainWindow : Window
     protected override void OnClosed(EventArgs e)
     {
         cacheClock.Stop();
+        workspaceBrowseClosed = true;
         clipboardBridge?.Dispose();
         diskWatch?.Dispose();
         try { workspaceFolder.Remove(); }
@@ -242,7 +245,7 @@ public partial class MainWindow : Window
         try
         {
             SharedFiles.Open();
-            diskWatch ??= new(SharedFiles, Dispatcher, ShareFilesAsync, state.Say);
+            diskWatch ??= new(SharedFiles, Dispatcher, ShareFilesAsync, state.Say, RefreshVisibleFiles);
             diskWatch.SetPeer(state.Options.ShareFolderWrites ? FileConnection : null);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)

@@ -114,7 +114,34 @@
         </DockPanel>
        </Border>
       </Grid>
-      <ContentControl x:Name="BrowserActivity" Margin="0,14,0,0"/>
+      <StackPanel Orientation="Horizontal" Margin="0,15,0,8">
+       <RadioButton Style="{StaticResource Nav}" ui:Glyph.Icon="folder" GroupName="WorkspaceView"
+        Content="文件浏览" Click="ShowWorkspaceFiles" IsChecked="True" Margin="0,0,5,0"/>
+       <RadioButton Style="{StaticResource Nav}" ui:Glyph.Icon="history" GroupName="WorkspaceView"
+        Content="传输活动" Click="ShowWorkspaceActivity" Margin="0"/>
+      </StackPanel>
+      <Border x:Name="FileBrowser" Style="{StaticResource Card}">
+       <StackPanel>
+        <DockPanel Margin="0,0,0,12">
+         <Button DockPanel.Dock="Right" Style="{StaticResource Quiet}" Content="刷新" Click="RefreshWorkspaceFiles"/>
+         <StackPanel>
+          <TextBlock Text="共享工作区文件" Style="{StaticResource Heading}"/>
+          <TextBlock Text="浏览已存入这台设备的文件，无需配对。" Style="{StaticResource Low}" Margin="0,4,0,0"/>
+         </StackPanel>
+        </DockPanel>
+        <DockPanel Margin="0,0,0,9">
+         <Button x:Name="FileParent" DockPanel.Dock="Left" Content="上一级" Click="BrowseParent" Margin="0,0,8,0" Visibility="Collapsed"/>
+         <TextBlock x:Name="FileLocation" Text="根目录" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Focusable="True"/>
+        </DockPanel>
+        <Border x:Name="FileBrowserState" Style="{StaticResource WorkspaceState}">
+         <TextBlock x:Name="FileBrowserMessage" Text="正在读取工作区…" Style="{StaticResource Low}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+        </Border>
+        <StackPanel x:Name="FileRows"/>
+        <Button x:Name="FileMore" Style="{StaticResource Quiet}" Content="显示更多" Click="BrowseMore"
+         HorizontalAlignment="Left" Visibility="Collapsed" Margin="0,8,0,0"/>
+       </StackPanel>
+      </Border>
+      <ContentControl x:Name="BrowserActivity" Visibility="Collapsed"/>
      </StackPanel>
      <ContentControl x:Name="OtherPage" Visibility="Collapsed"/>
     </StackPanel>

@@ -26,7 +26,7 @@ public sealed class RelayState(Profile profile) : INotifyPropertyChanged
         "Connect" => "共享配对邀请，或从这台设备加入。",
         "Clipboard" => "在已连接的设备之间共享剪贴板。",
         "Settings" => "自定义外观、共享工作区和桌面行为。",
-        _ => "存入共享工作区，并查看当前会话的传输进度。"
+        _ => "浏览共享文件，或查看当前会话的传输进度。"
     };
     public string ReceiveDirectory => Options.ReceiveDirectory;
     public bool TrayOnClose { get => Options.TrayOnClose; set { Options.TrayOnClose = value; Save(); } }

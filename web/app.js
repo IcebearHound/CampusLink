@@ -169,7 +169,9 @@ const pairing = new Pairing({
 }, channel => transfers.attach(channel));
 
 const workspace = new Map();
-let renderQueued = false, shown = 60, fileUrls = [], libraryPhase = "loading";
+const workspacePageSize = 60;
+let renderQueued = false, shown = workspacePageSize, fileUrls = [], libraryPhase = "loading";
+let folder = [], paintedFolder, focusLocation = false;
 transfers = new Transfers(paint, () => pairing.markConnected(), undefined, clipboard, async (row, blob) => {
   const file = await saveFile(row.relative ?? row.name,blob);
   workspace.set(file.pathKey,file);
@@ -399,41 +401,108 @@ async function loadWorkspace() {
   scheduleWorkspace();
 }
 handle("workspace-retry",loadWorkspace);
+// The persisted paths are the source of truth; only folders with saved files exist in the browser.
+function folderEntries(files) {
+  const dirs = new Map(), leaves = [];
+  for (const file of files) {
+    const parts = file.path.split("/");
+    if (parts.length <= folder.length ||
+        !folder.every((name,index) => name.toLowerCase() === parts[index].toLowerCase())) continue;
+    const name = parts[folder.length];
+    if (parts.length === folder.length + 1) leaves.push({name,file});
+    else if (!dirs.has(name.toLowerCase())) dirs.set(name.toLowerCase(),{name});
+  }
+  const byName = (a,b) => a.name.localeCompare(b.name,undefined,{numeric:true});
+  return [...[...dirs.values()].sort(byName),...leaves.sort(byName)];
+}
+function enterFolder(path) {
+  folder = path;
+  shown = workspacePageSize;
+  focusLocation = true;
+  scheduleWorkspace();
+}
+function paintFolderLocation() {
+  const path = $("workspace-path");
+  if (paintedFolder !== folder) {
+    paintedFolder = folder;
+    path.replaceChildren();
+    const names = ["根目录",...folder];
+    for (const [index,name] of names.entries()) {
+      const part = document.createElement("li");
+      if (index < folder.length) {
+        addButton(part,name,() => enterFolder(folder.slice(0,index)));
+        part.firstChild.className = "flat";
+      } else {
+        const current = document.createElement("span");
+        current.setAttribute("aria-current","location");
+        current.tabIndex = -1;
+        current.textContent = name;
+        part.append(current);
+      }
+      path.append(part);
+    }
+  }
+  if (focusLocation) (workspace.size ? path.querySelector("[aria-current]") : $("workspace-title")).focus({preventScroll:true});
+  focusLocation = false;
+}
 function scheduleWorkspace() {
   if (renderQueued) return;
   renderQueued = true;
   requestAnimationFrame(() => {
     renderQueued = false;
-    const files = [...workspace.values()].sort((a,b) => a.path.localeCompare(b.path));
-    text("workspace-count",files.length ? files.length + " 项" : "");
-    hidden("workspace-count",files.length === 0);
+    const files = [...workspace.values()];
+    let entries = folderEntries(files);
+    while (entries.length === 0 && folder.length) {
+      folder = folder.slice(0,-1);
+      shown = workspacePageSize;
+      focusLocation = true;
+      entries = folderEntries(files);
+    }
+    text("workspace-count",entries.length + " 项");
+    hidden("workspace-count",entries.length === 0);
+    hidden("workspace-location",files.length === 0);
+    paintFolderLocation();
     paintWorkspaceState();
-    hidden("workspace-more",shown >= files.length);
+    hidden("workspace-more",shown >= entries.length);
     for (const url of fileUrls) URL.revokeObjectURL(url);
     fileUrls = [];
-    $("workspace-files").replaceChildren(...files.slice(0,shown).map(file => {
-      const li = document.createElement("li"), label = document.createElement("strong");
+    $("workspace-files").replaceChildren(...entries.slice(0,shown).map(({name,file}) => {
+      const li = document.createElement("li");
+      if (!file) {
+        li.className = "folder-row";
+        addButton(li,name,() => enterFolder([...folder,name]),false,"folder");
+        const button = li.firstChild;
+        button.setAttribute("aria-label","打开文件夹 " + name);
+        button.append(icon("chevron"));
+        return li;
+      }
+      const label = document.createElement("strong");
       const body = document.createElement("div"), size = document.createElement("p"), actions = document.createElement("div");
       li.className = "transfer"; actions.className = "actions";
       const tile = document.createElement("span"); tile.className = "tile"; tile.append(icon("file"));
-      label.textContent = file.path; size.textContent = bytes(file.blob.size);
+      label.textContent = name; size.textContent = bytes(file.blob.size);
       const url = URL.createObjectURL(file.blob);
       fileUrls.push(url);
       const download = document.createElement("a");
       download.className = "action-link"; download.textContent = "保存文件";
-      download.href = url; download.download = file.path.split("/").at(-1);
+      download.href = url; download.download = name;
       actions.append(download);
       if (connected) addButton(actions,"发送",() => sendWorkspace([file],transfers.link).catch(e => note(e.message)));
       addButton(actions,"移除",async () => {
         if (!window.confirm("从本机工作区移除「" + file.path + "」？")) return;
-        try { await removeFile(file); workspace.delete(file.pathKey); scheduleWorkspace(); }
+        try { await removeFile(file); workspace.delete(file.pathKey); focusLocation = true; scheduleWorkspace(); }
         catch (e) { note(e.message); }
       });
       body.append(label,size); li.append(tile,body,actions); return li;
     }));
   });
 }
-handle("workspace-more",() => { shown += 60; scheduleWorkspace(); });
+handle("workspace-more",() => {
+  const firstNew = shown;
+  shown += workspacePageSize;
+  scheduleWorkspace();
+  requestAnimationFrame(() => $("workspace-files").children[firstNew]?.querySelector("button, a")?.focus());
+});
 
 async function sendWorkspace(files, link) {
   if (!connected || !link?.peer || link !== transfers.link) return;

@@ -291,7 +291,24 @@ button .icon, .action-link .icon { width: 16px; height: 16px; }
 .workspace-column { min-width: 0; display: grid; gap: 12px; }
 .workspace-files .card-title { gap: 10px; }
 .workspace-files .actions { flex-wrap: wrap; }
+#workspace-path {
+  display: flex; flex-wrap: wrap; gap: 0 6px; align-items: center;
+  list-style: none; padding: 4px 9px; margin: 0 0 8px; border-radius: 8px;
+  background: var(--inset); font-size: .86rem; overflow-wrap: anywhere;
+}
+#workspace-path li + li::before { content: "/"; color: var(--soft); margin-inline-end: 6px; }
+#workspace-path button { font-size: inherit; min-height: 32px; padding: 3px 6px; white-space: normal; }
+#workspace-path [aria-current] { font-weight: 660; }
 #workspace-files, #transfers { margin: 0; padding: 0; list-style: none; }
+.folder-row { border-top: 1px solid var(--line); padding: 3px 0; }
+.folder-row button {
+  display: grid; grid-template-columns: auto minmax(0,1fr) auto; width: 100%;
+  padding: 9px; text-align: start; border-color: transparent; background: transparent;
+  white-space: normal; overflow-wrap: anywhere; font-weight: 650;
+}
+.folder-row button:hover { background: var(--hover); }
+.folder-row .icon { color: var(--accent); }
+.folder-row .icon:last-child { transform: rotate(-90deg); color: var(--soft); }
 .transfer {
   padding: 12px 0; border-top: 1px solid var(--line); display: grid;
   grid-template-columns: auto minmax(0,1fr) auto; gap: 7px 10px; align-items: center;
