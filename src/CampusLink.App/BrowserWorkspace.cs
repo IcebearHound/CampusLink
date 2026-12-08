@@ -55,7 +55,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
     private sealed class Attempt(bool host)
     {
         private BrowserRtc? rtc;
-        public BrowserRtc Rtc => rtc ??= new BrowserRtc(host);
+        public BrowserRtc Rtc => rtc ??= new BrowserRtc(host,desktopEnabled:true);
         public void DisposeRtc() => rtc?.Dispose();
         public CancellationTokenSource Lifetime { get; } = new(TimeSpan.FromMinutes(5));
         public BrowserInvitation? Manual;
@@ -68,6 +68,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
     public BrowserWorkspace(MainWindow main, CacheLocations cache)
     {
         this.main = main;
+        desktop = new(main,main.ToastMessage);
         this.cache = cache;
         transfers = new(cache.LegacyWebRoot, kind => TransferCache.NewPayload(cache.Root(kind != "file"), TransferCache.PartialName), main.SharedFiles);
         transfers.IncomingChanged += row => main.Dispatcher.InvokeAsync(() => { if (!closed) { PaintIncoming(row); Refresh(); } });
@@ -104,6 +105,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
         {
             if (!closed && attempt is null)
             {
+                desktopPeer=null;
                 peerName = channel = "";
                 Status("连接已断开。保留双方工作台，重新配对后可继续传输。");
                 Refresh();
@@ -503,6 +505,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
         current.Attached=true;
         string? family=current.Rtc.AddressFamilyLabel();
         peerName = string.IsNullOrWhiteSpace(name) ? "对方设备" : name;
+        desktopPeer=desktop.Track(transfers.Desktop,peerName);
         if (ClipboardBinding is { } live)
         {
             string source = peerName;
@@ -872,7 +875,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
 
     public void Dispose()
     {
-        closed=true; LeaveRoom(); DismissDialog(); sending?.Cancel(); attempt?.Lifetime.Cancel();
+        closed=true; desktop.Dispose(); LeaveRoom(); DismissDialog(); sending?.Cancel(); attempt?.Lifetime.Cancel();
         transfers.Dispose();
     }
 

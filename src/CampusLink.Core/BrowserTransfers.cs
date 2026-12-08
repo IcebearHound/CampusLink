@@ -54,6 +54,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
     private Link? current;
     public Guid? Peer => current?.Peer is { } p && p != Guid.Empty ? p : null;
     public BrowserClipboard? Clipboard => current?.Clipboard;
+    public DesktopTransport? Desktop => current?.Desktop;
     public object? Connection => current is { Peer: var p } link && p != Guid.Empty ? link : null;
     public CancellationToken ConnectionClosed => current?.Rtc.Closed ?? new CancellationToken(true);
     public bool SupportsPaths => current?.Paths == true;
@@ -70,6 +71,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
         public BrowserRtc Rtc { get; } = rtc;
         public Guid Peer;
         public BrowserClipboard? Clipboard;
+        public DesktopTransport? Desktop;
         public bool Paths, Controls;
         public readonly TaskCompletionSource<Guid> Hello = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public BrowserIncoming? Receiving;
@@ -91,7 +93,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
         _ = ReceiveAsync(link);
         try
         {
-            Send(link,new {type="hello",version=1,session,clipboard=clipboardEnabled ? 1 : 0,paths=workspace is not null,transferControl=1});
+            Send(link,new {type="hello",version=1,session,clipboard=clipboardEnabled ? 1 : 0,paths=workspace is not null,transferControl=1,desktop=rtc.Desktop is null ? 0 : 1});
             await link.Hello.Task.WaitAsync(TimeSpan.FromSeconds(8),token).ConfigureAwait(false);
         }
         catch { rtc.Dispose(); throw; }
@@ -326,6 +328,11 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
             if (type != "hello" || Number(obj,"version") != 1 || !Guid.TryParseExact(Value(obj,"session"),"D",out var other) ||
                 other == Guid.Empty || other == session) throw new IOException("对方协议不兼容。");
             link.Paths = obj.TryGetProperty("paths",out var paths) && paths.ValueKind == JsonValueKind.True;
+            if (Number(obj,"desktop") == 1 && link.Rtc.Desktop is { } desktop)
+            {
+                link.Desktop = desktop;
+                link.Rtc.StartDesktop();
+            }
             link.Peer = other;
             link.Controls = Number(obj,"transferControl") == 1;
             if (clipboardEnabled && Number(obj,"clipboard") == 1)

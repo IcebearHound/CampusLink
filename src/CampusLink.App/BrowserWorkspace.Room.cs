@@ -41,6 +41,7 @@ internal sealed partial class BrowserWorkspace
         public bool Started, Ended;
         public BrowserRtc? Rtc;
         public RoomUpload? Upload;
+        public RemoteDesktop.Peer? Desktop;
         public string State = "正在直连";
     }
     private bool RoomConnected => room?.Peers.Values.Any(p=>!p.Ended && p.Engine.Peer is not null)==true;
@@ -232,10 +233,11 @@ internal sealed partial class BrowserWorkspace
         var ct=timeout.Token;
         try
         {
-            var rtc=p.Rtc=new BrowserRtc(dial);
+            var rtc=p.Rtc=new BrowserRtc(dial,desktopEnabled:true);
             await meshApi.ConnectPeerAsync(current.Ticket!,p.Member.Id,rtc,offer,p.Answer.Task,ct);
             await p.Engine.AttachAsync(rtc,ct);
             if (p.Ended || room!=current) return;
+            p.Desktop=desktop.Track(p.Engine.Desktop,p.Member.Name);
             var family=rtc.AddressFamilyLabel();
             p.State=family is null ? "已直连" : family+" 直连";
         }

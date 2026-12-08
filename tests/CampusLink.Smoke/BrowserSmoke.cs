@@ -85,7 +85,7 @@ internal static class BrowserSmoke
 
     internal static async Task RunNativeAsync(string sandbox,CancellationToken token)
     {
-        using var host=new BrowserRtc(true);
+        using var host=new BrowserRtc(true,desktopEnabled:true);
         using var guest=new BrowserRtc(false);
         var workspace = new WorkspaceFiles(Path.Combine(sandbox, "shared-b"));
         workspace.Open();
@@ -97,6 +97,7 @@ internal static class BrowserSmoke
         guest.RemoteDescription(await host.LocalDescriptionAsync(true,token),true);
         host.RemoteDescription(await guest.LocalDescriptionAsync(false,token),false);
         await Task.WhenAll(a.AttachAsync(host,token),b.AttachAsync(guest,token));
+        if (a.Desktop is not null || b.Desktop is not null) throw new IOException("A peer without the desktop capability should keep the original connection.");
         var clipboardA = a.Clipboard ?? throw new IOException("Host clipboard capability was not negotiated.");
         var clipboardB = b.Clipboard ?? throw new IOException("Guest clipboard capability was not negotiated.");
         var boundA = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

@@ -1,0 +1,142 @@
+using System.Runtime.InteropServices;
+using System.Security.Principal;
+using Drawing = System.Drawing;
+using Forms = System.Windows.Forms;
+
+namespace CampusLink.App;
+
+internal sealed class DesktopInputTarget(Drawing.Rectangle monitor)
+{
+    private readonly Drawing.Rectangle desktop = Forms.SystemInformation.VirtualScreen;
+    private readonly HashSet<int> keys = [], buttons = [];
+
+    internal static bool CanControl
+    {
+        get
+        {
+            using var identity = WindowsIdentity.GetCurrent();
+            return !new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+        }
+    }
+
+    public void Apply(DesktopInput input)
+    {
+        if (input.Kind == DesktopInputKind.ReleaseAll) { Release(); return; }
+        if (input.Kind is DesktopInputKind.KeyDown or DesktopInputKind.KeyUp)
+        {
+            bool down = input.Kind == DesktopInputKind.KeyDown;
+            int code = input.Detail;
+            if (!down && !keys.Contains(code)) return;
+            // Avoid typing blindly into an application on a monitor that is not shared.
+            if (down && !ForegroundOnSharedMonitor()) return;
+            if (Submit([Key(code,!down)]))
+            {
+                if (down) keys.Add(code);
+                else keys.Remove(code);
+            }
+            return;
+        }
+
+        int x = monitor.X + (int)((long)(monitor.Width-1) * input.X / 65535);
+        int y = monitor.Y + (int)((long)(monitor.Height-1) * input.Y / 65535);
+        int absX = (int)(((long)(x-desktop.X)*65536+32768) / Math.Max(1,desktop.Width));
+        int absY = (int)(((long)(y-desktop.Y)*65536+32768) / Math.Max(1,desktop.Height));
+        var move = Mouse(0xc001,0,absX,absY); // pixel-center, absolute virtual-desktop coordinates
+        if (input.Kind == DesktopInputKind.Move) Submit([move]);
+        else if (input.Kind == DesktopInputKind.Wheel) Submit([move,Mouse(0x800,unchecked((uint)input.Detail))]);
+        else
+        {
+            int button = input.Detail;
+            bool down = input.Kind == DesktopInputKind.MouseDown;
+            if (buttons.Contains(button) == down) return;
+            uint count = SendInput(2,[move,Button(button,down)],Marshal.SizeOf<NativeInput>());
+            if (count == 2)
+            {
+                if (down) buttons.Add(button);
+                else buttons.Remove(button);
+            }
+        }
+    }
+
+    public void Release()
+    {
+        if (keys.Count + buttons.Count == 0) return;
+        NativeInput[] inputs = [.. keys.Select(k=>Key(k,true)), .. buttons.Select(b=>Button(b,false))];
+        Submit(inputs);
+        keys.Clear();
+        buttons.Clear();
+    }
+
+    private bool ForegroundOnSharedMonitor()
+    {
+        IntPtr hwnd = GetForegroundWindow();
+        var info = new MonitorInfo { Size = (uint)Marshal.SizeOf<MonitorInfo>() };
+        var hMonitor = MonitorFromWindow(hwnd,0);
+        return hMonitor != IntPtr.Zero && GetMonitorInfo(hMonitor,ref info) &&
+            monitor == Drawing.Rectangle.FromLTRB(info.Left,info.Top,info.Right,info.Bottom);
+    }
+
+    internal static bool IsInteractiveDesktop()
+    {
+        IntPtr handle = OpenInputDesktop(0,false,1);
+        if (handle == IntPtr.Zero) return false;
+        try
+        {
+            var name = new System.Text.StringBuilder(32);
+            return GetUserObjectInformation(handle,2,name,name.Capacity*2,out _) &&
+                string.Equals(name.ToString(),"Default",StringComparison.OrdinalIgnoreCase);
+        }
+        finally { CloseDesktop(handle); }
+    }
+
+    internal static void CursorPosition(Drawing.Rectangle monitor, Span<byte> body)
+    {
+        NativePoint position = default;
+        var visible = GetCursorPos(out position) && monitor.Contains(position.X,position.Y);
+        body[0] = visible ? (byte)1 : (byte)0;
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(body[1..],visible ? Normalize(position.X-monitor.Left,monitor.Width) : (ushort)0);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(body[3..],visible ? Normalize(position.Y-monitor.Top,monitor.Height) : (ushort)0);
+    }
+
+    private static ushort Normalize(int position,int size) => (ushort)Math.Clamp((position*65535L + (size-1)/2)/Math.Max(1,size-1),0,65535);
+
+    private static NativeInput Button(int number,bool down) => number switch
+    {
+        1 => Mouse(down ? 0x02u : 0x04u),
+        2 => Mouse(down ? 0x08u : 0x10u),
+        3 => Mouse(down ? 0x20u : 0x40u),
+        _ => Mouse(down ? 0x80u : 0x100u,(uint)(number-3))
+    };
+    private static NativeInput Mouse(uint flags,uint data=0,int x=0,int y=0) =>
+        new() { Union = new() { Mouse = new() { X=x,Y=y,Flags=flags,Data=data } } };
+    private static NativeInput Key(int code,bool up)
+    {
+        uint extended = code is >= 0x21 and <= 0x2e or 0x5b or 0x5c or 0x5d or 0x6f or 0x90 or 0xa3 or 0xa5 ? 1u : 0;
+        return new() { Type=1,Union=new() { Key=new() { VirtualKey=(ushort)code,Flags=extended | (up ? 2u : 0) } } };
+    }
+    private static bool Submit(NativeInput[] inputs) => SendInput((uint)inputs.Length,inputs,Marshal.SizeOf<NativeInput>()) == inputs.Length;
+
+    [StructLayout(LayoutKind.Sequential)] private struct NativePoint { public int X,Y; }
+    [StructLayout(LayoutKind.Sequential)] private struct MonitorInfo
+    {
+        public uint Size;
+        public int Left,Top,Right,Bottom,WorkLeft,WorkTop,WorkRight,WorkBottom;
+        public uint Flags;
+    }
+    [StructLayout(LayoutKind.Sequential)] private struct NativeInput { public uint Type; public InputUnion Union; }
+    [StructLayout(LayoutKind.Explicit)] private struct InputUnion
+    {
+        [FieldOffset(0)] public MouseInput Mouse;
+        [FieldOffset(0)] public KeyInput Key;
+    }
+    [StructLayout(LayoutKind.Sequential)] private struct MouseInput { public int X,Y; public uint Data,Flags,Time; public IntPtr Extra; }
+    [StructLayout(LayoutKind.Sequential)] private struct KeyInput { public ushort VirtualKey,Scan; public uint Flags,Time; public IntPtr Extra; }
+    [DllImport("user32.dll",SetLastError=true)] private static extern uint SendInput(uint count, NativeInput[] inputs, int size);
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr hwnd,uint flags);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern bool GetMonitorInfo(IntPtr monitor,ref MonitorInfo info);
+    [DllImport("user32.dll")] private static extern bool GetCursorPos(out NativePoint point);
+    [DllImport("user32.dll")] private static extern IntPtr OpenInputDesktop(uint flags,bool inherit,uint access);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern bool GetUserObjectInformation(IntPtr handle,int index,System.Text.StringBuilder value,int length,out int needed);
+    [DllImport("user32.dll")] private static extern bool CloseDesktop(IntPtr handle);
+}

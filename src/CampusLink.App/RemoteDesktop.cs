@@ -1,0 +1,415 @@
+using System.Buffers;
+using System.Buffers.Binary;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Windows.Automation;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using Microsoft.Win32;
+using Forms = System.Windows.Forms;
+
+namespace CampusLink.App;
+
+/// <summary>One locally authorized desktop session across both paired devices and mesh rooms.</summary>
+internal sealed class RemoteDesktop : IDisposable
+{
+    internal sealed class Peer(DesktopTransport wire,string name)
+    {
+        public readonly DesktopTransport Wire = wire;
+        public readonly string Name = name;
+        public long LastRequest;
+    }
+
+    private enum Phase { Requesting, Approval, Viewing, Hosting }
+    private sealed class Session(Peer peer, Guid id, Phase phase)
+    {
+        public readonly Peer Peer = peer;
+        public readonly Guid Id = id;
+        public readonly CancellationTokenSource Life = CancellationTokenSource.CreateLinkedTokenSource(peer.Wire.Closed);
+        public readonly long Started = Stopwatch.GetTimestamp();
+        public long LastHeard = Stopwatch.GetTimestamp();
+        public volatile Phase Phase = phase;
+        public Window? Window;
+        public DesktopViewer? Viewer;
+        public DesktopInputTarget? Input;
+        public DesktopStream? Stream;
+        public readonly DesktopFrameReader Frames = new();
+        public HwndSource? Source;
+        public bool Hotkey, Control;
+    }
+
+    private readonly Window main;
+    private readonly Action<string> notify;
+    private volatile Session? session;
+    private bool disposed;
+    private static readonly TimeSpan ConsentTime = TimeSpan.FromSeconds(30);
+    private const int StopHotkey = 0x3a19;
+
+    internal RemoteDesktop(Window main,Action<string> notify)
+    {
+        this.main = main;
+        this.notify = notify;
+        SystemEvents.SessionSwitch += SessionSwitch;
+        SystemEvents.DisplaySettingsChanged += DisplayChanged;
+    }
+
+    internal Peer? Track(DesktopTransport? wire,string name)
+    {
+        if (wire is null || wire.Closed.IsCancellationRequested) return null;
+        var peer = new Peer(wire,name);
+        _ = Task.Run(() => ReadAsync(peer));
+        return peer;
+    }
+
+    internal void Request(Peer peer)
+    {
+        if (session is { } current)
+        {
+            if (current.Window is { } window) { if (window.WindowState == WindowState.Minimized) window.WindowState=WindowState.Normal; window.Activate(); }
+            notify("请先结束当前的远程桌面会话。");
+            return;
+        }
+        if (peer.Wire.Closed.IsCancellationRequested) { notify("远程桌面通道已断开，请重新配对。"); return; }
+        var s=session=new(peer,Guid.NewGuid(),Phase.Requesting);
+        var viewer=new DesktopViewer(main,peer.Name,input=>SendInput(s,input),()=>End(s,close:false));
+        s.Window=s.Viewer=viewer;
+        viewer.Show();
+        _=Watch(s);
+        _=BeginRequest(s);
+    }
+
+    private async Task BeginRequest(Session s)
+    {
+        try
+        {
+            await s.Peer.Wire.WaitReadyAsync(s.Life.Token);
+            if (session==s) Send(s,DesktopMessage.Request);
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or TimeoutException or IOException)
+        { if (session==s) End(s,"无法建立远程桌面通道，请重新配对。",send:false); }
+    }
+
+    private async Task Watch(Session s)
+    {
+        var ct=s.Life.Token;
+        try
+        {
+            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+            while (await timer.WaitForNextTickAsync(ct))
+            {
+                if (session!=s) return;
+                if (s.Phase is Phase.Approval or Phase.Requesting)
+                {
+                    if (Stopwatch.GetElapsedTime(s.Started) >= ConsentTime)
+                    { End(s,"远程桌面请求已超时。"); return; }
+                }
+                else
+                {
+                    if (Stopwatch.GetElapsedTime(Interlocked.Read(ref s.LastHeard)) > TimeSpan.FromSeconds(6))
+                    { End(s,"远程桌面连接超时，已结束。"); return; }
+                    if (s.Peer.Wire.BufferedBytes < 384 * 1024) Send(s,DesktopMessage.Pulse);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+    }
+
+    private async Task ReadAsync(Peer peer)
+    {
+        try
+        {
+            await foreach (var packet in peer.Wire.ReadAsync(peer.Wire.Closed).ConfigureAwait(false))
+            {
+                if (!DesktopProtocol.TryRead(packet,out var kind,out var id)) continue;
+                var body=packet.AsMemory(DesktopProtocol.HeaderSize);
+                var s=session;
+                if (kind==DesktopMessage.Request)
+                {
+                    if (body.IsEmpty) await main.Dispatcher.InvokeAsync(()=>Offer(peer,id));
+                    continue;
+                }
+                if (s is null || s.Peer!=peer || s.Id!=id) continue;
+                try
+                {
+                    if (kind==DesktopMessage.Pulse)
+                    {
+                        if (body.IsEmpty && s.Phase is Phase.Hosting or Phase.Viewing)
+                            Interlocked.Exchange(ref s.LastHeard,Stopwatch.GetTimestamp());
+                    }
+                    else if (kind==DesktopMessage.Presented && body.Length==4 && s.Phase==Phase.Hosting)
+                    {
+                        s.Stream?.Presented(BinaryPrimitives.ReadInt32LittleEndian(body.Span));
+                        Interlocked.Exchange(ref s.LastHeard,Stopwatch.GetTimestamp());
+                    }
+                    else if (kind is DesktopMessage.Frame or DesktopMessage.Pixels)
+                    {
+                        if (s.Phase!=Phase.Viewing) continue; // no display is decoded before local consent exchange
+                        if (kind==DesktopMessage.Frame) s.Frames.Start(body.Span);
+                        else if (s.Frames.Read(body.Span) is { } frame) await Display(s,frame).ConfigureAwait(false);
+                    }
+                    else if (kind==DesktopMessage.Cursor && body.Length==5 && body.Span[0]<=1 && s.Phase==Phase.Viewing)
+                    {
+                        bool shown=body.Span[0]==1;
+                        ushort x=BinaryPrimitives.ReadUInt16LittleEndian(body.Span[1..]), y=BinaryPrimitives.ReadUInt16LittleEndian(body.Span[3..]);
+                        await main.Dispatcher.InvokeAsync(()=> { if (session==s) s.Viewer?.MoveRemotePointer(shown,x,y); },DispatcherPriority.Background);
+                    }
+                    else if (kind==DesktopMessage.Input)
+                    {
+                        if (s.Phase!=Phase.Hosting || !s.Control || !DesktopInput.TryRead(body.Span,out var input)) continue;
+                        await main.Dispatcher.InvokeAsync(() => ApplyInput(s,input),DispatcherPriority.Input);
+                    }
+                    else await main.Dispatcher.InvokeAsync(()=>Signal(s,kind,body),DispatcherPriority.Input);
+                }
+                catch (Exception ex) when (ex is IOException or InvalidDataException or ArgumentException or NotSupportedException or InvalidOperationException or ExternalException)
+                {
+                    await main.Dispatcher.InvokeAsync(()=>End(s,"远程桌面数据异常，已结束。"));
+                }
+            }
+        }
+        catch (OperationCanceledException) { }
+        finally
+        {
+            if (!main.Dispatcher.HasShutdownStarted)
+                await main.Dispatcher.InvokeAsync(() =>
+                {
+                    if (session is { } s && s.Peer==peer) End(s,"设备连接已断开，远程桌面已结束。",send:false);
+                });
+        }
+    }
+
+    private async Task Display(Session s, DesktopFrame frame)
+    {
+        var region=frame.Region;
+        int length=region.RegionWidth*region.RegionHeight*4;
+        var pixels=ArrayPool<byte>.Shared.Rent(length);
+        try
+        {
+            if (frame.Format==DesktopPixels.LosslessBgr32) frame.DecodeLossless(pixels.AsSpan(0,length));
+            else
+            {
+                using var source=new MemoryStream(frame.Image,writable:false);
+                var decoded=BitmapDecoder.Create(source,BitmapCreateOptions.PreservePixelFormat,BitmapCacheOption.OnLoad).Frames[0];
+                if (decoded.PixelWidth!=region.RegionWidth || decoded.PixelHeight!=region.RegionHeight) throw new IOException("画面尺寸不匹配。");
+                BitmapSource bgr=decoded.Format==PixelFormats.Bgr32 ? decoded : new FormatConvertedBitmap(decoded,PixelFormats.Bgr32,null,0);
+                bgr.CopyPixels(pixels,region.RegionWidth*4,0);
+            }
+            Interlocked.Exchange(ref s.LastHeard,Stopwatch.GetTimestamp());
+            bool drawn=await main.Dispatcher.InvokeAsync(() =>
+            {
+                if (session!=s || s.Peer.Wire.Closed.IsCancellationRequested || s.Viewer is null) return false;
+                s.Viewer.ShowFrame(region,pixels);
+                return true;
+            },DispatcherPriority.Render);
+            if (drawn) DesktopPresentation.Acknowledge(s.Peer.Wire,s.Id,frame.Sequence);
+        }
+        finally { ArrayPool<byte>.Shared.Return(pixels); }
+    }
+
+    private void ApplyInput(Session s,DesktopInput input)
+    {
+        if (session!=s || s.Phase!=Phase.Hosting || !s.Control || s.Peer.Wire.Closed.IsCancellationRequested) return;
+        if (!DesktopInputTarget.IsInteractiveDesktop())
+        { End(s,"Windows 已锁定或切换到安全桌面，共享已停止。"); return; }
+        s.Input?.Apply(input);
+    }
+
+    private void Signal(Session s, DesktopMessage kind, ReadOnlyMemory<byte> body)
+    {
+        if (session!=s) return;
+        if (kind==DesktopMessage.Accept && s.Phase==Phase.Requesting && body.Length==1 && body.Span[0]<=1)
+        {
+            s.Control=body.Span[0]==1;
+            Interlocked.Exchange(ref s.LastHeard,Stopwatch.GetTimestamp());
+            s.Phase=Phase.Viewing;
+            s.Viewer?.Accepted(s.Peer.Name,s.Control);
+        }
+        else if (kind==DesktopMessage.Decline && s.Phase==Phase.Requesting && body.IsEmpty)
+            End(s,"对方未同意或正在协助其他设备。",send:false);
+        else if (kind==DesktopMessage.End && body.IsEmpty) End(s,"对方已结束远程桌面。",send:false);
+    }
+
+    private void Offer(Peer peer,Guid id)
+    {
+        if (disposed || peer.Wire.Closed.IsCancellationRequested) return;
+        if (session is { Peer: var existing,Id: var activeId } && existing==peer && activeId==id) return;
+        if (session is not null || (peer.LastRequest!=0 && Stopwatch.GetElapsedTime(peer.LastRequest)<TimeSpan.FromSeconds(8)))
+        { TrySend(peer,id,DesktopMessage.Decline); return; }
+        peer.LastRequest=Stopwatch.GetTimestamp();
+        var s=session=new(peer,id,Phase.Approval);
+        var monitors=Forms.Screen.AllScreens;
+        var window = s.Window = NewHostWindow("远程协助请求");
+        var body=(StackPanel)window.Content;
+        Heading(body,"远程协助请求");
+        Caption(body,"「"+peer.Name+"」想查看你的屏幕。只同意你信任的设备，开始前先关闭敏感内容。");
+        var picker=new ComboBox { Margin=new(0,12,0,10) };
+        AutomationProperties.SetName(picker,"要共享的显示器");
+        for (int i=0;i<monitors.Length;i++)
+        {
+            var monitor=monitors[i];
+            picker.Items.Add($"显示器 {i+1} · {monitor.Bounds.Width} × {monitor.Bounds.Height}"+(monitor.Primary ? "（主屏幕）" : ""));
+        }
+        picker.SelectedIndex=Array.FindIndex(monitors,m=>m.Primary);
+        if (picker.SelectedIndex<0 && monitors.Length!=0) picker.SelectedIndex=0;
+        body.Children.Add(picker);
+        var allow=new CheckBox { Content="同时允许操作鼠标和键盘",Margin=new(0,0,0,8),IsEnabled=DesktopInputTarget.CanControl };
+        allow.SetResourceReference(Control.ForegroundProperty,"Ink");
+        body.Children.Add(allow);
+        if (!allow.IsEnabled) Caption(body,"管理员模式仅支持观看。");
+        var buttons=Buttons(body);
+        ActionButton(buttons,"拒绝",()=>End(s,decline:true));
+        var accept=ActionButton(buttons,"开始共享",()=>
+        {
+            if (picker.SelectedIndex>=0) Accept(s,monitors[picker.SelectedIndex],allow.IsChecked==true);
+        },primary:true);
+        accept.IsEnabled=monitors.Length!=0;
+        window.Closed+=(_,_)=> { if (session==s) End(s,decline:s.Phase==Phase.Approval,close:false); };
+        window.Show();
+        window.Activate();
+        _=Watch(s);
+    }
+
+    private void Accept(Session s,Forms.Screen monitor,bool allow)
+    {
+        if (session!=s || s.Phase!=Phase.Approval || s.Window is not { } window) return;
+        if (!DesktopInputTarget.IsInteractiveDesktop()) { End(s,"当前桌面不可共享。",decline:true); return; }
+        if (allow)
+        {
+            s.Source=HwndSource.FromHwnd(new WindowInteropHelper(window).Handle);
+            if (s.Source is null || !RegisterHotKey(s.Source.Handle,StopHotkey,0x4003,0x1b))
+            { End(s,"无法注册 Ctrl+Alt+Esc，未开启共享。请关闭占用快捷键的程序后重试。",decline:true); return; }
+            s.Hotkey=true;
+            s.Source.AddHook((IntPtr _,int msg,IntPtr wp,IntPtr lp,ref bool handled)=>
+            {
+                if (msg==0x0312 && wp.ToInt64()==StopHotkey) { handled=true; End(s,"你已结束远程协助。"); }
+                return IntPtr.Zero;
+            });
+            s.Input=new DesktopInputTarget(monitor.Bounds);
+        }
+        var body=(StackPanel)window.Content;
+        body.Children.Clear();
+        window.Title = "正在共享 · CampusLink";
+        // Keep the active sharing window discoverable even when the main window is hidden.
+        Heading(body,allow ? "正在共享屏幕 · 键鼠已授权" : "正在共享屏幕 · 仅观看");
+        Caption(body,"「"+s.Peer.Name+"」正在观看。"+(allow ? "按 Ctrl+Alt+Esc 立即停止。" : ""));
+        ActionButton(Buttons(body),"结束共享",()=>End(s),primary:true);
+        window.SizeToContent=SizeToContent.WidthAndHeight;
+        window.Left=SystemParameters.WorkArea.Right-466;
+        window.Top=SystemParameters.WorkArea.Top+16;
+
+        s.Stream=new DesktopStream();
+        s.Control=allow;
+        Interlocked.Exchange(ref s.LastHeard,Stopwatch.GetTimestamp());
+        s.Phase=Phase.Hosting;
+        var ct=s.Life.Token;
+        if (!Send(s,DesktopMessage.Accept,[(byte)(allow ? 1 : 0)])) return;
+        var area=monitor.Bounds;
+        _=CaptureAsync(s,area,ct);
+    }
+
+    private async Task CaptureAsync(Session s,System.Drawing.Rectangle area,CancellationToken ct)
+    {
+        try
+        {
+            await Task.Factory.StartNew(()=>s.Stream!.Run(area,s.Peer.Wire,s.Id,ct),CancellationToken.None,
+                TaskCreationOptions.LongRunning,TaskScheduler.Default);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is IOException or ExternalException or ArgumentException or InvalidOperationException)
+        { End(s,ex is IOException ? ex.Message : "屏幕采集已中断。"); }
+    }
+
+    private Window NewHostWindow(string title)
+    {
+        var w=new Window { Title=title,Icon=main.Icon,Width=444,Topmost=true,WindowStartupLocation=WindowStartupLocation.CenterScreen,
+            WindowStyle=WindowStyle.ToolWindow,ResizeMode=ResizeMode.NoResize,SizeToContent=SizeToContent.Height,
+            Content=new StackPanel { Margin=new(20),MaxWidth=406 } };
+        w.SetResourceReference(Window.BackgroundProperty,"Panel");
+        w.SetResourceReference(Window.ForegroundProperty,"Ink");
+        w.SetResourceReference(Window.FontFamilyProperty,"BodyFont");
+        return w;
+    }
+
+    private static void Heading(Panel panel,string text) =>
+        panel.Children.Add(new TextBlock { Text=text,FontSize=19,FontWeight=FontWeights.SemiBold,TextWrapping=TextWrapping.Wrap });
+    private static void Caption(Panel panel,string text)
+    {
+        var label=new TextBlock { Text=text,TextWrapping=TextWrapping.Wrap,Margin=new(0,7,0,4) };
+        label.SetResourceReference(FrameworkElement.StyleProperty,"Low");
+        panel.Children.Add(label);
+    }
+    private static StackPanel Buttons(Panel panel)
+    {
+        var row=new StackPanel { Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Margin=new(0,8,0,0) };
+        panel.Children.Add(row);
+        return row;
+    }
+    private static Button ActionButton(Panel panel,string text,Action action,bool primary=false)
+    {
+        var b=new Button { Content=text,Margin=new(8,0,0,0) };
+        if (primary) b.SetResourceReference(FrameworkElement.StyleProperty,"Primary");
+        b.Click+=(_,_)=>action();
+        panel.Children.Add(b);
+        return b;
+    }
+
+    private void SendInput(Session s,DesktopInput input)
+    {
+        if (session!=s || s.Phase!=Phase.Viewing || !s.Control) return;
+        if (s.Peer.Wire.BufferedBytes>96*1024)
+        {
+            if (input.Kind==DesktopInputKind.Move) return;
+            End(s,"网络积压过多，已停止键鼠协助。");
+            return;
+        }
+        Send(s,DesktopMessage.Input,input.Encode());
+    }
+
+    private bool Send(Session s,DesktopMessage kind,ReadOnlySpan<byte> data=default)
+    {
+        if (TrySend(s.Peer,s.Id,kind,data)) return true;
+        End(s,"远程桌面通道已断开。",send:false);
+        return false;
+    }
+
+    private static bool TrySend(Peer peer,Guid id,DesktopMessage kind,ReadOnlySpan<byte> data=default)
+    {
+        try { DesktopProtocol.Send(peer.Wire,kind,id,data); return true; }
+        catch (IOException) { return false; }
+    }
+
+    private void End(Session s,string? notice=null,bool decline=false,bool send=true,bool close=true)
+    {
+        if (session!=s) return;
+        session=null;
+        s.Life.Cancel();
+        s.Input?.Release();
+        if (s.Hotkey && s.Source is { IsDisposed:false } source) UnregisterHotKey(source.Handle,StopHotkey);
+        if (send) TrySend(s.Peer,s.Id,decline ? DesktopMessage.Decline : DesktopMessage.End);
+        if (close) s.Window?.Close();
+        s.Life.Dispose();
+        if (!disposed && notice is not null) notify(notice);
+    }
+
+    private void SessionSwitch(object sender, SessionSwitchEventArgs e)
+    {
+        if (e.Reason is SessionSwitchReason.SessionLock or SessionSwitchReason.SessionLogoff or
+            SessionSwitchReason.ConsoleDisconnect or SessionSwitchReason.RemoteDisconnect)
+            _=main.Dispatcher.InvokeAsync(() => { if (session is { } s) End(s,"Windows 会话已锁定或断开，远程桌面已结束。"); });
+    }
+
+    private void DisplayChanged(object? sender, EventArgs e) =>
+        _=main.Dispatcher.InvokeAsync(() => { if (session is { Phase:Phase.Hosting or Phase.Approval } s) End(s,"显示器配置已改变，请重新发起协助。"); });
+
+    public void Dispose()
+    {
+        disposed=true;
+        SystemEvents.SessionSwitch-=SessionSwitch;
+        SystemEvents.DisplaySettingsChanged-=DisplayChanged;
+        if (session is { } s) End(s);
+    }
+
+    [DllImport("user32.dll")] private static extern bool RegisterHotKey(IntPtr window,int id,uint modifiers,uint key);
+    [DllImport("user32.dll")] private static extern bool UnregisterHotKey(IntPtr window,int id);
+}

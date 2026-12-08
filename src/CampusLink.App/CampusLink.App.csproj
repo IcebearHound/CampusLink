@@ -8,11 +8,14 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets/CampusLink.ico</ApplicationIcon>
     <ImplicitUsings>disable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <StartupHookSupport>false</StartupHookSupport>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="CampusLink.DesktopProbe" />
     <ProjectReference Include="../CampusLink.Core/CampusLink.Core.csproj" />
     <PackageReference Include="QRCoder" Version="1.9.0" />
+    <PackageReference Include="Vortice.Direct3D11" Version="3.8.3" />
     <Resource Include="Assets/CampusLink.ico" />
     <EmbeddedResource Include="Assets/WorkspaceFolder.ico" LogicalName="CampusLink.WorkspaceFolder.ico" />
     <Resource Include="../../web/public/icon-192.png" Link="Assets/CampusLink.png" />

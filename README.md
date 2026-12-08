@@ -1,6 +1,6 @@
 # CampusLink
 
-**在手机和电脑之间，直接传文件和剪贴板。** 网页端和 Windows App 使用同一套配对方式，通过加密的 WebRTC 直连。
+**在手机和电脑之间，直接传文件和剪贴板。** 两台 Windows 电脑也能发起远程协助。 网页端和 Windows App 使用同一套配对方式，通过加密的 WebRTC 直连。
 
 [打开网页端](https://icebearhound.github.io/CampusLink/) · [下载 Windows x64 安装版或便携版](https://github.com/IcebearHound/CampusLink/releases) · [网页版用法](docs/WEB.md) · [安装与发布](docs/INSTALL.md)
 
@@ -15,6 +15,12 @@
 打开 **配对设备 → 创建房间**，把房间码、链接或二维码发给其他设备。房主各确认一次，获准的设备自动尝试两两直连，无需挨个配对。Windows App 和五个平台的网页端都能加入。房间里可以向一台设备发送文件，也可以 **发给全部已直连设备**；每台接收方各自确认。
 
 房间最多容纳 8 台设备，邀请 10 分钟内有效。直连优先 IPv6；如果校园网隔离了某两台设备，只有那一对显示无法直连，文件不会改走服务器。[多设备房间用法](docs/WEB.md#多设备房间)
+
+## Windows 远程桌面
+
+两台电脑更新到 v0.10.0 或更新版并配对。在 **工作台 → 远程桌面…** 发起请求；房间内可选择一台已直连的 Windows 设备。对方选择要共享的显示器并点 **开始共享**。默认仅观看；勾选 **同时允许操作鼠标和键盘** 后，控制方点击画面即可操作。
+
+观看窗口支持全屏。被协助方可点 **结束共享**，也能在授权键鼠时按 **Ctrl+Alt+Esc** 立即结束。静止内容不反复发送，网络变慢时会自动降低分辨率和帧率。功能需要两端能直连；网页端、锁屏登录和无人值守不支持。
 
 ## 更新与回撤
 
@@ -45,6 +51,6 @@ dotnet run --project tests/CampusLink.Smoke -c Release
 ./scripts/package.ps1
 ~~~
 
-Windows 本机测试覆盖配对输入、原生 WebRTC 文件传输与更新回撤。浏览器和 Windows 互通测试见[网页端开发与测试](docs/WEB.md#开发与测试)。安装 EXE 和便携 ZIP 同时输出到 `artifacts/`。
+Windows 本机测试覆盖配对输入、原生 WebRTC 文件传输、远程桌面通道与更新回撤。在独立测试桌面上运行 `dotnet run --project tests/CampusLink.DesktopProbe -c Release`，可验证本机采集、授权、按键、全屏与实际绘制；测试会短暂覆盖主屏幕，向自带的测试窗口发送一个字母。浏览器和 Windows 互通测试见[网页端开发与测试](docs/WEB.md#开发与测试)。安装 EXE 和便携 ZIP 同时输出到 `artifacts/`。
 
 **当前为预览版。** x64 安装版和便携版均未做代码签名。校园网启用终端隔离时，设备可能无法直接互连。

@@ -1,0 +1,296 @@
+using System;
+using System.Buffers.Binary;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using CampusLink.App;
+using CampusLink.Core;
+
+internal static class Program
+{
+    [STAThread]
+    private static int Main(string[] args)
+    {
+        var app=new Application { ShutdownMode=ShutdownMode.OnExplicitShutdown };
+        foreach (string resource in new[] { "Palettes/Light.xaml","Theme.xaml" })
+            app.Resources.MergedDictionaries.Add(new ResourceDictionary { Source=new($"pack://application:,,,/CampusLink;component/{resource}") });
+        app.Startup+=async (_,_) =>
+        {
+            try
+            {
+                using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(40));
+                await TestAsync(args.FirstOrDefault(),limit.Token);
+                app.Shutdown(0);
+            }
+            catch (Exception ex) { Console.Error.WriteLine(ex); app.Shutdown(1); }
+        };
+        return app.Run();
+    }
+
+    private static async Task TestAsync(string? preview, CancellationToken token)
+    {
+        if (!DesktopInputTarget.IsInteractiveDesktop()) throw new IOException("Run this probe on an unlocked Windows desktop.");
+        var screen=System.Windows.Forms.Screen.PrimaryScreen ?? throw new IOException("No physical display.");
+        var fixture=new Window { WindowStyle=WindowStyle.None,ResizeMode=ResizeMode.NoResize,Topmost=true,
+            ShowInTaskbar=false,Title="CampusLink controlled test scene",Content=Scene(0),WindowStartupLocation=WindowStartupLocation.Manual };
+        fixture.SourceInitialized+=(_,_) =>
+        {
+            var b=screen.Bounds;
+            if (!SetWindowPos(new WindowInteropHelper(fixture).Handle,new(-1),b.X,b.Y,b.Width,b.Height,0x10))
+                throw new IOException("Cannot cover the display used by the capture probe.");
+        };
+        fixture.Show();
+        var root=Directory.CreateTempSubdirectory("campuslink-desktop-probe-");
+        try
+        {
+            using var near=new BrowserRtc(true,useStun:false,desktopEnabled:true);
+            using var far=new BrowserRtc(false,useStun:false,desktopEnabled:true);
+            using var files=new BrowserTransfers(root.FullName);
+            using var other=new BrowserTransfers(root.FullName);
+            far.RemoteDescription(await near.LocalDescriptionAsync(true,token),true);
+            near.RemoteDescription(await far.LocalDescriptionAsync(false,token),false);
+            await Task.WhenAll(files.AttachAsync(near,token),other.AttachAsync(far,token));
+            var peer=other.Desktop ?? throw new IOException("No desktop capability.");
+            await peer.WaitReadyAsync(token);
+            var notices = new List<string>();
+            using var remote = new RemoteDesktop(fixture, text=> { notices.Add(text); Console.WriteLine("NOTICE "+text); });
+            var tracked = remote.Track(files.Desktop,"实验室电脑") ?? throw new IOException("No connected peer.");
+            await using var incoming=peer.ReadAsync(token).GetAsyncEnumerator();
+
+            var id=Guid.NewGuid();
+            DesktopProtocol.Send(peer,DesktopMessage.Request,id);
+            var consent=await WaitWindow("远程协助请求",token);
+            var checkbox=Elements<CheckBox>(consent).Single();
+            if (checkbox.IsChecked==true) throw new IOException("Keyboard/mouse permission was enabled by default.");
+            DesktopProtocol.Send(peer,DesktopMessage.Input,id,new DesktopInput(DesktopInputKind.KeyDown,Detail:0x47).Encode());
+            Task<byte[]> firstMessage=Next();
+            if (await Task.WhenAny(firstMessage,Task.Delay(250,token))==firstMessage)
+                throw new IOException("Screen or state was sent before explicit consent.");
+
+            long started = Stopwatch.GetTimestamp();
+            Click(consent,"开始共享");
+            byte[] accept=await firstMessage;
+            Verify(accept,id,DesktopMessage.Accept);
+            if (accept.AsSpan(DesktopProtocol.HeaderSize).SequenceEqual(new byte[] { 0 })==false)
+                throw new IOException("View-only approval enabled control.");
+            var animation=((Grid)fixture.Content).Children.OfType<Border>().Last();
+            int samples=0;
+            EventHandler tick=(_,_)=>animation.Background=new SolidColorBrush(Color.FromRgb((byte)(50+samples++%100),92,148));
+            CompositionTarget.Rendering+=tick;
+            var wireReader=new DesktopFrameReader();
+            int frames=0,delta=0,lossless=0,bytes=0,minWidth=int.MaxValue,maxWidth=0;
+            double first=-1;
+            try
+            {
+                while (Stopwatch.GetElapsedTime(started).TotalSeconds<4.5 || frames==0)
+                {
+                    var frame=await ReadFrame();
+                    if (frame.Format==DesktopPixels.LosslessBgr32)
+                    {
+                        lossless++;
+                        int length=frame.Region.RegionWidth*frame.Region.RegionHeight*4;
+                        var pixels=System.Buffers.ArrayPool<byte>.Shared.Rent(length);
+                        try { frame.DecodeLossless(pixels.AsSpan(0,length)); }
+                        finally { System.Buffers.ArrayPool<byte>.Shared.Return(pixels); }
+                    }
+                    else
+                    {
+                        using var buffer=new MemoryStream(frame.Image,false);
+                        var decoded=BitmapDecoder.Create(buffer,BitmapCreateOptions.PreservePixelFormat,BitmapCacheOption.OnLoad).Frames[0];
+                        if (decoded.PixelWidth!=frame.Region.RegionWidth) throw new IOException("JPEG decode dimension mismatch.");
+                    }
+                    if (frames++==0) first=Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                    if (!frame.Region.Full) delta++;
+                    minWidth=Math.Min(minWidth,frame.Region.Width); maxWidth=Math.Max(maxWidth,frame.Region.Width);
+                    bytes+=frame.Image.Length;
+                    Ack(frame);
+                }
+                if (frames<12 || delta==0) throw new IOException("Capture did not stream changing areas continuously.");
+                double seconds=Stopwatch.GetElapsedTime(started).TotalSeconds;
+                Console.WriteLine($"PASS desktop opt-in, view-only, capture and delta decode; first frame {first:F0} ms, {frames/seconds:F1} frames/s ({delta}/{frames} deltas, {lossless} lossless), {(bytes*8/seconds/1_000_000):F2} Mbit/s, width {minWidth}–{maxWidth}px");
+
+                if (maxWidth>1280)
+                {
+                    // Hold acknowledgements to exercise the exact same rate control as a congested path.
+                    long slow=Stopwatch.GetTimestamp();
+                    int congestedWidth=maxWidth;
+                    while (Stopwatch.GetElapsedTime(slow).TotalSeconds<3.2)
+                    {
+                        var frame=await ReadFrame();
+                        congestedWidth=Math.Min(congestedWidth,frame.Region.Width);
+                        await Task.Delay(330,token);
+                        Ack(frame);
+                    }
+                    if (congestedWidth>=maxWidth) throw new IOException("Backpressure did not reduce screen resolution.");
+                    Console.WriteLine($"PASS simulated slow receiver: adaptive width {maxWidth} → {congestedWidth}px");
+                }
+            }
+            finally { CompositionTarget.Rendering-=tick; }
+            Click(consent,"结束共享");
+            while (true)
+            {
+                var message=await Next();
+                if (DesktopProtocol.TryRead(message,out var m,out var s) && m==DesktopMessage.End && s==id) break;
+            }
+
+            async Task<DesktopFrame> ReadFrame()
+            {
+                while (true)
+                {
+                    var msg=await Next();
+                    if (!DesktopProtocol.TryRead(msg,out var type,out var session) || session!=id) throw new IOException("Wrong desktop stream.");
+                    if (type==DesktopMessage.End) throw new IOException("Capture ended: "+string.Join(" / ",notices));
+                    if (type==DesktopMessage.Frame) wireReader.Start(msg.AsSpan(DesktopProtocol.HeaderSize));
+                    if (type==DesktopMessage.Pixels && wireReader.Read(msg.AsSpan(DesktopProtocol.HeaderSize)) is { } frame) return frame;
+                }
+            }
+
+            void Ack(DesktopFrame frame)
+            {
+                Span<byte> ack=stackalloc byte[4];
+                BinaryPrimitives.WriteInt32LittleEndian(ack,frame.Sequence);
+                DesktopProtocol.Send(peer,DesktopMessage.Presented,id,ack);
+            }
+
+            fixture.Hide();
+            remote.Request(tracked);
+            byte[] request=await Next();
+            if (!DesktopProtocol.TryRead(request,out var kind,out id) || kind!=DesktopMessage.Request) throw new IOException("Controller did not request consent.");
+            DesktopProtocol.Send(peer,DesktopMessage.Accept,id,[1]);
+            var viewer=await WaitWindow("远程桌面 · 实验室电脑",token);
+            var tile=Scene(1);
+            var width=1920;
+            var height=1080;
+            tile.Measure(new(width,height));
+            tile.Arrange(new(0,0,width,height));
+            tile.UpdateLayout();
+            var source=new RenderTargetBitmap(width,height,96,96,PixelFormats.Pbgra32);
+            source.Render(tile);
+            var encoder=new JpegBitmapEncoder { QualityLevel=92 };
+            encoder.Frames.Add(BitmapFrame.Create(source));
+            using var jpeg=new MemoryStream();
+            encoder.Save(jpeg);
+            new DesktopFrame(1,new(width,height,0,0,width,height),jpeg.ToArray()).Send(peer,id,token);
+            while (true)
+            {
+                var message=await Next();
+                if (DesktopProtocol.TryRead(message,out var m,out var s) && m==DesktopMessage.Presented && s==id) break;
+                if (m==DesktopMessage.End) throw new IOException("Viewer failed to present: "+string.Join(" / ",notices));
+            }
+            if (!Elements<TextBlock>(viewer).Any(t=>t.Text.Contains("1920 × 1080",StringComparison.Ordinal)))
+                throw new IOException("Viewer did not display the negotiated resolution.");
+            Click(viewer,"全屏");
+            if (viewer.WindowStyle!=WindowStyle.None) throw new IOException("Fullscreen toggle did not take effect.");
+            Click(viewer,"退出全屏");
+            if (preview is not null)
+            {
+                await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                var screenshot=new RenderTargetBitmap((int)Math.Ceiling(viewer.ActualWidth),(int)Math.Ceiling(viewer.ActualHeight),96,96,PixelFormats.Pbgra32);
+                screenshot.Render((Visual)viewer.Content);
+                var png=new PngBitmapEncoder();
+                png.Frames.Add(BitmapFrame.Create(screenshot));
+                using var output=File.Create(preview);
+                png.Save(output);
+            }
+            Click(viewer,"结束会话");
+            while (true)
+            {
+                var message=await Next();
+                if (DesktopProtocol.TryRead(message,out var m,out var s) && m==DesktopMessage.End && s==id) break;
+            }
+            Console.WriteLine("PASS native viewer decode, drawing, fullscreen and ending the session");
+
+            if (DesktopInputTarget.CanControl)
+            {
+                // Only use a local window with this throwaway input field; never type into another app.
+                fixture.Content=new Grid { Background=Brushes.White };
+                var input=new TextBox { Width=400,Height=50,VerticalAlignment=VerticalAlignment.Center,
+                    HorizontalAlignment=HorizontalAlignment.Center };
+                ((Grid)fixture.Content).Children.Add(input);
+                fixture.Show();
+                await Task.Delay(TimeSpan.FromSeconds(Math.Max(0,8.1-Stopwatch.GetElapsedTime(started).TotalSeconds)),token);
+                id=Guid.NewGuid();
+                DesktopProtocol.Send(peer,DesktopMessage.Request,id);
+                var allowControl=await WaitWindow("远程协助请求",token);
+                Elements<CheckBox>(allowControl).Single().IsChecked=true;
+                Click(allowControl,"开始共享");
+                var granted=await Next();
+                Verify(granted,id,DesktopMessage.Accept);
+                if (granted.Length!=DesktopProtocol.HeaderSize+1 || granted[^1]!=1) throw new IOException("Local keyboard/mouse approval failed.");
+                fixture.Activate();
+                input.Focus();
+                await Dispatcher.Yield(DispatcherPriority.Input);
+                if (GetForegroundWindow()!=new WindowInteropHelper(fixture).Handle || !input.IsKeyboardFocused)
+                    throw new IOException("Probe fixture did not own the foreground; no keyboard input was sent.");
+                DesktopProtocol.Send(peer,DesktopMessage.Input,id,new DesktopInput(DesktopInputKind.KeyDown,Detail:0x47).Encode());
+                DesktopProtocol.Send(peer,DesktopMessage.Input,id,new DesktopInput(DesktopInputKind.KeyUp,Detail:0x47).Encode());
+                var until=Stopwatch.GetTimestamp();
+                while (input.Text.Length==0 && Stopwatch.GetElapsedTime(until)<TimeSpan.FromSeconds(2))
+                    await Task.Delay(15,token);
+                if (!string.Equals(input.Text,"g",StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("Authorized remote keyboard did not reach the local fixture.");
+                Click(allowControl,"结束共享");
+                Console.WriteLine("PASS explicit control consent and Windows input delivered to the focused test window");
+            }
+            else Console.WriteLine("SKIP real keyboard injection: run the probe without administrator privileges");
+
+            async Task<byte[]> Next() => await incoming.MoveNextAsync() ? incoming.Current : throw new IOException("Desktop channel closed.");
+        }
+        finally { fixture.Close(); root.Delete(); }
+    }
+
+    private static Grid Scene(int theme)
+    {
+        var grid=new Grid { Background=new SolidColorBrush(Color.FromRgb(237,243,250)) };
+        var text=new StackPanel { Margin=new(78,52,650,30) };
+        text.Children.Add(new TextBlock { Text="CAMPUSLINK / INTERACTIVE TEST",FontSize=20,FontWeight=FontWeights.SemiBold,Foreground=Brushes.SteelBlue });
+        text.Children.Add(new TextBlock { Text="远程桌面 · 测试画面",FontSize=57,FontWeight=FontWeights.Bold,Margin=new(0,26,0,8) });
+        text.Children.Add(new TextBlock { Text="模拟工作区　　•　　编码与渲染检查",FontSize=29,Foreground=Brushes.DimGray });
+        var code=new StackPanel { Margin=new(0,16,0,0) };
+        for(int row=1;row<=13;row++)
+            code.Children.Add(new TextBlock { Text=$"{row:00}     {new[] { "CampusLink / synthetic frame", "capture  →  encode  →  present", "桌面文字 · 按钮 · 窗口边缘" }[row%3]}",
+                FontFamily=new("Consolas, Microsoft YaHei UI"),FontSize=22,Margin=new(0,8,0,0),Foreground=Brushes.DarkSlateGray });
+        text.Children.Add(code);
+        grid.Children.Add(text);
+        grid.Children.Add(new Border { Width=370,Height=230,HorizontalAlignment=HorizontalAlignment.Right,VerticalAlignment=VerticalAlignment.Bottom,
+            Margin=new(0,0,78,67),CornerRadius=new(27),Background=theme==1 ? Brushes.SteelBlue : Brushes.CadetBlue,
+            Child=new TextBlock { Text="运动区域",FontSize=27,Foreground=Brushes.White,HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center } });
+        return grid;
+    }
+
+    private static void Verify(byte[] packet,Guid id,DesktopMessage expected)
+    {
+        if (!DesktopProtocol.TryRead(packet,out var kind,out var actual) || kind!=expected || actual!=id)
+            throw new IOException("Expected "+expected+" but received "+kind+".");
+    }
+
+    private static async Task<Window> WaitWindow(string title,CancellationToken token)
+    {
+        while (Application.Current.Windows.Cast<Window>().FirstOrDefault(w=>w.Title==title && w.IsVisible) is not { } window)
+            await Task.Delay(15,token);
+        return Application.Current.Windows.Cast<Window>().First(w=>w.Title==title && w.IsVisible);
+    }
+
+    private static void Click(Window window,string caption) =>
+        Elements<Button>(window).Single(b=>(string)b.Content==caption).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+
+    private static IEnumerable<T> Elements<T>(DependencyObject root) where T:DependencyObject
+    {
+        if (root is T t) yield return t;
+        for(int i=0;i<VisualTreeHelper.GetChildrenCount(root);i++)
+            foreach(var child in Elements<T>(VisualTreeHelper.GetChild(root,i))) yield return child;
+    }
+
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hwnd,IntPtr after,int x,int y,int width,int height,uint flags);
+}

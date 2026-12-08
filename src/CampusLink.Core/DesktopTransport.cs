@@ -1,0 +1,53 @@
+using System.Threading.Channels;
+
+namespace CampusLink.Core;
+
+/// <summary>Optional Windows-to-Windows stream on an already authenticated WebRTC connection.</summary>
+public sealed class DesktopTransport
+{
+    internal const string Label = "campuslink.desktop.v1";
+    public const int MessageLimit = 48 * 1024;
+    private readonly Channel<byte[]> inbox = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(72) { SingleReader = true });
+    private readonly TaskCompletionSource ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly CancellationTokenSource closed = new();
+    private readonly Func<int, int> buffered;
+    private readonly SendPacket send;
+    private int id = -1;
+
+    internal delegate void SendPacket(int channel, ReadOnlySpan<byte> bytes);
+
+    internal DesktopTransport(Func<int, int> buffered, SendPacket send)
+    {
+        this.buffered = buffered;
+        this.send = send;
+        Closed = closed.Token;
+    }
+
+    public CancellationToken Closed { get; }
+    public Task WaitReadyAsync(CancellationToken ct) => ready.Task.WaitAsync(TimeSpan.FromSeconds(8), ct);
+    public IAsyncEnumerable<byte[]> ReadAsync(CancellationToken ct) => inbox.Reader.ReadAllAsync(ct);
+    public int BufferedBytes => ready.Task.IsCompletedSuccessfully && !Closed.IsCancellationRequested &&
+        buffered(Volatile.Read(ref id)) is >= 0 and var amount ? amount : int.MaxValue;
+
+    public void Send(ReadOnlySpan<byte> packet)
+    {
+        if (packet.Length is 0 or > MessageLimit) throw new ArgumentOutOfRangeException(nameof(packet));
+        if (!ready.Task.IsCompletedSuccessfully || Closed.IsCancellationRequested) throw new IOException("远程桌面通道未连接。");
+        send(Volatile.Read(ref id), packet);
+    }
+
+    internal bool Bind(int channel) => Interlocked.CompareExchange(ref id, channel, -1) == -1;
+    internal void Open() => ready.TrySetResult();
+    internal void Stop()
+    {
+        if (!inbox.Writer.TryComplete()) return;
+        closed.Cancel();
+        ready.TrySetCanceled(Closed);
+    }
+
+    internal unsafe void Receive(IntPtr payload, int size)
+    {
+        if (payload == IntPtr.Zero || size is <= 0 or > MessageLimit ||
+            !inbox.Writer.TryWrite(new ReadOnlySpan<byte>((void*)payload, size).ToArray())) Stop();
+    }
+}

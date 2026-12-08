@@ -1,0 +1,127 @@
+using System.Buffers.Binary;
+using System.IO.Compression;
+using CampusLink.Core;
+
+internal static class DesktopSmoke
+{
+    // Baseline dimensions fixture, used by the protocol parser only. The WPF probe encodes real frames.
+    private static byte[] Dimensions(int width,int height) =>
+        [0xff,0xd8,0xff,0xc0,0,8,8,(byte)(height>>8),(byte)height,(byte)(width>>8),(byte)width,1,0xff,0xd9];
+
+    private static byte[] Header(int seq,int count,DesktopRegion box)
+    {
+        var b=new byte[21];
+        BinaryPrimitives.WriteInt32LittleEndian(b,seq);
+        BinaryPrimitives.WriteInt32LittleEndian(b.AsSpan(4),count);
+        int[] fields=[box.Width,box.Height,box.X,box.Y,box.RegionWidth,box.RegionHeight];
+        for (int i=0;i<fields.Length;i++) BinaryPrimitives.WriteUInt16LittleEndian(b.AsSpan(8+2*i),(ushort)fields[i]);
+        return b;
+    }
+
+    internal static void ValidateProtocol()
+    {
+        static void Invalid(Action test)
+        {
+            try { test(); }
+            catch (IOException) { return; }
+            throw new InvalidOperationException("Invalid desktop packet was accepted.");
+        }
+        var box=new DesktopRegion(1920,1080,0,0,1920,1080);
+        var small=new DesktopRegion(1920,1080,64,64,128,64);
+        var bytes=Dimensions(1920,1080);
+        Invalid(()=>new DesktopFrameReader().Start(Header(1,bytes.Length,small)));
+        Invalid(()=>new DesktopFrameReader().Start(Header(1,DesktopProtocol.MaxImage+1,box)));
+        Invalid(()=>new DesktopFrameReader().Start(Header(1,bytes.Length,box with { RegionWidth=1921 })));
+        var reader=new DesktopFrameReader();
+        reader.Start(Header(1,bytes.Length,box));
+        Invalid(()=>reader.Start(Header(2,bytes.Length,small)));
+        if (reader.Read(bytes.AsSpan(0,3)) is not null ||
+            reader.Read(bytes.AsSpan(3)) is not { Sequence:1,Region.Full:true })
+            throw new InvalidOperationException("Desktop frame did not assemble ordered fragments.");
+        reader.Start(Header(2,bytes.Length,small));
+        if (reader.Read(Dimensions(128,64)) is not { Sequence:2 })
+            throw new InvalidOperationException("Desktop delta failed after a full frame.");
+        Invalid(()=>reader.Start(Header(4,bytes.Length,box)));
+
+        var bad=new DesktopFrameReader();
+        bad.Start(Header(1,bytes.Length,box));
+        Invalid(()=>bad.Read(Dimensions(1900,1080)));
+        DesktopInput input = new(DesktopInputKind.MouseUp,65535,22762,1);
+        var forbidden = new DesktopInput(DesktopInputKind.KeyDown, Detail: 255).Encode();
+        if (!DesktopInput.TryRead(input.Encode(),out var value) || value!=input || DesktopInput.TryRead(forbidden,out _))
+            throw new InvalidOperationException("Desktop input encoding or validation failed.");
+        var source=new byte[128*64*4];
+        new Random(31).NextBytes(source);
+        using var output=new MemoryStream();
+        using (var z=new ZLibStream(output,CompressionLevel.Fastest,true)) z.Write(source);
+        var lossless=new DesktopFrame(2,small,output.ToArray(),DesktopPixels.LosslessBgr32);
+        var restored=new byte[source.Length];
+        lossless.DecodeLossless(restored);
+        if (!restored.SequenceEqual(source)) throw new IOException("Lossless desktop region changed the source pixels.");
+        Invalid(()=> (lossless with { Region=small with { RegionWidth=127 } }).DecodeLossless(new byte[127*64*4]));
+
+        Console.WriteLine("PASS desktop frame bounds, delta sequence, fragmentation, lossless pixels and input validation");
+    }
+
+    internal static async Task NativeAsync(string root,CancellationToken token)
+    {
+        using var a=new BrowserRtc(true,useStun:false,desktopEnabled:true);
+        using var b=new BrowserRtc(false,useStun:false,desktopEnabled:true);
+        using var filesA=new BrowserTransfers(Path.Combine(root,"desktop-a"));
+        using var filesB=new BrowserTransfers(Path.Combine(root,"desktop-b"),workspace:new(Path.Combine(root,"desktop-shared")));
+        b.RemoteDescription(await a.LocalDescriptionAsync(true,token),true);
+        a.RemoteDescription(await b.LocalDescriptionAsync(false,token),false);
+        await Task.WhenAll(filesA.AttachAsync(a,token),filesB.AttachAsync(b,token));
+        var left=filesA.Desktop ?? throw new IOException("Host did not advertise its extra channel.");
+        var right=filesB.Desktop ?? throw new IOException("Guest did not advertise its extra channel.");
+        await Task.WhenAll(left.WaitReadyAsync(token),right.WaitReadyAsync(token));
+
+        var id=Guid.NewGuid();
+        var received=new TaskCompletionSource<BrowserIncoming>(TaskCreationOptions.RunContinuationsAsynchronously);
+        filesB.IncomingChanged+=item => { if (item.Status=="done") received.TrySetResult(item); };
+        var file=Path.Combine(root,"desktop-concurrent.txt");
+        const string payload="文件和桌面独立收发";
+        await File.WriteAllTextAsync(file,payload,token);
+        var sending=filesA.SendAsync(await filesA.PrepareAsync(file,"file","desktop.txt",token),false,token);
+
+        DesktopProtocol.Send(right,DesktopMessage.Request,id);
+        await using var controls=left.ReadAsync(token).GetAsyncEnumerator();
+        if (!await controls.MoveNextAsync() || !DesktopProtocol.TryRead(controls.Current,out var m,out var s) ||
+            m!=DesktopMessage.Request || s!=id) throw new IOException("Remote request did not arrive on the desktop channel.");
+        DesktopProtocol.Send(left,DesktopMessage.Accept,id,[1]);
+
+        // Spread one frame across many native messages; use an opaque fixture to hold chunk boundaries stable.
+        var blob=new byte[143021];
+        var fixture=Dimensions(1920,1080);
+        fixture.AsSpan(0,fixture.Length-2).CopyTo(blob);
+        blob[^2]=0xff; blob[^1]=0xd9;
+        new DesktopFrame(1,new(1920,1080,0,0,1920,1080),blob).Send(left,id);
+        await using var images=right.ReadAsync(token).GetAsyncEnumerator();
+        var reader=new DesktopFrameReader();
+        bool accepted=false,shown=false;
+        while (await images.MoveNextAsync())
+        {
+            var msg=images.Current;
+            if (!DesktopProtocol.TryRead(msg,out m,out s) || s!=id) throw new IOException("Desktop session identity was lost.");
+            var body=msg.AsSpan(DesktopProtocol.HeaderSize);
+            if (m==DesktopMessage.Accept && body.Length==1 && body[0]==1) accepted=true;
+            else if (m==DesktopMessage.Frame && accepted) reader.Start(body);
+            else if (m==DesktopMessage.Pixels && accepted)
+            {
+                if (reader.Read(body) is not { } frame) continue;
+                if (!frame.Image.SequenceEqual(blob)) throw new IOException("Desktop fragments did not reassemble.");
+                shown=true;
+                break;
+            }
+            else throw new IOException("Unexpected desktop message.");
+        }
+
+        if (!shown) throw new IOException("No assembled desktop frame reached the controller.");
+        await sending.WaitAsync(TimeSpan.FromSeconds(10),token);
+        var row=await received.Task.WaitAsync(TimeSpan.FromSeconds(8),token);
+        if (await File.ReadAllTextAsync(row.Path,token)!=payload) throw new IOException("Desktop traffic interfered with file transfer.");
+        b.Dispose();
+        if (!right.Closed.IsCancellationRequested) throw new IOException("Desktop channel survived its paired connection.");
+        Console.WriteLine("PASS native desktop capability, bidirectional messages, concurrent file and disconnect");
+    }
+}

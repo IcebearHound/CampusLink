@@ -9,7 +9,7 @@ using System.Threading.Channels;
 namespace CampusLink.Core;
 
 /// <summary>Native WebRTC data channel using the pinned libdatachannel C ABI.</summary>
-public sealed class BrowserRtc : IDisposable
+public sealed partial class BrowserRtc : IDisposable
 {
     private const string Label = "campuslink.v1";
     private readonly int connection;
@@ -27,8 +27,10 @@ public sealed class BrowserRtc : IDisposable
     private int data = -1, disposed;
     public CancellationToken Closed { get; }
 
-    public BrowserRtc(bool host, bool useStun = true)
+    public BrowserRtc(bool host, bool useStun = true, bool desktopEnabled = false)
     {
+        offerer=host;
+        if (desktopEnabled) Desktop=new(Native.rtcGetBufferedAmount,SendDesktop);
         Closed=closed.Token;
         state=(_,value,_) => { if(value is 3 or 4 or 5) SignalClose(); };
         gathering=(_,value,_) => { if(value==2) gathered.TrySetResult(); };
@@ -63,7 +65,10 @@ public sealed class BrowserRtc : IDisposable
             if(disposed!=0) return;
             channels.Add(id);
             var label=new byte[64];
-            if(data>=0 || Native.rtcGetDataChannelLabel(id,label,label.Length)<0 || Read(label)!=Label)
+            if (Native.rtcGetDataChannelLabel(id,label,label.Length)<0) { SignalClose(); return; }
+            var name=Read(label);
+            if (name==DesktopTransport.Label && Desktop is { } desktop) { AttachDesktop(id,desktop); return; }
+            if(data>=0 || name!=Label)
             { SignalClose(); return; }
             data=id;
             if(Native.rtcSetMessageCallback(id,message)<0 || Native.rtcSetClosedCallback(id,ended)<0 ||
@@ -149,6 +154,7 @@ public sealed class BrowserRtc : IDisposable
     }
     private void SignalClose()
     {
+        Desktop?.Stop();
         if(inbox.Writer.TryComplete()) closed.Cancel();
     }
     public void Dispose()
@@ -166,7 +172,7 @@ public sealed class BrowserRtc : IDisposable
         GC.KeepAlive(this);
     }
 
-    private static class Native
+    private static partial class Native
     {
         private const string Dll="datachannel.dll";
         [StructLayout(LayoutKind.Sequential)]

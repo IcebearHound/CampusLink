@@ -37,6 +37,12 @@ try
         await BrowserSmoke.RunProbeAsync(sandbox,args.Contains("--cloud"),args.Contains("--join"),ct);
         return;
     }
+    DesktopSmoke.ValidateProtocol();
+    if (args.Contains("--desktop-smoke"))
+    {
+        await DesktopSmoke.NativeAsync(sandbox,ct);
+        return;
+    }
     await TestWorkspaceBrowsing(sandbox);
     await TestUpdatesAsync(sandbox, ct);
     await TestWorkspaceEntriesAsync(sandbox, ct);
@@ -47,6 +53,7 @@ try
     if (OperatingSystem.IsWindows())
     {
         await BrowserSmoke.RunNativeAsync(sandbox,ct);
+        await DesktopSmoke.NativeAsync(sandbox,ct);
         if (System.Net.Sockets.Socket.OSSupportsIPv6) await OfflineAnswerSmoke.RunAsync(ct);
     }
     TestPairingInputs();
