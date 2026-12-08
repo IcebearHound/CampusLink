@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.IO.Compression;
 
@@ -43,11 +44,20 @@ public static class DesktopProtocol
     public const int HeaderSize = 17, MaxWidth = 2560, MaxHeight = 1600, MaxImage = 1536 * 1024;
     public static void Send(DesktopTransport wire, DesktopMessage type, Guid session, ReadOnlySpan<byte> body = default)
     {
-        var packet = new byte[HeaderSize + body.Length];
-        packet[0] = (byte)type;
-        session.TryWriteBytes(packet.AsSpan(1,16));
-        body.CopyTo(packet.AsSpan(HeaderSize));
-        wire.Send(packet);
+        int size=HeaderSize+body.Length;
+        byte[]? borrowed=null;
+        Span<byte> packet=size<=256 ? stackalloc byte[size] : (borrowed=ArrayPool<byte>.Shared.Rent(size)).AsSpan(0,size);
+        try
+        {
+            packet[0]=(byte)type;
+            session.TryWriteBytes(packet.Slice(1,16));
+            body.CopyTo(packet[HeaderSize..]);
+            wire.Send(packet);
+        }
+        finally
+        {
+            if (borrowed is not null) ArrayPool<byte>.Shared.Return(borrowed);
+        }
     }
 
     public static bool TryRead(ReadOnlySpan<byte> packet, out DesktopMessage kind, out Guid session)

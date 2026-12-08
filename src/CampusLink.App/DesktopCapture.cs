@@ -39,22 +39,28 @@ internal sealed class DesktopCapture : IDisposable
             if (dib == IntPtr.Zero || pixels == IntPtr.Zero) throw Failure("无法分配屏幕画面");
             oldBitmap = SelectObject(surface,dib);
             if (oldBitmap == IntPtr.Zero || oldBitmap == new IntPtr(-1)) throw Failure("无法选择屏幕画面");
-            SetStretchBltMode(surface,4); // HALFTONE when reducing a high-DPI display.
+            SetStretchBltMode(surface,3); // COLORONCOLOR: avoid the costly HALFTONE GDI fallback when downsizing.
             bitmap = new Drawing.Bitmap(width,height,width * 4,PixelFormat.Format32bppRgb,pixels);
         }
         catch { ReleaseSurface(); throw; }
     }
 
-    internal unsafe DesktopFrame? Capture(int sequence, int quality, DesktopDuplication? gpu,bool highRefresh)
+    internal readonly record struct FrameCost(bool Motion,bool Initial);
+
+    internal unsafe DesktopFrame? Capture(int sequence,int motionQuality,DesktopDuplication? gpu,bool highRefresh,out FrameCost cost)
     {
+        cost=default;
         if (gpu is null) CopyGdi();
         else if (!gpu.Copy(pixels,width,height,first)) return null;
         var current = new ReadOnlySpan<byte>((void*)pixels, previous.Length);
-        var region = first ? new DesktopRegion(width,height,0,0,width,height) : DirtyRegion(previous,current,width,height);
+        int changed=0;
+        var region=first ? new DesktopRegion(width,height,0,0,width,height) : DirtyRegion(previous,current,width,height,out changed);
         if (!region.Valid) return null;
 
+        bool motion=changed>=width*height*.28;
+        cost=new(motion,first);
         DesktopPixels format=DesktopPixels.Jpeg;
-        if (CompressDesktop(current,region,highRefresh))
+        if (!motion && CompressDesktop(current,region,highRefresh))
         {
             format=DesktopPixels.LosslessBgr32;
         }
@@ -63,13 +69,18 @@ internal sealed class DesktopCapture : IDisposable
             using var crop = region.Full ? null : bitmap.Clone(
                 new Drawing.Rectangle(region.X,region.Y,region.RegionWidth,region.RegionHeight),PixelFormat.Format32bppRgb);
             var image = crop ?? bitmap;
-            Encode(image, quality);
+            Encode(image,motion ? motionQuality : first ? 85 : 91);
             if (encoded.Length > DesktopProtocol.MaxImage) Encode(image, 52);
             if (encoded.Length > DesktopProtocol.MaxImage) throw new IOException("画面细节过多，无法按当前画质发送。");
         }
         first = false;
         // The sender only captures after obtaining credit, so every captured delta is sent in order.
-        current.CopyTo(previous);
+        if (region.Full) current.CopyTo(previous);
+        else for (int row=region.Y;row<region.Y+region.RegionHeight;row++)
+        {
+            int offset=(row*width+region.X)*4, count=region.RegionWidth*4;
+            current.Slice(offset,count).CopyTo(previous.AsSpan(offset,count));
+        }
         return new(sequence,region,encoded.ToArray(),format);
     }
 
@@ -122,8 +133,9 @@ internal sealed class DesktopCapture : IDisposable
         finally { settings.Param[0] = null!; }
     }
 
-    internal static DesktopRegion DirtyRegion(ReadOnlySpan<byte> previous, ReadOnlySpan<byte> current, int width, int height)
+    internal static DesktopRegion DirtyRegion(ReadOnlySpan<byte> previous, ReadOnlySpan<byte> current, int width,int height,out int changed)
     {
+        changed=0;
         if (previous.SequenceEqual(current)) return default;
         int left = width, top = height, right = 0, bottom = 0, stride = width * 4;
         for (int y = 0; y < height; y += Tile)
@@ -137,6 +149,7 @@ internal sealed class DesktopCapture : IDisposable
                 {
                     int offset = row * stride + x * 4, count = columns * 4;
                     if (previous.Slice(offset,count).SequenceEqual(current.Slice(offset,count))) continue;
+                    changed+=columns*rows;
                     left = Math.Min(left,x); top = Math.Min(top,y);
                     right = Math.Max(right,x+columns); bottom = Math.Max(bottom,y+rows);
                     break;

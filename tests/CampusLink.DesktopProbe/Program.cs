@@ -32,6 +32,7 @@ internal static class Program
             {
                 using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(40));
                 if (args.FirstOrDefault()=="--known-settings") await KnownSettingsProbe.RunAsync(args.ElementAtOrDefault(1),limit.Token);
+                else if (args.FirstOrDefault()=="--motion-bench") await DesktopMotionProbe.RunAsync(limit.Token);
                 else await TestAsync(args.FirstOrDefault(),limit.Token);
                 app.Shutdown(0);
             }
@@ -307,6 +308,8 @@ internal static class Program
                 throw new IOException("Windows Remote Desktop target validation failed.");
             _=fixture.Dispatcher.InvokeAsync(()=>new RemoteAccessSettings(fixture,root.FullName,remote).Show());
             var settings=await WaitWindow("远程访问 · CampusLink",token);
+            Elements<Expander>(settings).Single(e=>(string)e.Header=="高级 · 手动配置").IsExpanded=true;
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             if (!Elements<Button>(settings).Any(b=>(string)b.Content=="Windows 登录") ||
                 !Elements<Button>(settings).Any(b=>(string)b.Content=="唤醒")) throw new IOException("Remote actions are not visible.");
             if (preview is not null)

@@ -26,7 +26,7 @@ internal sealed class DesktopViewer : Window
     private long lastMove, lastFrame, sampleStarted;
     private int sampleCount;
     private readonly Action<DesktopInput> send;
-    private readonly DispatcherTimer moves;
+    private readonly DispatcherTimer moves,activity;
     private readonly HashSet<int> pressed = [];
     private DesktopInput? move;
     private WriteableBitmap? bitmap;
@@ -76,6 +76,7 @@ internal sealed class DesktopViewer : Window
         label.TextTrimming = TextTrimming.CharacterEllipsis;
         label.FontWeight = FontWeights.SemiBold;
         stream.Text = "对方同意后才会开始共享";
+        stream.ToolTip="FPS 是实际绘制的画面更新次数。静止画面不会重复发送；采集、网络和本机绘制都会影响更新率。";
         stream.SetResourceReference(StyleProperty,"Low");
         info.Children.Add(label);
         info.Children.Add(stream);
@@ -119,6 +120,13 @@ internal sealed class DesktopViewer : Window
 
         moves = new DispatcherTimer(DispatcherPriority.Input,Dispatcher) { Interval = TimeSpan.FromMilliseconds(16) };
         moves.Tick += (_,_) => FlushPosition();
+        activity=new(DispatcherPriority.Background,Dispatcher) {Interval=TimeSpan.FromMilliseconds(400)};
+        activity.Tick+=(_,_) =>
+        {
+            if (lastFrame==0 || Stopwatch.GetElapsedTime(lastFrame).TotalMilliseconds<1200 || bitmap is null) return;
+            stream.Text=$"{bitmap.PixelWidth} × {bitmap.PixelHeight} · 等待新画面";
+            lastFrame=0;
+        };
         stage.MouseMove += (_,e) =>
         {
             Pointer();
@@ -143,7 +151,7 @@ internal sealed class DesktopViewer : Window
         PreviewKeyDown += (_,e) => KeyEvent(e,true);
         PreviewKeyUp += (_,e) => KeyEvent(e,false);
         Deactivated += (_,_) => Release();
-        Closed += (_,_) => { moves.Stop(); Release(); stop(); };
+        Closed += (_,_) => { moves.Stop(); activity.Stop(); Release(); stop(); };
     }
 
     internal void Accepted(string name,bool canControl,bool textSupported)
@@ -155,6 +163,7 @@ internal sealed class DesktopViewer : Window
         textButton.Visibility=canControl && textSupported ? Visibility.Visible : Visibility.Collapsed;
         close.Content = "结束会话";
         if (canControl) moves.Start();
+        activity.Start();
     }
 
     internal void ShowFrame(DesktopRegion region, byte[] pixels)
