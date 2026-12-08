@@ -176,19 +176,19 @@ button .icon, .action-link .icon { width: 16px; height: 16px; }
 #peer-name { overflow-wrap: anywhere; }
 .current-pair p { color: var(--soft); font-size: .83rem; }
 
-#pair-dialog {
+.pair-modal {
   width: min(510px,calc(100% - 28px)); max-height: calc(100% - 28px); overflow: auto;
   padding: 24px; margin: auto; background: var(--panel); color: var(--ink); border: 1px solid var(--line);
   border-radius: 20px; box-shadow: 0 20px 72px #0613296b;
 }
-#pair-dialog[open] { animation: pair-in .19s ease-out both; }
-#pair-dialog::backdrop { background: #09172ba6; }
+.pair-modal[open] { animation: pair-in .19s ease-out both; }
+.pair-modal::backdrop { background: #09172ba6; }
 @keyframes pair-in { from { opacity: 0; transform: translateY(9px); } }
 .dialog-head { display: flex; justify-content: space-between; align-items: start; margin-bottom: 11px; }
 .dialog-tile { width: 44px; height: 44px; }
 .icon-button { width: 40px; padding: 0; }
-#pair-title { font-size: 1.62rem; line-height: 1.22; letter-spacing: -.035em; }
-#pair-title:focus { outline: none; }
+.pair-modal h2 { font-size: 1.62rem; line-height: 1.22; letter-spacing: -.035em; }
+.pair-modal h2:focus { outline: none; }
 .pair-message { color: var(--soft); margin: 6px 0 15px; font-size: .92rem; overflow-wrap: anywhere; }
 .dialog-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 13px; }
 .dialog-foot { display: flex; justify-content: space-between; align-items: center; gap: 6px; border-top: 1px solid var(--line); margin-top: 15px; padding-top: 8px; color: var(--soft); font-size: .78rem; }
@@ -209,11 +209,33 @@ button .icon, .action-link .icon { width: 16px; height: 16px; }
 #manual-form { margin-top: 12px; padding-top: 11px; border-top: 1px solid var(--line); }
 #manual form label { align-self: center; }
 #copy-manual { margin-top: 8px; }
+.scan-preview {
+  position: relative; width: 100%; aspect-ratio: 4 / 3; max-height: 265px; overflow: hidden;
+  border-radius: 14px; background: #111b2c;
+}
+.scan-preview video { display: block; width: 100%; height: 100%; object-fit: contain; }
+.scan-frame {
+  position: absolute; pointer-events: none; width: min(62%, 210px); aspect-ratio: 1;
+  top: 50%; left: 50%; transform: translate(-50%, -50%); filter: drop-shadow(0 1px 1px #09172b);
+  background:
+    linear-gradient(#d9ecff,#d9ecff) left top / 24px 2px no-repeat,
+    linear-gradient(#d9ecff,#d9ecff) left top / 2px 24px no-repeat,
+    linear-gradient(#d9ecff,#d9ecff) right top / 24px 2px no-repeat,
+    linear-gradient(#d9ecff,#d9ecff) right top / 2px 24px no-repeat,
+    linear-gradient(#d9ecff,#d9ecff) left bottom / 24px 2px no-repeat,
+    linear-gradient(#d9ecff,#d9ecff) left bottom / 2px 24px no-repeat,
+    linear-gradient(#d9ecff,#d9ecff) right bottom / 24px 2px no-repeat,
+    linear-gradient(#d9ecff,#d9ecff) right bottom / 2px 24px no-repeat;
+}
+.scan-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.scan-actions .flat { margin-inline-start: auto; }
+.scan-privacy { display: flex; align-items: center; gap: 6px; color: var(--soft); font-size: .79rem; margin-top: 12px; }
+.scan-privacy .icon { width: 15px; height: 15px; }
 .pair-progress { height: 5px; border-radius: 5px; background: var(--tint); overflow: hidden; }
 .pair-progress::before { content: ""; display: block; width: 35%; height: 100%; background: var(--accent); border-radius: inherit; animation: pair-progress 1.25s ease-in-out infinite alternate; }
 @keyframes pair-progress { to { transform: translateX(185%); } }
 @media (prefers-reduced-motion: reduce) {
-  #pair-dialog[open], .pair-progress::before { animation: none; }
+  .pair-modal[open], .pair-progress::before { animation: none; }
   .pair-option { transition: none; }
 }
 #incoming-link { display: inline-block; margin-top: 9px; }
@@ -337,7 +359,7 @@ footer a .icon { width: 13px; height: 13px; }
   .intro { padding: 19px 19px 21px; }
   .intro p { font-size: .87rem; }
   .intro h1 { font-size: clamp(1.85rem,8.6vw,2.5rem); }
-  #pair-dialog { padding: 18px; }
+  .pair-modal { padding: 18px; }
   #ticket { gap: 10px 13px; }
   #qr { width: clamp(88px,29vw,132px); height: clamp(88px,29vw,132px); }
   .ticket-actions { justify-content: stretch; }

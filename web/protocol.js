@@ -17,11 +17,26 @@ export function pairingTarget(value, base) {
   if (codePattern.test(code)) return { code };
   const matches = Array.from(input.matchAll(/(?:^|[^a-z0-9:/%?=+._@-])(https?:\/\/[^\s<>()\[\]{}"'“”‘’〈〉《》，。；！？、]+)/gi),m=>m[1]);
   if (matches.length !== 1) throw new Error("请输入 8 位配对码，或粘贴一条完整的 CampusLink 链接。");
-  const url = new URL(matches[0].replace(/[.,;]+$/,""));
+  return readPairingLink(new URL(matches[0].replace(/[.,;]+$/,"")),base);
+}
+
+export function scannedPairingTarget(value, base) {
+  let url;
+  try { url = new URL(value.trim()); }
+  catch { throw new Error("这不是 CampusLink 配对二维码。"); }
+  if (!/^#(?:code|invite)=/.test(url.hash) || url.href.length > 46000)
+    throw new Error("这不是 CampusLink 配对二维码。");
+  const target = readPairingLink(url,base);
+  if (target.invite?.type === "answer")
+    throw new Error("这是离线应答，请交给创建离线邀请的设备。");
+  return target;
+}
+
+function readPairingLink(url, base) {
   const here = new URL("./",base);
   const official = url.origin === "https://icebearhound.github.io" && url.pathname === "/CampusLink/";
   if (!(official || url.origin === here.origin && url.pathname === here.pathname) || url.username || url.password || url.search)
-    throw new Error("请粘贴 CampusLink 的配对链接。");
+    throw new Error("请使用 CampusLink 的配对链接。");
   if (url.hash.startsWith("#code=") && codePattern.test(url.hash.slice(6))) return { code:url.hash.slice(6) };
   const invite = parseInvite(url.href);
   if (!invite) throw new Error("邀请无效或已过期，请让对方重新发送。");

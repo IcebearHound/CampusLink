@@ -2,6 +2,7 @@ import qrcode from "qrcode-generator";
 import { setupWebInstall } from "./install.js";
 import { icon } from "./icons.js";
 import { Pairing } from "./pairing.js";
+import { pairingScanner } from "./qr-scanner.js";
 import { cleanName, codePattern, maxFile, packFolder, pairingTarget, parseInvite } from "./protocol.js";
 import { droppedFiles, listFiles, localPath, removeFile, saveFile } from "./workspace.js";
 import { bytes, Transfers } from "./transfers.js";
@@ -81,6 +82,16 @@ function openJoin(value = "", hint = "") {
   targetHint(hint);
   renderPair("join","加入配对","输入另一台设备上的配对码，或粘贴对方发来的链接。","enter",["join-form"]);
 }
+// iPad can identify as macOS; its touch capability still exposes the scanner.
+const touch = navigator.maxTouchPoints > 0 || matchMedia("(any-pointer: coarse)").matches;
+hidden("scan-open",Boolean(desktop) || !touch);
+const closeScanner = pairingScanner({
+  onFound(target) {
+    if (target.code) openJoin(target.code,"已识别配对码。确认来源后加入。");
+    else openJoin(target.link,"来自「" + target.invite.name + "」的离线邀请。确认来源后加入。");
+  },
+  onManual:() => openJoin()
+});
 const pairing = new Pairing({
   live: pairLive,
   reset(message, wasConnected) {
@@ -104,7 +115,7 @@ const pairing = new Pairing({
     paint();
   },
   ticket(code, link, expires) {
-    renderPair("ticket","邀请另一台设备","让对方用手机相机扫码，或在 CampusLink 中输入配对码。","qr",["ticket","dialog-foot"]);
+    renderPair("ticket","邀请另一台设备","让对方在手机网页点「扫码加入」，或在 CampusLink 中输入配对码。","qr",["ticket","dialog-foot"]);
     ticketLink = link;
     text("ticket-code",code);
     const qr = qrcode(0,"M");
@@ -493,6 +504,7 @@ window.addEventListener("drop",e => { if (e.dataTransfer.types.includes("Files")
 handle("clear-history",() => transfers.clear());
 
 function receiveInvite(url) {
+  if ($("scan-dialog").open) closeScanner();
   const hash = url.hash.slice(1);
   const invite = hash.startsWith("invite=") ? parseInvite(url.href) : null;
   if (invite?.type === "answer" && pairing.active?.mode === "manual-host" && pairing.active.id === invite.id) {

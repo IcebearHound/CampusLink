@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import { addressFamily, description, fileName, hashBlob, inviteUrl, pairingTarget, parseInvite, windowBytes } from "../protocol.js";
+import { addressFamily, description, fileName, hashBlob, inviteUrl, pairingTarget, parseInvite, scannedPairingTarget, windowBytes } from "../protocol.js";
 import { Transfers } from "../transfers.js";
 import { ClipboardLink } from "../clipboard-link.js";
 
@@ -43,6 +43,19 @@ test("one field distinguishes codes, universal links and unsupported Windows-onl
   assert.throws(()=>pairingTarget("campuslink://pair/example",base),/8 位配对码/);
   assert.throws(()=>pairingTarget("https://icebearhound.github.io.evil.test/CampusLink/#code=0123ABCD",base),/CampusLink/);
   assert.throws(()=>pairingTarget(base+"#code=0123ABCD "+link,base),/一条/);
+});
+test("scanner accepts only direct CampusLink QR invitations", () => {
+  const base = "https://icebearhound.github.io/CampusLink/";
+  const code = base + "#code=0123ABCD";
+  assert.deepEqual(scannedPairingTarget(code,base),{code:"0123ABCD"});
+  const offer = {v:1,id:crypto.randomUUID(),name:"工作电脑",type:"offer",sdp,expires:Date.now()+300000};
+  const link = inviteUrl(base,offer);
+  assert.deepEqual(scannedPairingTarget(link,base),{invite:offer,link});
+  assert.throws(() => scannedPairingTarget(inviteUrl(base,{...offer,type:"answer"}),base),/离线应答/);
+  assert.throws(() => scannedPairingTarget(inviteUrl(base,{...offer,expires:Date.now()-1}),base),/过期/);
+  for (const value of ["0123ABCD", "说明 " + code, code.replace("github.io","github.io.example.net"),
+    base + "?forward=1#code=0123ABCD", base + "#scan=old", "https://user@icebearhound.github.io/CampusLink/#code=0123ABCD"])
+    assert.throws(() => scannedPairingTarget(value,base),/CampusLink/);
 });
 test("link preserves SDP, validates expiry and does not classify hidden IP addresses", () => {
   const data = {v:1,id:crypto.randomUUID(),name:"手机",type:"offer",sdp,expires:Date.now()+300000};

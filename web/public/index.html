@@ -58,6 +58,7 @@
         <div id="pair-form">
           <div class="pair-options">
             <button type="button" class="pair-option featured" id="create"><span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-qr"/></svg></span><span class="option-copy"><strong>创建配对</strong><small>让对方扫码，或分享配对码和链接</small></span><svg class="icon option-arrow" aria-hidden="true"><use href="#i-arrow"/></svg></button>
+            <button type="button" class="pair-option" id="scan-open" hidden aria-haspopup="dialog"><span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-scan"/></svg></span><span class="option-copy"><strong>扫码加入</strong><small>用手机扫描对方的配对二维码</small></span><svg class="icon option-arrow" aria-hidden="true"><use href="#i-arrow"/></svg></button>
             <button type="button" class="pair-option" id="join-open"><span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-enter"/></svg></span><span class="option-copy"><strong>加入配对</strong><small>输入对方的配对码，或粘贴链接</small></span><svg class="icon option-arrow" aria-hidden="true"><use href="#i-arrow"/></svg></button>
           </div>
           <div class="pair-meta">
@@ -157,7 +158,7 @@
       </div>
     </details>
   </main>
-  <dialog id="pair-dialog" aria-labelledby="pair-title" aria-describedby="pair-message">
+  <dialog class="pair-modal" id="pair-dialog" aria-labelledby="pair-title" aria-describedby="pair-message">
     <div class="dialog-head">
       <span class="tile dialog-tile"><svg class="icon" aria-hidden="true"><use id="pair-icon" href="#i-qr"/></svg></span>
       <button class="flat icon-button" id="close-pair" type="button" aria-label="关闭配对弹窗"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
@@ -196,6 +197,27 @@
     <p id="dialog-error" class="error" role="alert" hidden></p>
     <p id="pair-feedback" class="notice" role="status"></p>
     <div class="dialog-foot" id="dialog-foot" hidden><span><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>只向你信任的人分享邀请</span><button type="button" id="cancel-pair" class="flat">取消配对</button></div>
+  </dialog>
+  <dialog class="pair-modal" id="scan-dialog" aria-labelledby="scan-title" aria-describedby="scan-intro">
+    <div class="dialog-head">
+      <span class="tile dialog-tile"><svg class="icon" aria-hidden="true"><use href="#i-scan"/></svg></span>
+      <button class="flat icon-button" id="close-scan" type="button" aria-label="关闭扫码"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+    </div>
+    <h2 id="scan-title" tabindex="-1">扫描配对二维码</h2>
+    <p class="pair-message" id="scan-intro">扫描对方「创建配对」里显示的二维码。</p>
+    <div id="scan-preview" class="scan-preview">
+      <video id="scan-video" autoplay muted playsinline aria-hidden="true" hidden></video>
+      <div class="scan-frame" aria-hidden="true"></div>
+    </div>
+    <p class="notice" id="scan-status" role="status"></p>
+    <p class="error" id="scan-error" role="alert" hidden></p>
+    <div class="scan-actions">
+      <button type="button" id="scan-retry" hidden><svg class="icon" aria-hidden="true"><use href="#i-scan"/></svg>开启相机</button>
+      <button type="button" id="scan-photo"><svg class="icon" aria-hidden="true"><use href="#i-photo"/></svg>从相册选图</button>
+      <button type="button" id="scan-manual" class="flat">手动输入</button>
+    </div>
+    <input type="file" id="scan-file" accept="image/*" aria-label="选择二维码图片" hidden>
+    <p class="scan-privacy"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>仅在手机本地识别，不上传影像</p>
   </dialog>
   <footer class="wrap"><span>CampusLink <span class="version">__VERSION__</span></span><a href="https://github.com/IcebearHound/CampusLink">GitHub <span aria-hidden="true">↗</span></a></footer>
 </body>
