@@ -63,7 +63,7 @@
    </ControlTemplate></Setter.Value></Setter>
   </Style>
  </Window.Resources>
- <Border CornerRadius="17" Background="{DynamicResource Bg}" BorderBrush="{DynamicResource Line}" BorderThickness="1">
+ <Border CornerRadius="{StaticResource PopupCornerRadius}" Background="{DynamicResource Bg}" BorderBrush="{DynamicResource Line}" BorderThickness="1">
   <Grid Margin="15,11,15,13">
    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
    <Border Background="Transparent" MouseLeftButtonDown="MoveWidget">

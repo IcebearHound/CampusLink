@@ -290,14 +290,9 @@ internal sealed class RemoteDesktop : IDisposable
             Accept(s,display,grant?.Control==true,remember:false);
             return;
         }
-        var window = s.Window = NewHostWindow("远程协助请求");
-        window.Width=444;
-        window.WindowStartupLocation=WindowStartupLocation.CenterScreen;
-        window.WindowStyle=WindowStyle.ToolWindow;
-        window.ResizeMode=ResizeMode.NoResize;
-        var body=new StackPanel { Margin=new(20),MaxWidth=406 };
+        var window = s.Window = NewHostWindow("远程协助请求",444);
+        var body=new StackPanel { Margin=new(20,8,20,20) };
         window.Content=body;
-        Heading(body,"远程协助请求");
         Caption(body,"「"+peer.Name+"」想查看你的屏幕。只同意你信任的设备，开始前先关闭敏感内容。");
         if (peer.Clipboard is not null) Caption(body,"开始共享后，两端新复制的文本和图片会在远程期间自动同步。");
         var picker=new ComboBox { Margin=new(0,12,0,10) };
@@ -336,9 +331,10 @@ internal sealed class RemoteDesktop : IDisposable
         if (session!=s || s.Phase!=Phase.Approval) return;
         if (!DesktopInputTarget.IsInteractiveDesktop()) { End(s,"当前桌面不可共享。",decline:true); return; }
         var approval=s.Window;
-        var window=s.Window=NewHostWindow("正在共享 · CampusLink");
-        window.Width=334;
+        var window=s.Window=NewHostWindow("正在共享 · CampusLink",334);
+        window.WindowStartupLocation=WindowStartupLocation.Manual;
         window.ShowActivated=false;
+        window.ShowInTaskbar=true;
         window.ResizeMode=ResizeMode.CanMinimize;
         window.Left=SystemParameters.WorkArea.Right-window.Width-16;
         window.Top=SystemParameters.WorkArea.Top+16;
@@ -385,8 +381,7 @@ internal sealed class RemoteDesktop : IDisposable
             info.Children.Add(hint);
         }
         body.Children.Add(info);
-        var panel=new Border { Padding=new(12,8,12,8),Child=body };
-        panel.SetResourceReference(Border.BackgroundProperty,"Panel");
+        var panel=new Border { Padding=new(18,4,14,12),Child=body };
         window.Content=panel;
         window.Show();  // Remains available from the taskbar, even if the main window is hidden.
 
@@ -425,14 +420,8 @@ internal sealed class RemoteDesktop : IDisposable
         { End(s,ex is IOException ? ex.Message : "屏幕采集已中断。"); }
     }
 
-    private Window NewHostWindow(string title)
-    {
-        var w=new Window { Title=title,Icon=main.Icon,Topmost=true,SizeToContent=SizeToContent.Height };
-        w.SetResourceReference(Window.BackgroundProperty,"Panel");
-        w.SetResourceReference(Window.ForegroundProperty,"Ink");
-        w.SetResourceReference(Window.FontFamilyProperty,"BodyFont");
-        return w;
-    }
+    private Window NewHostWindow(string title,double width) => new PopupWindow(title,width)
+    { Icon=main.Icon, Topmost=true, CloseOnEscape=false };
 
     private void MinimizeOnClose(Session s,Window window)
     {
@@ -448,8 +437,6 @@ internal sealed class RemoteDesktop : IDisposable
         };
     }
 
-    private static void Heading(Panel panel,string text) =>
-        panel.Children.Add(new TextBlock { Text=text,FontSize=19,FontWeight=FontWeights.SemiBold,TextWrapping=TextWrapping.Wrap });
     private static void Caption(Panel panel,string text)
     {
         var label=new TextBlock { Text=text,TextWrapping=TextWrapping.Wrap,Margin=new(0,7,0,4) };

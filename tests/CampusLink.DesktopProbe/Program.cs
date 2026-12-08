@@ -33,6 +33,7 @@ internal static class Program
             {
                 using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(40));
                 if (args.FirstOrDefault()=="--known-settings") await KnownSettingsProbe.RunAsync(args.ElementAtOrDefault(1),limit.Token);
+                else if (args.FirstOrDefault()=="--popups") await PopupProbe.RunAsync(args.ElementAtOrDefault(1),limit.Token);
                 else if (args.FirstOrDefault()=="--motion-bench") await DesktopMotionProbe.RunAsync(limit.Token);
                 else await TestAsync(args.FirstOrDefault(arg=>arg!="--status-only"),args.Contains("--status-only"),limit.Token);
                 app.Shutdown(0);

@@ -42,6 +42,8 @@ internal sealed class DesktopViewer : Window
         Width = 360;
         SizeToContent = SizeToContent.Height;
         ResizeMode = ResizeMode.CanMinimize;
+        ShowInTaskbar = true;
+        PopupWindow.ApplyChrome(this);
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         SetResourceReference(BackgroundProperty,"Panel");
         SetResourceReference(ForegroundProperty,"Ink");
@@ -199,6 +201,7 @@ internal sealed class DesktopViewer : Window
             workArea=new Rect(transform.Transform(new Point(area.Left,area.Top)),transform.Transform(new Point(area.Right,area.Bottom)));
         }
         double centerX=Left+ActualWidth/2, centerY=Top+ActualHeight/2;
+        ClearValue(StyleProperty); // Restore native resize and fullscreen chrome once video opens.
         MaxWidth=workArea.Width;
         MaxHeight=workArea.Height;
         MinWidth=Math.Min(530,MaxWidth);

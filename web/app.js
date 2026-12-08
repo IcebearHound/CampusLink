@@ -1,6 +1,7 @@
 import qrcode from "qrcode-generator";
 import { setupWebInstall } from "./install.js";
 import { icon } from "./icons.js";
+import { confirmAction } from "./confirm.js";
 import { Pairing } from "./pairing.js";
 import { pairingScanner } from "./qr-scanner.js";
 import { cleanName, codePattern, confirmationBytes, inviteUrl, largeClipboard, maxFile, packFolder, pairingTarget, parseInvite } from "./protocol.js";
@@ -632,7 +633,7 @@ function scheduleWorkspace() {
       if (usablePeers().length) addButton(actions,"发送…",e=>openRoomSend([file],e.currentTarget));
       else if (connected) addButton(actions,"发送",() => sendWorkspace([file],transfers.link).catch(e => note(e.message)));
       addButton(actions,"移除",async () => {
-        if (!window.confirm("从本机工作区移除「" + file.path + "」？")) return;
+        if (!await confirmAction("移除文件？", "从本机工作区移除「" + file.path + "」。", "移除")) return;
         try {
           await removeFile(file);
           workspace.delete(file.pathKey);

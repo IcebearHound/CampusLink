@@ -113,7 +113,7 @@ internal static class ProtectedMaintenance
         try { await parent.WaitForExitAsync(exit.Token); }
         catch (OperationCanceledException)
         {
-            MessageBox.Show("CampusLink 未能退出，未替换任何程序文件。", "CampusLink 更新");
+            PopupWindow.Notice("CampusLink 更新", "CampusLink 未能退出，未替换任何程序文件。");
             return;
         }
         await writer.WriteLineAsync("apply");
@@ -142,7 +142,7 @@ internal static class ProtectedMaintenance
             if (command == "restored" && !File.Exists(ws.Journal))
             {
                 StartDesktop(ws, profile).Dispose();
-                MessageBox.Show("更新未完成，已恢复原版本。", "CampusLink 更新");
+                PopupWindow.Notice("CampusLink 更新", "更新未完成，已恢复原版本。");
                 return;
             }
             ShowRecovery(ws);
@@ -333,7 +333,7 @@ internal static class ProtectedMaintenance
     }
 
     private static void ShowRecovery(PortableWorkspace ws) =>
-        MessageBox.Show($"更新中断。请保留此更新目录供恢复：\n{ws.Root}", "CampusLink 更新恢复");
+        PopupWindow.Notice("CampusLink 更新恢复", $"更新中断。请保留此更新目录供恢复：\n{ws.Root}");
 
     internal static bool Valid(string raw, string operation, out Version version)
     {

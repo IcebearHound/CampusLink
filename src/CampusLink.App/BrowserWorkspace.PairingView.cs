@@ -115,16 +115,8 @@ internal sealed partial class BrowserWorkspace
         dialogScene=scene;
         if(dialog is null)
         {
-            var window=dialog=new Window
-            {
-                Owner=main, Title="CampusLink · 配对设备", Icon=main.Icon, ShowInTaskbar=false,
-                WindowStartupLocation=WindowStartupLocation.CenterOwner, ResizeMode=ResizeMode.NoResize, WindowStyle=WindowStyle.None,
-                SizeToContent=SizeToContent.Height, Width=480, FontFamily=main.FontFamily,
-                MaxHeight=SystemParameters.WorkArea.Height-28
-            };
-            window.SetResourceReference(Window.BackgroundProperty,"Panel");
-            window.SetResourceReference(Window.ForegroundProperty,"Ink");
-            window.PreviewKeyDown+=(_,e)=> { if(e.Key==Key.Escape) { e.Handled=true; window.Close(); } };
+            var window=dialog=new PopupWindow("CampusLink · 配对设备",480,main)
+            { MaxHeight=SystemParameters.WorkArea.Height-28 };
             window.Closed+=(_,_)=>{
                 if(dialog!=window) return;
                 dialog=null;
@@ -135,23 +127,11 @@ internal sealed partial class BrowserWorkspace
             };
             _=main.Dispatcher.BeginInvoke(() => { if(dialog==window && !closed) window.ShowDialog(); });
         }
-        var frame=new StackPanel { Margin=new(24,22,24,16) };
-        var surface=new Border { BorderThickness=new(1),Child=new ScrollViewer { Content=frame,VerticalScrollBarVisibility=ScrollBarVisibility.Auto } };
-        surface.SetResourceReference(Border.BorderBrushProperty,"Line");
-        dialog.Content=surface;
-        var header=new DockPanel { LastChildFill=true, Background=Brushes.Transparent };
-        var close=new Button { Width=34,Height=34,Padding=new(5),VerticalAlignment=VerticalAlignment.Top,Content=Icon("close",15) };
-        ((Glyph)close.Content).SetResourceReference(Control.ForegroundProperty,"Soft");
-        close.SetResourceReference(FrameworkElement.StyleProperty,"Quiet");
-        AutomationProperties.SetName(close,"关闭配对弹窗");
-        close.Click+=(_,_)=>CloseDialog();
-        DockPanel.SetDock(close,Dock.Right);
-        header.Children.Add(close);
+        var frame=new StackPanel { Margin=new(24,10,24,16) };
+        dialog.Content=new ScrollViewer { Content=frame,VerticalScrollBarVisibility=ScrollBarVisibility.Auto };
         var badge=IconTile(icon,43);
         badge.HorizontalAlignment=HorizontalAlignment.Left;
-        header.Children.Add(badge);
-        header.MouseLeftButtonDown+=(_,e)=>{ if(e.LeftButton==MouseButtonState.Pressed) dialog?.DragMove(); };
-        frame.Children.Add(header);
+        frame.Children.Add(badge);
         var heading=new TextBlock { Text=title,FontSize=23,FontWeight=FontWeights.SemiBold,Margin=new(0,10,0,0),Focusable=true };
         AutomationProperties.SetHeadingLevel(heading,AutomationHeadingLevel.Level1);
         frame.Children.Add(heading);

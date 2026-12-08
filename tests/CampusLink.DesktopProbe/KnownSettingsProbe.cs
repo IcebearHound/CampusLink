@@ -50,7 +50,7 @@ internal static class KnownSettingsProbe
             {
                 await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
                 var image=new RenderTargetBitmap((int)dialog.ActualWidth,(int)dialog.ActualHeight,96,96,PixelFormats.Pbgra32);
-                image.Render((Visual)dialog.Content);
+                image.Render(dialog);
                 var png=new PngBitmapEncoder();
                 png.Frames.Add(BitmapFrame.Create(image));
                 using var output=File.Create(capture);

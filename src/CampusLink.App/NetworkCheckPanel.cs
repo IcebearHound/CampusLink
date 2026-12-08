@@ -169,8 +169,9 @@ internal sealed class NetworkCheckPanel : StackPanel
             ShowFeedback("请先结束配对或断开设备，再续租，以免连接中断。");
             return;
         }
-        if (MessageBox.Show(Window.GetWindow(this), $"修复「{chosen.Name}」的 DHCPv6？\n\n先尝试续租；若仍无可用公网 IPv6，会释放此网卡的旧租约并重新申请，最多申请三次。Windows 将请求授权，连接可能短暂中断。",
-            "修复 DHCPv6", MessageBoxButton.OKCancel, MessageBoxImage.Question, MessageBoxResult.Cancel) != MessageBoxResult.OK) return;
+        if (!PopupWindow.Confirm(Window.GetWindow(this), "修复 DHCPv6",
+            $"修复「{chosen.Name}」的 DHCPv6？\n\n先尝试续租；若仍无可用公网 IPv6，会释放此网卡的旧租约并重新申请，最多申请三次。Windows 将请求授权，连接可能短暂中断。",
+            "修复 DHCPv6")) return;
         repairing = true;
         Result = null;
         Busy(true);

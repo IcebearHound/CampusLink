@@ -215,12 +215,10 @@ public partial class MainWindow
 
     private void ShowClipboardText(ClipboardRecord item)
     {
-        var text = new TextBox { Margin = new(20), Text = Encoding.UTF8.GetString(item.Bytes), IsReadOnly = true, TextWrapping = TextWrapping.Wrap,
+        var text = new TextBox { Margin = new(20,8,20,20), Text = Encoding.UTF8.GetString(item.Bytes), IsReadOnly = true, TextWrapping = TextWrapping.Wrap,
             AcceptsReturn = true, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         AutomationProperties.SetName(text,"完整剪贴板文本");
-        var window = new Window { Owner = this, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            Width = 610, Height = 420, Title = "剪贴板内容", FontFamily = FontFamily, Content = text };
-        window.SetResourceReference(BackgroundProperty,"Panel");
+        var window = new PopupWindow("剪贴板内容", 610, this) { Height = 420, SizeToContent = SizeToContent.Manual, Content = text };
         window.ShowDialog();
     }
 }

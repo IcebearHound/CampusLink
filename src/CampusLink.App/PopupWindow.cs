@@ -1,0 +1,74 @@
+namespace CampusLink.App;
+
+/// <summary>The shared frame for CampusLink-owned dialogs and small floating windows.</summary>
+internal sealed class PopupWindow : Window
+{
+    internal PopupWindow(string title, double width, Window? owner = null)
+    {
+        Title = title;
+        Width = width;
+        if (owner is not null)
+        {
+            Owner = owner;
+            Icon = owner.Icon;
+            Topmost = owner.Topmost;
+        }
+        WindowStartupLocation = owner is null ? WindowStartupLocation.CenterScreen : WindowStartupLocation.CenterOwner;
+        ApplyChrome(this);
+    }
+
+    internal static void ApplyChrome(Window window)
+    {
+        window.SetResourceReference(StyleProperty, "PopupWindow");
+        window.CommandBindings.Add(new CommandBinding(SystemCommands.CloseWindowCommand, (_, _) => window.Close()));
+        window.CommandBindings.Add(new CommandBinding(SystemCommands.MinimizeWindowCommand, (_, _) => window.WindowState = WindowState.Minimized));
+    }
+
+    internal bool CloseOnEscape { get; init; } = true;
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        if (e.Handled || e.Key != Key.Escape || !CloseOnEscape) return;
+        e.Handled = true;
+        Close();
+    }
+
+    internal static void Notice(string title, string detail) => Message(null, title, detail, null);
+
+    internal static bool Confirm(Window? owner, string title, string detail, string action) =>
+        Message(owner, title, detail, action);
+
+    private static bool Message(Window? owner, string title, string detail, string? action)
+    {
+        var window = new PopupWindow(title, 465, owner);
+        var body = new DockPanel { Margin = new(22,8,22,20) };
+        window.Content = body;
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
+            Margin = new(0,16,0,0) };
+        DockPanel.SetDock(buttons, Dock.Bottom);
+        body.Children.Add(buttons);
+
+        var dismiss = new Button { Content = action is null ? "确定" : "取消", IsDefault = true, IsCancel = true };
+        dismiss.Click += (_, _) => window.DialogResult = false;
+        buttons.Children.Add(dismiss);
+        if (action is not null)
+        {
+            var accept = new Button { Content = action, Margin = new(8,0,0,0) };
+            accept.SetResourceReference(StyleProperty, "Primary");
+            accept.Click += (_, _) => window.DialogResult = true;
+            buttons.Children.Add(accept);
+        }
+
+        var message = new TextBox
+        {
+            Text = detail, TextWrapping = TextWrapping.Wrap, IsReadOnly = true, Background = System.Windows.Media.Brushes.Transparent,
+            BorderThickness = new(0), Padding = new(0), MinHeight = 0, MaxHeight = 260, VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+        };
+        message.SetResourceReference(ForegroundProperty, "Soft");
+        System.Windows.Automation.AutomationProperties.SetName(message, "提示内容");
+        body.Children.Add(message);
+        window.Loaded += (_, _) => dismiss.Focus();
+        return window.ShowDialog() == true;
+    }
+}

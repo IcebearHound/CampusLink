@@ -179,7 +179,7 @@
       </div>
     </details>
   </main>
-  <dialog class="pair-modal" id="pair-dialog" aria-labelledby="pair-title" aria-describedby="pair-message">
+  <dialog class="modal" id="pair-dialog" aria-labelledby="pair-title" aria-describedby="pair-message">
     <div class="dialog-head">
       <span class="tile dialog-tile"><svg class="icon" aria-hidden="true"><use id="pair-icon" href="#i-qr"/></svg></span>
       <button class="flat icon-button" id="close-pair" type="button" aria-label="关闭配对弹窗"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
@@ -223,7 +223,7 @@
     <button type="button" id="pair-debug" class="flat pairing-debug" aria-haspopup="dialog" hidden>查看配对诊断</button>
     <div class="dialog-foot" id="dialog-foot" hidden><span><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>只向你信任的人分享邀请</span><button type="button" id="cancel-pair" class="flat">取消配对</button></div>
   </dialog>
-  <dialog class="pair-modal" id="clip-consent" aria-labelledby="clip-consent-title" aria-describedby="clip-consent-message">
+  <dialog class="modal" id="clip-consent" aria-labelledby="clip-consent-title" aria-describedby="clip-consent-message">
     <div class="dialog-head">
       <span class="tile dialog-tile"><svg class="icon" aria-hidden="true"><use href="#i-clipboard"/></svg></span>
     </div>
@@ -234,7 +234,7 @@
       <button type="button" id="clip-accept" class="primary">同意绑定</button>
     </div>
   </dialog>
-  <dialog class="pair-modal" id="diagnostics-dialog" aria-labelledby="diagnostics-title" aria-describedby="diagnostics-intro">
+  <dialog class="modal" id="diagnostics-dialog" aria-labelledby="diagnostics-title" aria-describedby="diagnostics-intro">
     <div class="dialog-head">
       <span class="tile dialog-tile"><svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg></span>
       <button type="button" class="flat icon-button" id="close-diagnostics" aria-label="关闭诊断报告"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
@@ -246,7 +246,7 @@
     <p id="diagnostics-feedback" class="notice" role="status"></p>
     <div class="dialog-actions"><button type="button" id="copy-diagnostics" class="primary"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg>复制诊断报告</button></div>
   </dialog>
-  <dialog class="pair-modal" id="scan-dialog" aria-labelledby="scan-title" aria-describedby="scan-intro">
+  <dialog class="modal" id="scan-dialog" aria-labelledby="scan-title" aria-describedby="scan-intro">
     <div class="dialog-head">
       <span class="tile dialog-tile"><svg class="icon" aria-hidden="true"><use href="#i-scan"/></svg></span>
       <button class="flat icon-button" id="close-scan" type="button" aria-label="关闭扫码"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
@@ -268,7 +268,7 @@
     <p class="scan-privacy"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>仅在手机本地识别，不上传影像</p>
   </dialog>
   <footer class="wrap"><span>CampusLink <span class="version">__VERSION__</span></span><a href="https://github.com/IcebearHound/CampusLink">GitHub <span aria-hidden="true">↗</span></a></footer>
-<dialog id="room-send" class="pair-modal" aria-labelledby="room-send-title">
+<dialog id="room-send" class="modal" aria-labelledby="room-send-title">
   <h2 id="room-send-title">发送文件</h2><p id="room-send-count" class="pair-message"></p>
   <label class="room-recipient">发送给<select id="room-send-peers" aria-label="发送给"></select></label>
   <div class="dialog-actions">
@@ -276,5 +276,16 @@
     <button type="button" class="primary" id="room-send-confirm">发送</button>
   </div>
 </dialog>
+  <dialog class="modal confirm-modal" id="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-message">
+    <div class="dialog-head">
+      <span class="tile dialog-tile"><svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg></span>
+    </div>
+    <h2 id="confirm-title"></h2>
+    <p id="confirm-message" class="pair-message"></p>
+    <form method="dialog" class="dialog-actions">
+      <button type="submit" value="cancel" autofocus>取消</button>
+      <button type="submit" value="confirm" class="primary" id="confirm-action"></button>
+    </form>
+  </dialog>
 </body>
 </html>
