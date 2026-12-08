@@ -20,12 +20,16 @@ internal sealed partial class RemoteDesktop
     {
         if (kind==DesktopMessage.Features)
         {
-            if (s.Phase==Phase.Viewing && body.Length==1 && s.Peer.WakeOffered is null)
+            if (s.Phase==Phase.Viewing && body.Length==1 && !s.FeaturesReceived)
             {
+                s.FeaturesReceived=true;
                 s.Clipboard=(body.Span[0]&1)!=0 && s.Peer.Clipboard is not null;
                 s.Workspace=(body.Span[0]&2)!=0;
-                s.Peer.WakeOffered=(body.Span[0]&4)!=0;
-                s.Peer.WakeChanged?.Invoke(s.Peer.WakeOffered.Value);
+                if ((body.Span[0]&8)!=0)
+                {
+                    s.Peer.WakeOffered=(body.Span[0]&4)!=0;
+                    s.Peer.WakeChanged?.Invoke(s.Peer.WakeOffered.Value);
+                }
                 if (!s.Clipboard) SetClipboardSession(s,false);
                 s.Viewer?.Features(s.Clipboard,s.Workspace);
             }

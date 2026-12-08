@@ -53,7 +53,6 @@ internal sealed partial class BrowserWorkspace
             items.FirstOrDefault(d=>d.Device.Mailbox==current.Peer.Mailbox) is { } active)
         {
             TrustToggle(trustCurrent,active);
-            Caption(trustCurrent,"允许这台设备在 CampusLink 运行时重新连接；不授予远程控制权限。");
             Button(Actions(trustCurrent),"打开工作台",main.ShowWorkspaceAfterPairing,"arrow");
         }
         if (items.Count==0) Caption(card,"首次与另一台 Windows 电脑配对后，可以允许它自动重连。");
@@ -94,7 +93,11 @@ internal sealed partial class BrowserWorkspace
                 bool allow=toggle.IsChecked==true;
                 known.AllowAutomatic(item.Device.Mailbox,allow);
                 if (allow) StartKnownRelay();
-                else CancelIncoming(item.Device.Mailbox);
+                else
+                {
+                    CancelIncoming(item.Device.Mailbox);
+                    desktop.RevokeAutomatic(item.Device.Mailbox);
+                }
                 if (rememberedLink is { } live && live.Peer.Mailbox==item.Device.Mailbox)
                     transfers.SetReconnectPermission(live.Link,allow);
             }
@@ -102,6 +105,29 @@ internal sealed partial class BrowserWorkspace
             PaintKnownDevices();
         };
         root.Children.Add(toggle);
+
+        var remote=new CheckBox {Content="同时自动同意远程桌面（仅观看主屏幕）",IsChecked=item.AutoConnect && item.AutoDesktop,
+            IsEnabled=item.AutoConnect,Margin=new(22,3,0,4)};
+        System.Windows.Automation.AutomationProperties.SetName(remote,$"自动同意 {item.Device.Name} 的远程桌面请求（仅观看主屏幕）");
+        remote.Click+=(_,_) =>
+        {
+            try
+            {
+                bool allow=remote.IsChecked==true;
+                known.AllowAutomaticDesktop(item.Device.Mailbox,allow);
+                if (!allow) desktop.RevokeAutomatic(item.Device.Mailbox);
+                else if (rememberedLink is { } live && live.Peer.Mailbox==item.Device.Mailbox &&
+                    ReferenceEquals(live.Link,transfers.Connection) && desktopPeer is { } peer)
+                    // The user is explicitly granting permission to the device on this current one-to-one connection.
+                    peer.AutomaticIdentity=live.Peer;
+            }
+            catch (IOException ex) { main.ToastMessage(ex.Message); }
+            PaintKnownDevices();
+        };
+        root.Children.Add(remote);
+        if (item.AutoDesktop && rememberedLink is { } link && link.Peer.Mailbox==item.Device.Mailbox &&
+            ReferenceEquals(link.Link,transfers.Connection) && desktopPeer is { AutomaticIdentity:null })
+            Caption(root,"要在这次配对后启用远程免确认，请断开，再从下方的设备记录连接。");
     }
 
     private void CancelIncoming(string mailbox)
@@ -121,6 +147,7 @@ internal sealed partial class BrowserWorkspace
         {
             known.Forget(item.Device.Mailbox);
             CancelIncoming(item.Device.Mailbox);
+            desktop.RevokeAutomatic(item.Device.Mailbox);
             if (rememberedLink is { } live && live.Peer.Mailbox==item.Device.Mailbox)
             {
                 rememberedLink=null;

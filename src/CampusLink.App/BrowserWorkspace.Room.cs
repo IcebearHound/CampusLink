@@ -240,7 +240,7 @@ internal sealed partial class BrowserWorkspace
                 live.Received += (revision,kind,bytes) => main.Dispatcher.InvokeAsync(
                     () => main.ApplyBoundClipboard(live,revision,kind,bytes,p.Member.Name));
             }
-            p.Desktop=desktop.Track(p.Engine.Desktop,p.Member.Name,p.Engine.Clipboard,rtc.AddressFamilyLabel,
+            p.Desktop=desktop.Track(p.Engine.Desktop,p.Member.Name,p.Engine.Clipboard,route:rtc.AddressFamilyLabel,
                 offerFile:path=>SendToRoomPeers([main.SharedFiles.BrowseFile(path)],[p]));
             var family=rtc.AddressFamilyLabel();
             p.State=family is null ? "已直连" : family+" 直连";

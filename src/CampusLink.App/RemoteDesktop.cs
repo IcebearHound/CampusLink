@@ -15,7 +15,7 @@ namespace CampusLink.App;
 /// <summary>One locally authorized desktop session across both paired devices and mesh rooms.</summary>
 internal sealed partial class RemoteDesktop : IDisposable
 {
-    internal sealed class Peer(DesktopTransport wire,string name,Func<string?> route,BrowserClipboard? clipboard,Action<bool>? wakeChanged,Func<string,Task>? offerFile)
+    internal sealed class Peer(DesktopTransport wire,string name,Func<string?> route,BrowserClipboard? clipboard,Action<bool>? wakeChanged,Func<string,Task>? offerFile,KnownDevice? automaticIdentity)
     {
         public readonly DesktopTransport Wire = wire;
         public readonly string Name = name;
@@ -24,6 +24,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         public readonly Action<bool>? WakeChanged = wakeChanged;
         public bool? WakeOffered;
         public readonly Func<string,Task>? OfferFile=offerFile;
+        public KnownDevice? AutomaticIdentity=automaticIdentity;
         public long LastRequest;
     }
 
@@ -43,14 +44,15 @@ internal sealed partial class RemoteDesktop : IDisposable
         public readonly DesktopFrameReader Frames = new();
         public HwndSource? Source;
         public bool Hotkey, Control;
-        public string? VerifiedKey;
+        public string? VerifiedKey, AutomaticMailbox;
         public long LastProbe, LastWorkspaceRequest;
-        public bool Workspace, Clipboard;
+        public bool Workspace, Clipboard, FeaturesReceived;
     }
 
     private readonly Window main;
     private MainWindow? WorkspaceOwner => main as MainWindow;
     private readonly Action<string> notify;
+    private readonly Func<KnownDevice,bool>? allowAutomatic;
     internal DesktopTrustedDevices? Trusted { get; }
     internal event Action<Peer,bool>? ClipboardSessionChanged;
     private volatile Session? session;
@@ -58,19 +60,20 @@ internal sealed partial class RemoteDesktop : IDisposable
     private static readonly TimeSpan ConsentTime = TimeSpan.FromSeconds(30);
     private const int StopHotkey = 0x3a19;
 
-    internal RemoteDesktop(Window main,Action<string> notify,DesktopTrustedDevices? trusted=null)
+    internal RemoteDesktop(Window main,Action<string> notify,DesktopTrustedDevices? trusted=null,Func<KnownDevice,bool>? allowAutomatic=null)
     {
         this.main = main;
         this.notify = notify;
         Trusted=trusted;
+        this.allowAutomatic=allowAutomatic;
         SystemEvents.SessionSwitch += SessionSwitch;
         SystemEvents.DisplaySettingsChanged += DisplayChanged;
     }
 
-    internal Peer? Track(DesktopTransport? wire,string name,BrowserClipboard? clipboard=null,Func<string?>? route=null,Action<bool>? wakeChanged=null,Func<string,Task>? offerFile=null)
+    internal Peer? Track(DesktopTransport? wire,string name,BrowserClipboard? clipboard=null,KnownDevice? automaticIdentity=null,Func<string?>? route=null,Action<bool>? wakeChanged=null,Func<string,Task>? offerFile=null)
     {
         if (wire is null || wire.Closed.IsCancellationRequested) return null;
-        var peer = new Peer(wire,name,route ?? (()=>null),clipboard,wakeChanged,offerFile);
+        var peer = new Peer(wire,name,route ?? (()=>null),clipboard,wakeChanged,offerFile,automaticIdentity);
         _ = Task.Run(() => ReadAsync(peer));
         return peer;
     }
@@ -107,7 +110,7 @@ internal sealed partial class RemoteDesktop : IDisposable
             byte[]? proof=null;
             try { proof=Trusted?.Proof(s.Peer.Wire,s.Id); }
             catch (Exception ex) when (ex is IOException or System.Security.Cryptography.CryptographicException)
-            { notify("无法加载信任设备身份。本次需要对方手动同意。"); }
+            { notify("无法验证已保存的屏幕和键鼠授权，可能需要对方重新同意。"); }
             Send(s,DesktopMessage.Request,proof ?? []);
         }
         catch (Exception ex) when (ex is OperationCanceledException or TimeoutException or IOException)
@@ -277,7 +280,6 @@ internal sealed partial class RemoteDesktop : IDisposable
             if (s.Clipboard) SetClipboardSession(s,true);
             s.Viewer?.Accepted(s.Peer.Name,s.Control,s.Peer.Wire.SupportsTextInput);
             s.Viewer?.NetworkSample(s.Peer.Route(),null);
-            if (s.Clipboard) s.Viewer?.Features(clipboard:true,workspace:false);
         }
         else if (kind==DesktopMessage.Probe && s.Phase==Phase.Hosting && body.Length==8)
             TrySend(s.Peer,s.Id,DesktopMessage.ProbeReply,body.Span);
@@ -301,13 +303,21 @@ internal sealed partial class RemoteDesktop : IDisposable
         var s=session=new(peer,id,Phase.Approval) { VerifiedKey=key };
         var monitors=Forms.Screen.AllScreens;
         DesktopGrant? grant=null;
-        try { grant=Trusted?.Find(key); }
-        catch (IOException ex) { notify(ex.Message); }
-        if (grant is not null && monitors.FirstOrDefault(m=>DesktopInputTarget.MonitorIdentity(m)==grant.Display) is { } remembered &&
-            (!grant.Control || DesktopInputTarget.CanControl))
+        Forms.Screen? automaticScreen=null;
+        try
         {
+            grant=Trusted?.Find(key);
+            if (grant is null && peer.AutomaticIdentity is { } identity && allowAutomatic?.Invoke(identity)==true)
+                automaticScreen=monitors.FirstOrDefault(m=>m.Primary);
+        }
+        catch (IOException ex) { notify(ex.Message); }
+        var remembered=grant is not null && (!grant.Control || DesktopInputTarget.CanControl)
+            ? monitors.FirstOrDefault(m=>DesktopInputTarget.MonitorIdentity(m)==grant.Display) : null;
+        if ((remembered ?? automaticScreen) is { } display)
+        {
+            if (automaticScreen is not null) s.AutomaticMailbox=peer.AutomaticIdentity?.Mailbox;
             _=Watch(s);
-            Accept(s,remembered,grant.Control,remember:false,grant.Clipboard,grant.Workspace,grant.WakeLogin);
+            Accept(s,display,grant?.Control==true,remember:false,grant?.Clipboard==true,grant?.Workspace==true,grant?.WakeLogin==true);
             return;
         }
         var window = s.Window = NewHostWindow("远程协助请求");
@@ -409,7 +419,7 @@ internal sealed partial class RemoteDesktop : IDisposable
             hint.SetResourceReference(FrameworkElement.StyleProperty,"Low");
             info.Children.Add(hint);
         }
-        if (clipboard && s.Peer.Clipboard is not null)
+        if (clipboard && s.Peer.Clipboard is not null && s.AutomaticMailbox is null)
         {
             var hint=new TextBlock { Text="剪贴板默认随会话同步",ToolTip="可在工作台的「剪贴板」中解除绑定。" };
             hint.SetResourceReference(FrameworkElement.StyleProperty,"Low");
@@ -431,8 +441,9 @@ internal sealed partial class RemoteDesktop : IDisposable
         if (!Send(s,DesktopMessage.Accept,[(byte)(allow ? 1 : 0)])) return;
         s.Workspace=workspace && WorkspaceOwner is not null && s.Peer.OfferFile is not null;
         s.Clipboard=clipboard && s.Peer.Clipboard is not null;
-        if (s.Clipboard) SetClipboardSession(s,true);
-        TrySend(s.Peer,s.Id,DesktopMessage.Features,[(byte)((s.Clipboard ? 1 : 0) | (s.Workspace ? 2 : 0) | (wakeLogin ? 4 : 0))]);
+        if (s.Clipboard || s.AutomaticMailbox is not null) SetClipboardSession(s,true);
+        TrySend(s.Peer,s.Id,DesktopMessage.Features,[(byte)((s.Clipboard ? 1 : 0) | (s.Workspace ? 2 : 0) |
+            (wakeLogin ? 4 : 0) | (s.AutomaticMailbox is null ? 8 : 0))]);
         if (remember && s.VerifiedKey is { } trustedKey)
         {
             try
@@ -538,6 +549,14 @@ internal sealed partial class RemoteDesktop : IDisposable
     private void SetClipboardSession(Session s, bool active)
     {
         if (s.Peer.Clipboard is not { } clipboard) return;
+        if (s.AutomaticMailbox is not null)
+        {
+            // This grant covers screen viewing only; keep any independently approved clipboard binding.
+            if (active)
+                try { clipboard.DeclineDesktopSession(s.Id); }
+                catch (IOException) { }
+            return;
+        }
         try { clipboard.SetDesktopSession(active ? s.Id : null); }
         catch (IOException) { } // Desktop cleanup must still run if the file channel has already closed.
         ClipboardSessionChanged?.Invoke(s.Peer, active);
@@ -572,6 +591,12 @@ internal sealed partial class RemoteDesktop : IDisposable
         Trusted?.Revoke(key);
         if (session is { VerifiedKey: var active } s && active==key)
             End(s,"已取消此设备的信任并结束共享。");
+    }
+
+    internal void RevokeAutomatic(string mailbox)
+    {
+        if (session is { AutomaticMailbox: var active } s && active==mailbox)
+            End(s,"已关闭自动同意并结束共享。");
     }
 
     public void Dispose()

@@ -7,7 +7,7 @@ using Microsoft.Win32;
 
 namespace CampusLink.App;
 
-internal sealed record RememberedDevice(KnownDevice Device,DateTimeOffset LastSeen,bool AutoConnect=false,bool WakeLogin=false);
+internal sealed record RememberedDevice(KnownDevice Device,DateTimeOffset LastSeen,bool AutoConnect=false,bool AutoDesktop=false,bool WakeLogin=false);
 
 internal sealed class KnownDevicesStore(string root)
 {
@@ -78,7 +78,8 @@ internal sealed class KnownDevicesStore(string root)
         var prior=record.Devices.FirstOrDefault(row=>row.Device.Mailbox==peer.Mailbox);
         if (prior is not null && prior.Device.PublicKey!=peer.PublicKey)
             throw new IOException("历史设备身份已改变。请先忘记旧设备，再重新配对。");
-        var entry=new RememberedDevice(peer,DateTimeOffset.Now,prior?.AutoConnect==true,prior?.WakeLogin==true);
+        var entry=prior is null ? new RememberedDevice(peer,DateTimeOffset.Now)
+            : prior with { Device=peer,LastSeen=DateTimeOffset.Now };
         Save(record with { Devices=[entry,..record.Devices.Where(row=>row.Device.Mailbox!=peer.Mailbox).Take(47)] });
     }
 
@@ -91,7 +92,8 @@ internal sealed class KnownDevicesStore(string root)
     internal void AllowAutomatic(string mailbox,bool allow)
     {
         if (Read() is { } record)
-            Save(record with { Devices=record.Devices.Select(d=>d.Device.Mailbox==mailbox ? d with {AutoConnect=allow} : d).ToList() });
+            Save(record with { Devices=record.Devices.Select(d=>d.Device.Mailbox==mailbox
+                ? d with {AutoConnect=allow,AutoDesktop=allow && d.AutoDesktop} : d).ToList() });
     }
 
     internal void SetWakeLogin(string mailbox,bool allow)
@@ -99,6 +101,16 @@ internal sealed class KnownDevicesStore(string root)
         if (Read() is { } record && Find(mailbox) is { } peer && peer.WakeLogin!=allow)
             Save(record with { Devices=record.Devices.Select(d=>d.Device.Mailbox==mailbox ? d with {WakeLogin=allow} : d).ToList() });
     }
+
+    internal void AllowAutomaticDesktop(string mailbox,bool allow)
+    {
+        if (Read() is { } record)
+            Save(record with { Devices=record.Devices.Select(d=>d.Device.Mailbox==mailbox && d.AutoConnect
+                ? d with {AutoDesktop=allow} : d).ToList() });
+    }
+
+    internal bool AllowsAutomaticDesktop(KnownDevice peer) =>
+        Find(peer.Mailbox) is {AutoConnect:true,AutoDesktop:true} entry && entry.Device.PublicKey==peer.PublicKey;
 
     internal string Seal(KnownDevice peer,KnownSignal signal)
     {

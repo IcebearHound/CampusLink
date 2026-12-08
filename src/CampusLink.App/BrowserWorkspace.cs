@@ -75,13 +75,13 @@ internal sealed partial class BrowserWorkspace : IDisposable
     public BrowserWorkspace(MainWindow main, CacheLocations cache, Uri service)
     {
         this.main = main;
-        desktop = new(main,main.ToastMessage,new DesktopTrustedDevices(main.LocalProfilePath));
+        known=new(main.LocalProfilePath);
+        desktop = new(main,main.ToastMessage,new DesktopTrustedDevices(main.LocalProfilePath),known.AllowsAutomaticDesktop);
         desktop.ClipboardSessionChanged += DesktopClipboardChanged;
         this.cache = cache;
         this.service = service;
         signaling=new(service);
         meshApi=new(service);
-        known=new(main.LocalProfilePath);
         transfers = new(cache.LegacyWebRoot, kind => TransferCache.NewPayload(cache.Root(kind != "file"), TransferCache.PartialName), main.SharedFiles,rememberDevices:true);
         transfers.IncomingChanged += row => main.Dispatcher.InvokeAsync(() => { if (!closed) { PaintIncoming(row); Refresh(); } });
         transfers.SentProgress += (row,n) => main.Dispatcher.InvokeAsync(() =>
@@ -536,7 +536,8 @@ internal sealed partial class BrowserWorkspace : IDisposable
         knownNotice.Text="";
         string? family=current.Rtc.AddressFamilyLabel();
         peerName = string.IsNullOrWhiteSpace(name) ? "对方设备" : name;
-        desktopPeer=desktop.Track(transfers.Desktop,peerName,transfers.Clipboard,current.Rtc.AddressFamilyLabel,ReceiveWakeGrant,
+        // Saved-device signaling authenticates this WebRTC link against the saved key.
+        desktopPeer=desktop.Track(transfers.Desktop,peerName,transfers.Clipboard,current.SavedDevice,current.Rtc.AddressFamilyLabel,ReceiveWakeGrant,
             path=>ShareAsync([main.SharedFiles.BrowseFile(path)]));
         _=LearnDeviceAsync(current.SavedDevice);
         if (transfers.Clipboard is { } live)
