@@ -28,7 +28,7 @@ internal sealed class WorkspaceWatch : IDisposable
         watch.Changed += (_, e) => Changed(e.FullPath);
         watch.Renamed += (_, e) => { Changed(e.OldFullPath); Changed(e.FullPath); };
         watch.Deleted += (_, e) => Changed(e.FullPath);
-        watch.Error += (_, _) => dispatcher.InvokeAsync(() => { if (!disposed) notice("磁盘变更过多。未发送的文件仍在共享盘，可重新选择发送。"); });
+        watch.Error += (_, _) => dispatcher.InvokeAsync(() => { if (!disposed) notice("文件夹变更过多。未发送的文件仍在共享工作区，可重新选择发送。"); });
         heartbeat = new(DispatcherPriority.Background, dispatcher) { Interval = TimeSpan.FromMilliseconds(350) };
         heartbeat.Tick += async (_, _) => await DrainAsync();
         heartbeat.Start();

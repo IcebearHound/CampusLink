@@ -9,10 +9,11 @@ namespace CampusLink.App;
 public sealed class Preferences
 {
     public string ReceiveDirectory { get; set; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "CampusLink");
-    public bool WorkspaceDrive { get; set; } = true;
+    // Keep the 0.7.0 setting interoperable with rollback, including an existing opt-out.
+    [JsonPropertyName("WorkspaceDrive")] public bool ShowWorkspaceInThisPc { get; set; } = true;
     public bool TrayOnClose { get; set; } = true;
     public bool WidgetPinned { get; set; } = true;
-    public bool ShareDriveWrites { get; set; } = true;
+    [JsonPropertyName("ShareDriveWrites")] public bool ShareFolderWrites { get; set; } = true;
     public bool WidgetShown { get; set; }
     public bool WidgetOnDrag { get; set; } = true;
     public bool WidgetOnReceive { get; set; } = true;
@@ -42,6 +43,7 @@ public sealed record HistoryEntry(Guid Id, string Local, long Size, DateTimeOffs
 public sealed class Profile
 {
     private const string StartupKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    internal static string DefaultRoot => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CampusLink");
     public string Root { get; }
     public Preferences Settings { get; }
     public List<HistoryEntry> History { get; }
@@ -51,7 +53,7 @@ public sealed class Profile
     public Profile(string? directory)
     {
         IsDefault = directory is null;
-        Root = directory ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CampusLink");
+        Root = directory ?? DefaultRoot;
         Directory.CreateDirectory(Root);
         Settings = Read<Preferences>("settings.json") ?? new();
         History = Read<List<HistoryEntry>>("received.json") ?? [];

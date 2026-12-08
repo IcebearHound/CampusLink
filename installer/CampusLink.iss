@@ -1,4 +1,4 @@
-﻿#if Ver < EncodeVer(6, 7, 3)
+#if Ver < EncodeVer(6, 7, 3)
   #error Use Inno Setup 6.7.3 or newer.
 #endif
 #ifndef PayloadDir
@@ -329,12 +329,17 @@ begin
 end;
 
 procedure CurUninstallStepChanged(Step: TUninstallStep);
-var AppDir, Work, BaseList, Command: String; Owner: TArrayOfString;
+var AppDir, Work, BaseList, Command: String; Owner: TArrayOfString; ShellExitCode: Integer;
 begin
   if Step <> usUninstall then Exit;
   AppDir := ExpandConstant('{app}');
   Work := Workspace(AppDir);
   BaseList := AddBackslash(MetadataDir('')) + 'payload-files.txt';
+  { The app removes only its own per-user Shell entry; user data stays in the profile. }
+  if FileExists(AddBackslash(AppDir) + 'CampusLink.exe') then
+    if not Exec(AddBackslash(AppDir) + 'CampusLink.exe', '--remove-workspace-entry', AppDir,
+      SW_HIDE, ewWaitUntilTerminated, ShellExitCode) or (ShellExitCode <> 0) then
+      Log('CampusLink workspace shortcut could not be removed for this account.');
   CleanManagedFiles(AppDir, BaseList);
   if ChainSafe(AddBackslash(Work) + 'installation.txt') and
     LoadStringsFromFile(AddBackslash(Work) + 'installation.txt', Owner) and

@@ -134,6 +134,38 @@ test("Cloud pair, two-way verified transfers, clipboard, folder, mobile layout",
   } finally { await a.close(); await b.close(); }
 });
 
+test("Workspace loading, retry, empty and saved states stay in place", async ({page}, info) => {
+  await page.setViewportSize({width:390,height:900});
+  await page.emulateMedia({colorScheme:"dark", reducedMotion:"reduce"});
+  await page.addInitScript(() => {
+    const realOpen = indexedDB.open.bind(indexedDB);
+    let held = true;
+    indexedDB.open = (...args) => {
+      if (held && args[0] === "campuslink-workspace") {
+        held = false;
+        const request = {};
+        window.failWorkspaceLoad = () => request.onerror();
+        return request;
+      }
+      return realOpen(...args);
+    };
+  });
+  await page.goto("./");
+  await expect(page.getByRole("progressbar",{name:"正在加载工作区"})).toBeVisible();
+  await expect(page.locator("#workspace-state")).toHaveCSS("background-color","rgb(33, 25, 44)");
+  await page.locator(".workspace-column").screenshot({path:info.outputPath("workspace-loading.png")});
+  await page.evaluate(() => window.failWorkspaceLoad());
+  await expect(page.locator("#workspace-state")).toContainText("暂时无法读取工作区");
+  await page.locator("#workspace-retry").click();
+  await expect(page.locator("#workspace-state")).toContainText("工作区还没有文件");
+  await page.locator("#files").setInputFiles({name:"status.txt",mimeType:"text/plain",buffer:Buffer.from("saved")});
+  await expect(page.locator("#workspace-import")).toContainText("已存入共享工作区");
+  await expect(page.locator("#workspace-files")).toContainText("status.txt");
+  await expect(page.locator("#workspace-state")).toBeHidden();
+  await expect(page.locator("#import-progress")).toBeHidden();
+  await page.locator(".workspace-column").screenshot({path:info.outputPath("workspace-saved.png")});
+});
+
 test("Dark appearance uses the generated mark in the header", async ({page}, info) => {
   await page.emulateMedia({colorScheme:"dark"});
   await page.goto("./");

@@ -16,6 +16,7 @@ public sealed class RelayState(Profile profile) : INotifyPropertyChanged
     public string DataDirectory => profile.Root;
     internal WorkspaceFiles Workspace { get; } = new(Path.Combine(profile.Root, "shared-workspace"));
     internal string CacheKey => profile.CacheKey;
+    internal bool IsDefaultProfile => profile.IsDefault;
     public bool HasReceived => Received.Count > 0;
     public string ReceivedCount => HasReceived ? $"{Received.Count} 项可拖出" : "等待文件";
     public string Page { get => page; set { page = value; Change(nameof(Page), nameof(PageTitle), nameof(PageDescription)); } }

@@ -82,15 +82,25 @@ public sealed class WorkspaceFiles(string root)
             Path.IsPathRooted(relative) ? null : relative;
     }
 
-    public async Task<IReadOnlyList<Source>> ImportAsync(string[] paths)
+    public async Task<IReadOnlyList<Source>> ImportAsync(string[] paths, IProgress<(int Saved, int Total)>? progress = null)
     {
         var result = new List<Source>();
-        foreach (var item in Source.Collect(paths))
+        var candidates = Source.Collect(paths);
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        progress?.Report((0,candidates.Count));
+        void Report()
+        {
+            if (result.Count != candidates.Count && clock.ElapsedMilliseconds < 90) return;
+            progress?.Report((result.Count,candidates.Count));
+            clock.Restart();
+        }
+        foreach (var item in candidates)
         {
             ReceivePaths.CheckChain(item.Local);
             if (Relative(item.Local) is { } existing)
             {
                 result.Add(new(item.Local, existing));
+                Report();
                 continue;
             }
             var stage = NewPart();
@@ -100,6 +110,7 @@ public sealed class WorkspaceFiles(string root)
                 await Task.Run(() => File.Copy(item.Local, stage)).ConfigureAwait(false);
                 var path = Publish(stage, item.Relative);
                 result.Add(new(path, Relative(path)!));
+                Report();
             }
             finally { if (File.Exists(stage)) File.Delete(stage); }
         }

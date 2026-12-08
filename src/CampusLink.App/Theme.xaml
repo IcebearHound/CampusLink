@@ -17,6 +17,11 @@
   <Setter Property="Background" Value="{DynamicResource Panel}"/><Setter Property="BorderBrush" Value="{DynamicResource Line}"/>
   <Setter Property="BorderThickness" Value="1"/><Setter Property="CornerRadius" Value="16"/><Setter Property="Padding" Value="20"/>
  </Style>
+ <Style TargetType="Border" x:Key="WorkspaceState">
+  <Setter Property="Background" Value="{DynamicResource Inset}"/>
+  <Setter Property="CornerRadius" Value="10"/><Setter Property="Padding" Value="11"/>
+ </Style>
+
  <Style TargetType="Border" x:Key="IconTile">
   <Setter Property="Width" Value="36"/><Setter Property="Height" Value="36"/>
   <Setter Property="Background" Value="{DynamicResource Tint}"/><Setter Property="CornerRadius" Value="10"/>

@@ -83,10 +83,20 @@
         <div class="actions"><button id="choose-files"><svg class="icon" aria-hidden="true"><use href="#i-file"/></svg>选择文件</button><button id="choose-folder"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>选择文件夹</button></div>
         <input type="file" id="files" multiple hidden>
         <input type="file" id="folders" webkitdirectory multiple hidden>
+        <div class="workspace-state" id="workspace-import" hidden>
+          <svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg>
+          <div role="status"><strong id="import-title"></strong><p id="import-detail"></p></div>
+          <progress id="import-progress" aria-label="存入工作区的进度"></progress>
+        </div>
       </section>
       <section class="card workspace-files" aria-labelledby="workspace-title">
-        <div class="card-title"><div class="inline-title"><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg><h2 id="workspace-title">共享工作区</h2></div><span id="workspace-count" class="status"></span></div>
-        <p id="workspace-empty">添加或收到的文件会保存在此浏览器中。</p>
+        <div class="card-title"><div class="inline-title"><span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg></span><h2 id="workspace-title">共享工作区</h2></div><span id="workspace-count" class="status" hidden></span></div>
+        <div class="workspace-state" id="workspace-state" data-kind="loading">
+          <svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg>
+          <div role="status"><strong id="workspace-state-title">正在加载工作区</strong><p id="workspace-state-detail">读取保存在本机的文件。</p></div>
+          <progress id="workspace-loading" aria-label="正在加载工作区"></progress>
+          <button id="workspace-retry" class="flat" type="button" hidden>重试</button>
+        </div>
         <ul id="workspace-files"></ul>
         <button id="workspace-more" class="flat" hidden>显示更多文件</button>
         <p id="notice" class="notice" role="status"></p>
@@ -109,7 +119,7 @@
     <div class="work results">
       <section class="card activity" aria-labelledby="activity-title">
         <div class="card-title"><div class="inline-title"><span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-history"/></svg></span><h2 id="activity-title" tabindex="-1">传输记录</h2></div><button id="clear-history" class="flat" hidden><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg>清除已结束</button></div>
-        <div id="empty"><svg class="icon" aria-hidden="true"><use href="#i-transfer"/></svg><div><strong>还没有传输</strong><p>发送或接收后，可在这里查看进度和续传。</p></div></div>
+        <div id="empty" class="workspace-state"><svg class="icon" aria-hidden="true"><use href="#i-transfer"/></svg><div><strong>还没有传输</strong><p>发送或接收后，可在这里查看进度和续传。</p></div></div>
         <ul id="transfers"></ul>
       </section>
 
@@ -127,7 +137,7 @@
         </div>
         <div class="native-download">
           <h3>Windows 原生客户端 <small>x64</small></h3>
-          <p>从网页发送后，文件自动出现在 Windows App 的共享工作区。可在「此电脑」打开共享盘，也可从小组件的「最近收到」拖出文件。</p>
+          <p>从网页发送后，文件自动出现在 Windows App 的共享工作区。可在「此电脑 → 文件夹」打开「CampusLink 共享工作区」，也可从小组件的「最近收到」拖出文件。</p>
           <div class="actions download-actions">
             <a class="action-link" id="windows" href="https://github.com/IcebearHound/CampusLink/releases"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>下载安装包</a>
             <a class="text-link" id="windows-portable" href="https://github.com/IcebearHound/CampusLink/releases">便携 ZIP</a>

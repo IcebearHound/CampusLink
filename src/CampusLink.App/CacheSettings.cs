@@ -25,7 +25,7 @@ public partial class MainWindow
             {
                 try
                 {
-                    cache.Change(clipboard,folder is null ? null : drive.Translate(folder));
+                    cache.Change(clipboard,folder);
                     path.ToolTip = path.Text = cache.Root(clipboard);
                     cacheFeedback!.Text = "后续传输使用新位置；原缓存仍可清理。";
                 }
