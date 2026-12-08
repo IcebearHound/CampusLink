@@ -10,7 +10,7 @@ public partial class MainWindow
 
     private void CacheSettings(StackPanel outer)
     {
-        var card = Card(outer, "传输缓存", "文件缓存保存跨平台临时收件和打包文件；剪贴板缓存保存本机加密的同步记录和跨平台剪贴板暂存。");
+        var card = Card(outer, "传输缓存", "文件缓存保存跨平台临时收件和打包文件；剪贴板缓存保存本机加密的同步记录和跨平台剪贴板暂存。", "folder");
         var locations = TwoColumns(card);
         foreach (bool clipboard in new[] { false, true })
         {

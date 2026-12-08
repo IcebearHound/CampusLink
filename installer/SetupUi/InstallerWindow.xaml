@@ -1,6 +1,7 @@
 <Window x:Class="CampusLink.Setup.InstallerWindow" x:ClassModifier="internal" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
+        xmlns:ui="clr-namespace:CampusLink.UI"
         Title="CampusLink" Width="724" Height="492" MinWidth="570" MinHeight="420" ResizeMode="NoResize"
         WindowStyle="None" WindowStartupLocation="CenterScreen" Icon="Assets/CampusLink.ico" UseLayoutRounding="True" SnapsToDevicePixels="True"
         Foreground="{DynamicResource Text}" FontFamily="Segoe UI, Microsoft YaHei UI">
@@ -21,7 +22,7 @@
     <DockPanel Margin="20,0,14,0">
      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
       <Button x:Name="LanguageButton" Click="SwitchLanguage" Style="{StaticResource QuietButton}" Margin="0,0,6,0"/>
-      <Button x:Name="CloseButton" Click="CancelClick" Style="{StaticResource IconButton}" Width="32" Height="32"><Path Data="M 1,1 L 11,11 M 11,1 L 1,11" Stroke="{DynamicResource Muted}" StrokeThickness="1.5" Stretch="None"/></Button>
+      <Button x:Name="CloseButton" Click="CancelClick" Style="{StaticResource IconButton}" Width="32" Height="32"><ui:Glyph Kind="close" Foreground="{DynamicResource Muted}"/></Button>
      </StackPanel>
      <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
       <Image Source="Assets/CampusLink.ico" Width="27" Height="27" Margin="0,0,9,0"/>

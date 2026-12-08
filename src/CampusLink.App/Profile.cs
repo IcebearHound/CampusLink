@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.Win32;
 
 namespace CampusLink.App;
@@ -25,7 +26,10 @@ public sealed class Preferences
     public int CacheRetentionDays { get; set; }
     public WidgetKey? WidgetShowShortcut { get; set; } = WidgetKey.ShowDefault;
     public WidgetKey? WidgetPinShortcut { get; set; } = WidgetKey.PinDefault;
-    public bool LightTheme { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? LightTheme { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AppearanceMode? Appearance { get; set; }
     public bool ClipText { get; set; } = true;
     public bool ClipImage { get; set; } = true;
     public bool ClipFiles { get; set; }

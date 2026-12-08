@@ -1,0 +1,16 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+ <SolidColorBrush x:Key="Bg" Color="#1D1728"/><SolidColorBrush x:Key="Rail" Color="#21192C"/>
+ <SolidColorBrush x:Key="Panel" Color="#272033"/><SolidColorBrush x:Key="Inset" Color="#21192C"/>
+ <SolidColorBrush x:Key="Hover" Color="#42334F"/><SolidColorBrush x:Key="Line" Color="#493C56"/>
+ <SolidColorBrush x:Key="InputLine" Color="#81708C"/><SolidColorBrush x:Key="Ink" Color="#FAF2F4"/>
+ <SolidColorBrush x:Key="Soft" Color="#CEC0D4"/>
+ <SolidColorBrush x:Key="Accent" Color="#FFBA76"/><SolidColorBrush x:Key="AccentInk" Color="#312039"/>
+ <SolidColorBrush x:Key="AccentHover" Color="#FFD1A7"/><SolidColorBrush x:Key="Tint" Color="#3C2D48"/>
+ <SolidColorBrush x:Key="Warn" Color="#FFC0BA"/><SolidColorBrush x:Key="WarnFill" Color="#582D3B"/>
+ <SolidColorBrush x:Key="Success" Color="#B4EDCF"/><SolidColorBrush x:Key="SuccessFill" Color="#234338"/>
+ <SolidColorBrush x:Key="HeroLine" Color="#765D87"/>
+ <LinearGradientBrush x:Key="Hero" StartPoint="0,0" EndPoint="1,1">
+  <GradientStop Color="#302244" Offset="0"/><GradientStop Color="#482E5B" Offset="1"/>
+ </LinearGradientBrush>
+</ResourceDictionary>

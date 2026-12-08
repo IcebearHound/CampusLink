@@ -1,5 +1,5 @@
 using System.ComponentModel;
-using System.Windows.Media;
+using Microsoft.Win32;
 using Forms = System.Windows.Forms;
 
 namespace CampusLink.App;
@@ -16,6 +16,7 @@ public partial class App : Application
     private Forms.NotifyIcon? tray;
     private Mutex? instance;
     private bool ownsInstance;
+    private bool light = true;
     internal bool Quitting { get; private set; }
 
     protected override void OnStartup(StartupEventArgs e)
@@ -40,8 +41,9 @@ public partial class App : Application
             }
             profile = new Profile(sandbox);
             state = new RelayState(profile, Dispatcher);
-            Theme(state.LightTheme);
+            ApplyAppearance();
             state.PropertyChanged += ThemeChanged;
+            SystemEvents.UserPreferenceChanged += SystemAppearanceChanged;
             main = new MainWindow(state);
             MainWindow = main;
             InitializeShortcuts();
@@ -111,17 +113,27 @@ public partial class App : Application
     private void ThemeChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (state is null) return;
-        if (e.PropertyName == nameof(RelayState.LightTheme)) Theme(state.LightTheme);
+        if (e.PropertyName == nameof(RelayState.Appearance)) ApplyAppearance();
         if (e.PropertyName == nameof(RelayState.WidgetOnDrag)) dragMonitor?.Enable(state.WidgetOnDrag);
     }
 
-    private void Theme(bool light)
+    private void SystemAppearanceChanged(object sender, UserPreferenceChangedEventArgs e)
     {
-        string[] keys = ["Bg", "Rail", "Panel", "Inset", "Hover", "Line", "Ink", "Soft", "Accent", "AccentInk", "Tint", "Warn", "Hero", "HeroLine"];
-        string[] lightValues = ["#F7F3ED", "#FAF6F1", "#FFFDFA", "#FAF6F1", "#F1E8EE", "#E5DCD7", "#2C2234", "#665870", "#6B3F86", "#FFFDFA", "#EEE5F2", "#A22D43", "#F1E7F2", "#CBB7CF"];
-        for (int i = 0; i < keys.Length; i++)
-            if (light) Resources[keys[i]] = new SolidColorBrush((Color)ColorConverter.ConvertFromString(lightValues[i]));
-            else Resources.Remove(keys[i]);
+        Dispatcher.InvokeAsync(() =>
+        {
+            if (!Quitting && state?.Appearance == AppearanceMode.System) ApplyAppearance();
+        });
+    }
+
+    private void ApplyAppearance()
+    {
+        bool useLight = WindowsAppearance.IsLight(state!.Appearance);
+        if (light == useLight) return;
+        Resources.MergedDictionaries[0] = new ResourceDictionary
+        {
+            Source = new Uri(useLight ? "Palettes/Light.xaml" : "Palettes/Dark.xaml", UriKind.Relative)
+        };
+        light = useLight;
     }
 
     private void CreateTray()
@@ -257,6 +269,11 @@ public partial class App : Application
     protected override void OnExit(ExitEventArgs e)
     {
         dragMonitor?.Dispose();
+        if (state is not null)
+        {
+            SystemEvents.UserPreferenceChanged -= SystemAppearanceChanged;
+            state.PropertyChanged -= ThemeChanged;
+        }
         shortcuts?.Dispose();
         if (tray is not null) { tray.Visible = false; tray.Icon?.Dispose(); tray.Dispose(); }
         profile?.Identity.Dispose();

@@ -1,5 +1,6 @@
 import qrcode from "qrcode-generator";
 import { setupWebInstall } from "./install.js";
+import { icon } from "./icons.js";
 import { Pairing } from "./pairing.js";
 import { cleanName, codePattern, packFolder, pairingTarget, parseInvite } from "./protocol.js";
 import { bytes, Transfers } from "./transfers.js";
@@ -32,7 +33,7 @@ const pairLive = (message, canSwitchOffline = false) => {
   $("ticket-link").value = "";
   text("pair-message",message);
   hidden("cloud-offline",!canSwitchOffline);
-  text("stop","取消配对");
+  text("stop-label","取消配对");
 };
 
 const pairing = new Pairing({
@@ -83,7 +84,7 @@ const pairing = new Pairing({
     $("manual-output").value = $("manual-input").value = "";
     ticketLink = "";
     text("pair-message","已与「" + (name || "对方设备") + "」建立加密直连。");
-    text("stop","断开连接");
+    text("stop-label","断开连接");
     workState();
     note("");
     paint();
@@ -100,10 +101,11 @@ const names = {
   sending:"发送中",receiving:"接收中",checking:"正在校验",interrupted:"已中断",done:"已完成",canceled:"已取消",skipped:"已跳过"
 };
 
-function addButton(parent,label,fn,primary = false) {
+function addButton(parent,label,fn,primary = false,glyph) {
   const button = document.createElement("button");
   button.type = "button";
-  button.textContent = label;
+  if (glyph) button.append(icon(glyph));
+  button.append(label);
   if (primary) button.className = "primary";
   button.addEventListener("click",fn);
   parent.append(button);
@@ -111,7 +113,7 @@ function addButton(parent,label,fn,primary = false) {
 function addLink(parent,row) {
   const link = document.createElement("a");
   link.className = "action-link";
-  link.textContent = "保存文件";
+  link.append(icon("download"),"保存文件");
   link.href = row.url;
   link.download = row.name;
   parent.append(link);
@@ -131,7 +133,10 @@ function paint() {
       li.className = "transfer"; actions.className = "actions";
       title.textContent = row.name;
       progress.setAttribute("aria-label",row.name + " 的传输进度");
-      body.append(title,sub); li.append(body,actions,progress);
+      const direction = document.createElement("span");
+      direction.className = "tile";
+      direction.append(icon(row.dir === "in" ? "download" : "upload"));
+      body.append(title,sub); li.append(direction,body,actions,progress);
       $("transfers").prepend(li);
       rows.set(row.id,ui = {li,body,sub,actions,progress});
     }
@@ -150,13 +155,13 @@ function paint() {
     ui.key = key;
     ui.actions.replaceChildren();
     if (row.dir === "in" && row.status === "waiting") {
-      addButton(ui.actions,"接收",() => transfers.act(() => transfers.accept(row)),true);
+      addButton(ui.actions,"接收",() => transfers.act(() => transfers.accept(row)),true,"download");
       addButton(ui.actions,"跳过",() => transfers.cancel(row,true));
     }
     if (row.dir === "out" && row.status === "interrupted" && current)
-      addButton(ui.actions,"继续 / 重试",() => transfers.retry(row),true);
+      addButton(ui.actions,"继续 / 重试",() => transfers.retry(row),true,"history");
     if (["queued","hashing","offered","sending","receiving","interrupted"].includes(row.status))
-      addButton(ui.actions,row.status === "interrupted" ? "放弃" : "取消",() => transfers.cancel(row));
+      addButton(ui.actions,row.status === "interrupted" ? "放弃" : "取消",() => transfers.cancel(row),false,"close");
     if (row.dir !== "in" || row.status !== "done") continue;
     if (row.kind === "text") {
       if (!ui.preview) {
@@ -165,13 +170,13 @@ function paint() {
         ui.preview.textContent = row.text;
         ui.body.append(ui.preview);
       }
-      addButton(ui.actions,"复制文本",() => copy(row.text,ui.preview));
+      addButton(ui.actions,"复制文本",() => copy(row.text,ui.preview),false,"copy");
     } else {
       if (!ui.url) ui.url = URL.createObjectURL(row.blob); // Generic byte stream: no active content preview.
       row.url = ui.url;
       addLink(ui.actions,row);
       if (row.kind === "image" && navigator.clipboard?.write && window.ClipboardItem)
-        addButton(ui.actions,"复制图片",() => copyImage(row.blob));
+        addButton(ui.actions,"复制图片",() => copyImage(row.blob),false,"copy");
     }
   }
   hidden("empty",transfers.rows.size !== 0);

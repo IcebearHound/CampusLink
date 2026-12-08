@@ -1,4 +1,5 @@
 import { clipValid } from "./clipboard-link.js";
+import { icon } from "./icons.js";
 
 const same = (a,b) => a === b || !!(a && b && a.kind === b.kind && a.bytes.length === b.bytes.length &&
   a.bytes.every((byte,i) => byte === b.bytes[i]));
@@ -38,7 +39,8 @@ export function clipboardPanel(link, peerName) {
       warning = "";
     }
     $("clip-toggle").disabled = !live;
-    $("clip-toggle").textContent = live?.enabled ? "解除绑定" : "开启绑定";
+    $("clip-toggle-label").textContent = live?.enabled ? "解除绑定" : "开启绑定";
+    $("clip-toggle").querySelector("use").setAttribute("href", live?.enabled ? "#i-close" : "#i-link");
     $("clip-status").textContent = warning || (!live ? "配对支持绑定的设备后即可开启。"
       : !live.enabled ? "未开启 · 不读取剪贴板"
       : !active ? "等待对方开启绑定。暂未共享剪贴板。"
@@ -64,6 +66,8 @@ export function clipboardPanel(link, peerName) {
       meta.append(time);
       meta.className = "clip-meta";
       const copy = element("button","复制"), remove = element("button","删除");
+      copy.prepend(icon("copy"));
+      remove.prepend(icon("trash"));
       copy.className = remove.className = "flat";
       copy.onclick = () => void apply(row);
       remove.onclick = () => { rows.splice(rows.indexOf(row),1); paint(); };

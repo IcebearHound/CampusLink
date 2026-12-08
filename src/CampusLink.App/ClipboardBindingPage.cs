@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Windows.Automation;
+using CampusLink.UI;
 
 namespace CampusLink.App;
 
@@ -17,19 +18,19 @@ public partial class MainWindow
 
     private void AddClipboardBinding(Panel page)
     {
-        var card = Card(page,"绑定剪贴板","两端都开启后，新复制的文本和图片会自动出现在对方的剪贴板。");
-        bindingToggle = Action(Actions(card),"开启绑定",ToggleClipboardBinding,true);
+        var card = Card(page,"绑定剪贴板","两端都开启后，新复制的文本和图片会自动出现在对方的剪贴板。","clipboard");
+        bindingToggle = Action(Actions(card),"开启绑定",ToggleClipboardBinding,true,"link");
         bindingStatus.Margin = new(0,5,0,1);
         bindingStatus.SetResourceReference(TextBlock.ForegroundProperty,"Soft");
         card.Children.Add(bindingStatus);
 
-        var history = Card(page,"剪贴板记录","最多保留最近 30 条 · 仅保存在这台电脑。");
+        var history = Card(page,"剪贴板记录","最多保留最近 30 条 · 仅保存在这台电脑。","history");
         clearClips = Action(Actions(history),"清空记录",() =>
         {
             if (Prompt("清空剪贴板记录？","本机记录将被删除，当前系统剪贴板和对方记录不受影响。",
                 [("取消",0),("清空记录",1)]) == 1)
                 CleanClipboardHistory(null, showFailures:true);
-        });
+        }, icon: "trash");
         history.Children.Add(clipRows);
         ChangeHistory(() => { });
     }
@@ -49,6 +50,7 @@ public partial class MainWindow
         var live = browser.ClipboardBinding;
         if (live?.Active != true) clipboardProblem = null;
         bindingToggle.Content = live?.Enabled == true ? "解除绑定" : "开启绑定";
+        Glyph.SetIcon(bindingToggle, live?.Enabled == true ? "close" : "link");
         bindingToggle.IsEnabled = live is not null;
         bindingStatus.Text = clipboardProblem ?? (live is null
             ? browser.Connected ? "对方版本不支持绑定，请更新两端。" : "先配对设备，再开启绑定。"
@@ -136,9 +138,9 @@ public partial class MainWindow
             row.Child = layout;
             var actions = new WrapPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new(12,0,0,0) };
             DockPanel.SetDock(actions,Dock.Right); layout.Children.Add(actions);
-            Action(actions,"复制",() => RestoreClipboard(item));
+            Action(actions,"复制",() => RestoreClipboard(item), icon: "copy");
             if (item.Kind == "text") Action(actions,"查看",() => ShowClipboardText(item));
-            Action(actions,"删除",() => ChangeHistory(() => History.Remove(item)));
+            Action(actions,"删除",() => ChangeHistory(() => History.Remove(item)), icon: "trash");
             var info = new StackPanel(); layout.Children.Add(info);
             Label(info,$"{item.Source}  ·  {item.At.ToLocalTime():yyyy-MM-dd HH:mm:ss}",0);
             if (item.Kind == "text")

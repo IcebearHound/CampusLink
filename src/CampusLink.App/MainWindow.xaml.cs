@@ -9,6 +9,7 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 using Microsoft.Win32;
+using CampusLink.UI;
 
 namespace CampusLink.App;
 
@@ -63,6 +64,14 @@ public partial class MainWindow : Window
                 state.Bridge = new(source, state.Access, state.SendClipAsync, ClipboardFeedback,
                     () => browser.ClipboardBinding, RecordBoundClipboard);
         };
+        StateChanged += (_, _) =>
+        {
+            bool maximized = WindowState == WindowState.Maximized;
+            Glyph.SetIcon(MaximizeButton, maximized ? "restore" : "maximize");
+            string label = maximized ? "还原窗口" : "最大化";
+            AutomationProperties.SetName(MaximizeButton, label);
+            MaximizeButton.ToolTip = label;
+        };
         state.PairPrompt = (device, ct) => Task.FromResult(Prompt("允许此设备配对？",
             $"{device.Name} · {device.Address}\n\n请在对端确认以下指纹一致，再允许配对。\n{device.Pin}",
             [("拒绝", 0), ("允许配对", 1)], ct) == 1);
@@ -104,7 +113,10 @@ public partial class MainWindow : Window
     {
         bool active = DeviceConnected;
         ConnectionStatus.Text = DeviceConnectionStatus;
-        ConnectionDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty,active ? "Accent" : "Soft");
+        ConnectionBadge.SetResourceReference(Border.BackgroundProperty, active ? "SuccessFill" : "Inset");
+        ConnectionBadge.SetResourceReference(Border.BorderBrushProperty, active ? "SuccessFill" : "Line");
+        ConnectionDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, active ? "Success" : "Soft");
+        ConnectionStatus.SetResourceReference(TextBlock.ForegroundProperty, active ? "Success" : "Soft");
         ConnectionAction.Content = active || browser.Pairing ? "连接详情" : "配对设备";
         ConnectionPeer.Text = DeviceDisplayName;
         ConnectionChannel.Text = browser.Connected ? browser.Channel : state.Connected ? state.Channel : "";
@@ -265,7 +277,7 @@ public partial class MainWindow : Window
         var known = new StackPanel();
         legacy.Children.Add(known);
         knownDevices = known;
-        var reconnect = Card(known, "已配对设备", "可直接重连以前配对的 Windows 设备。");
+        var reconnect = Card(known, "已配对设备", "可直接重连以前配对的 Windows 设备。", "devices");
         On(Combo(reconnect, "已配对设备", nameof(state.Devices), nameof(state.SelectedDevice), "Name"), nameof(state.CanStart));
         rejoinKnown = Action(Actions(reconnect), "重连设备", async () => await state.JoinAsync(false));
         var advanced = new Expander { Header = "旧版兼容与网络排查", Margin = new(0,4,0,0) };
@@ -323,7 +335,7 @@ public partial class MainWindow : Window
         legacy.SetResourceReference(Control.ForegroundProperty,"Soft");
         legacyClipboard = legacy;
         page.Children.Add(legacy);
-        var card = Card(outer, "共享剪贴板", "通过当前可信连接同步新的复制操作。每次启动默认关闭。");
+        var card = Card(outer, "共享剪贴板", "通过当前可信连接同步新的复制操作。每次启动默认关闭。", "clipboard");
         Toggle(card, "开启剪贴板同步", nameof(state.ClipOn));
         On(Toggle(card, "暂停同步", nameof(state.ClipPaused)), nameof(state.ClipOn));
         var detail = new Border { CornerRadius = new(9), Padding = new(13), Margin = new(0, 11, 0, 0) };
@@ -348,8 +360,12 @@ public partial class MainWindow : Window
     private FrameworkElement OptionsPage()
     {
         var outer = new StackPanel();
+        var appearance = Card(outer, "外观", "选择浅色或深色，或随 Windows 应用模式切换。主窗口和小组件同步更新。", "sun");
+        var picker = new AppearancePicker { Width = 140, Margin = new(0, 7, 0, 0), HorizontalAlignment = HorizontalAlignment.Left };
+        Bind(picker, Selector.SelectedValueProperty, nameof(state.Appearance), true);
+        appearance.Children.Add(picker);
         var pair = TwoColumns(outer);
-        var receive = Card(pair, "接收文件", null);
+        var receive = Card(pair, "接收文件", null, "download");
         BoundText(receive, nameof(state.ReceiveDirectory));
         var actions = Actions(receive);
         Action(actions, "更改目录", () =>
@@ -360,22 +376,21 @@ public partial class MainWindow : Window
                 if (cache.Contains(dialog.FolderName)) state.Say("正式接收目录不能设在缓存区内。");
                 else state.SetReceiveDirectory(dialog.FolderName);
             }
-        });
-        Action(actions, "打开目录", () => OpenDir(state.ReceiveDirectory));
+        }, icon: "folder");
+        Action(actions, "打开目录", () => OpenDir(state.ReceiveDirectory), icon: "external");
         Toggle(receive, "自动接收可信设备的新文件", nameof(state.AutoAccept));
         Label(receive, "同名文件仍会询问。", top: 3);
-        var desktop = Card(pair, "桌面与连接", null);
+        var desktop = Card(pair, "桌面与连接", null, "widget");
         Toggle(desktop, "小组件保持置顶", nameof(state.WidgetPinned));
-        Toggle(desktop, "浅色主题", nameof(state.LightTheme));
         Toggle(desktop, "断开后自动重连", nameof(state.AutoReconnect));
         Toggle(desktop, "关闭窗口时保留托盘", nameof(state.TrayOnClose));
         Toggle(desktop, "登录 Windows 时启动", nameof(state.Startup));
-        var popups = Card(outer, "小组件自动弹出", "弹出时不抢焦点；关闭主窗口后，托盘模式下也可使用。");
+        var popups = Card(outer, "小组件自动弹出", "弹出时不抢焦点；关闭主窗口后，托盘模式下也可使用。", "widget");
         Toggle(popups, "从文件资源管理器或桌面拖文件时弹出", nameof(state.WidgetOnDrag));
         Toggle(popups, "文件接收完成时弹出", nameof(state.WidgetOnReceive));
         WidgetShortcutSettings(outer);
         CacheSettings(outer);
-        var trusted = Card(outer, "可信设备", "撤销信任后，双方需要重新配对。");
+        var trusted = Card(outer, "可信设备", "撤销信任后，双方需要重新配对。", "devices");
         var list = new StackPanel(); trusted.Children.Add(list);
         void Populate()
         {
@@ -459,13 +474,29 @@ public partial class MainWindow : Window
     private static UniformGrid TwoColumns(Panel panel)
     { var grid = new UniformGrid { Columns = 2 }; panel.Children.Add(grid); return grid; }
 
-    private StackPanel Card(Panel outer, string title, string? detail)
+    private StackPanel Card(Panel outer, string title, string? detail, string? icon = null)
     {
         var border = new Border { Style = (Style)FindResource("Card"), Margin = outer is UniformGrid ? new(0, 0, 8, 14) : new(0, 0, 0, 14) };
         var stack = new StackPanel(); border.Child = stack; outer.Children.Add(border);
-        stack.Children.Add(new TextBlock { Text = title, Style = (Style)FindResource("Heading"), Margin = new(0, 0, 0, 5) });
+        stack.Children.Add(CardHeading(title, icon));
         if (detail is not null) Label(stack, detail, 0);
         return stack;
+    }
+
+    internal static FrameworkElement CardHeading(string title, string? icon)
+    {
+        var heading = new TextBlock { Text = title, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
+        heading.SetResourceReference(StyleProperty, "Heading");
+        var row = new DockPanel { Margin = new(0, 0, 0, 6) };
+        if (icon is not null)
+        {
+            var tile = new Border { Child = new Glyph { Kind = icon }, Margin = new(0, 0, 9, 0) };
+            tile.SetResourceReference(StyleProperty, "IconTile");
+            DockPanel.SetDock(tile, Dock.Left);
+            row.Children.Add(tile);
+        }
+        row.Children.Add(heading);
+        return row;
     }
 
     private TextBlock Label(Panel parent, string text, int top = 8)
@@ -477,9 +508,10 @@ public partial class MainWindow : Window
     { var item = Label(parent, "", 4); Bind(item, TextBlock.TextProperty, property); return item; }
     private static WrapPanel Actions(Panel parent)
     { var panel = new WrapPanel { Margin = new(0, 10, 0, 2) }; parent.Children.Add(panel); return panel; }
-    private Button Action(Panel parent, string text, Action action, bool primary = false)
+    private Button Action(Panel parent, string text, Action action, bool primary = false, string? icon = null)
     {
         var button = new Button { Content = text, HorizontalAlignment = HorizontalAlignment.Left, Margin = new(0, 0, 6, 4) };
+        if (icon is not null) Glyph.SetIcon(button, icon);
         if (primary) button.Style = (Style)FindResource("Primary");
         button.Click += (_, _) => action(); parent.Children.Add(button); return button;
     }

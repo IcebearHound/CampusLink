@@ -104,8 +104,15 @@ public sealed class RelayState : INotifyPropertyChanged
             Change(nameof(RemoteAddress), nameof(RemotePort));
         }
     }
-    public string Page { get => page; set { page = value; Change(nameof(Page), nameof(PageTitle)); } }
+    public string Page { get => page; set { page = value; Change(nameof(Page), nameof(PageTitle), nameof(PageDescription)); } }
     public string PageTitle => page switch { "Connect" => "设备", "Clipboard" => "剪贴板", "Settings" => "设置", _ => "工作台" };
+    public string PageDescription => page switch
+    {
+        "Connect" => "共享配对邀请，或从这台设备加入。",
+        "Clipboard" => "在已连接的设备之间共享剪贴板。",
+        "Settings" => "自定义外观、接收目录和桌面行为。",
+        _ => "发送文件，并查看当前会话的传输进度。"
+    };
     public string ReceiveDirectory => Options.ReceiveDirectory;
     public bool AutoAccept { get => Options.AutoAccept; set { Options.AutoAccept = value; Save(); } }
     public bool AutoReconnect { get => Options.AutoReconnect; set { Options.AutoReconnect = value; Save(); } }
@@ -113,7 +120,24 @@ public sealed class RelayState : INotifyPropertyChanged
     public bool WidgetPinned { get => Options.WidgetPinned; set { Options.WidgetPinned = value; Save(); Change(nameof(WidgetPinned)); } }
     public bool WidgetOnDrag { get => Options.WidgetOnDrag; set { Options.WidgetOnDrag = value; Save(); Change(nameof(WidgetOnDrag)); } }
     public bool WidgetOnReceive { get => Options.WidgetOnReceive; set { Options.WidgetOnReceive = value; Save(); } }
-    public bool LightTheme { get => Options.LightTheme; set { Options.LightTheme = value; Save(); Change(nameof(LightTheme)); } }
+    public AppearanceMode Appearance
+    {
+        get => Options.Appearance is { } mode && Enum.IsDefined(mode) ? mode : Options.LightTheme switch
+        {
+            true => AppearanceMode.Light,
+            false => AppearanceMode.Dark,
+            null => AppearanceMode.System
+        };
+        set
+        {
+            if (value == Appearance) return;
+            Options.Appearance = value;
+            // Keep the explicit preference readable if the user rolls back to an older version.
+            Options.LightTheme = value == AppearanceMode.System ? null : value == AppearanceMode.Light;
+            Save();
+            Change(nameof(Appearance));
+        }
+    }
     public bool Startup
     {
         get => profile.Startup;
@@ -720,7 +744,7 @@ public sealed class TransferRow(TransferUpdate current) : INotifyPropertyChanged
     public Guid Id => item.Id;
     public string Name => item.Name;
     public string? Local => item.Local;
-    public string Direction => item.Sending ? "↗" : "↙";
+    public string DirectionIcon => item.Sending ? "upload" : "download";
     public string Size => FormatSize(item.Size);
     public bool Active => item.Phase is Phase.Queued or Phase.Checking or Phase.Waiting or Phase.Sending or Phase.Receiving or Phase.Verifying;
     public bool CanRetry => item.Sending && item.Phase is Phase.Interrupted or Phase.Failed or Phase.Refused;

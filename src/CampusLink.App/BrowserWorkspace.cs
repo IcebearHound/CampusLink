@@ -7,6 +7,7 @@ using System.Windows.Automation;
 using System.Windows.Media.Imaging;
 using Microsoft.Win32;
 using QRCoder;
+using CampusLink.UI;
 
 namespace CampusLink.App;
 
@@ -82,26 +83,26 @@ internal sealed class BrowserWorkspace : IDisposable
 
         var root = new StackPanel();
         PairingPanel = root;
-        var pair = Card(root,"配对设备");
+        var pair = Card(root,"配对设备","devices");
         Caption(pair,"创建一个邀请发给对方，或通过对方的链接、配对码加入。");
         Caption(pair,"本机名称");
         device.Text=BrowserInvitation.NameFor(Environment.MachineName);
         AutomationProperties.SetName(device,"本机名称");
         pair.Children.Add(device);
         var row=Actions(pair);
-        create=Button(row,"创建配对",() => Cloud(true));
+        create=Button(row,"创建配对",() => Cloud(true),"plus");
         create.SetResourceReference(FrameworkElement.StyleProperty,"Primary");
-        offline=Button(row,"离线配对（复制链接）",ChooseOffline);
+        offline=Button(row,"离线配对（复制链接）",ChooseOffline,"link");
         offline.ToolTip="无代理时推荐：复制邀请链接发给对方，再交换应答。";
         Caption(pair,"对方的配对码或链接");
         AutomationProperties.SetName(target,"对方的配对码或链接");
         pair.Children.Add(target);
         row=Actions(pair);
-        join=Button(row,"加入",JoinTarget);
-        paste=Button(row,"粘贴邀请",Paste);
-        allow=Button(row,"允许配对",() => approval?.TrySetResult(true));
-        deny=Button(row,"拒绝",() => approval?.TrySetResult(false));
-        stop=Button(row,"断开 / 取消配对",Stop);
+        join=Button(row,"加入",JoinTarget,"arrow");
+        paste=Button(row,"粘贴邀请",Paste,"clipboard");
+        allow=Button(row,"允许配对",() => approval?.TrySetResult(true),"check");
+        deny=Button(row,"拒绝",() => approval?.TrySetResult(false),"close");
+        stop=Button(row,"断开 / 取消配对",Stop,"close");
         target.PreviewKeyDown += async (_,e) => { if (e.Key==Key.Enter && join.IsEnabled) { e.Handled=true; await JoinTarget(); } };
         target.TextChanged += (_,_) => join.IsEnabled=CanJoin;
         AutomationProperties.SetLiveSetting(status,AutomationLiveSetting.Polite);
@@ -112,16 +113,16 @@ internal sealed class BrowserWorkspace : IDisposable
         pair.Children.Add(linkText);
         copy=Button(Actions(pair),"复制配对链接",() => {
             if(latestLink is not null) main.CopyPrivate(latestLink,"已复制配对链接。");
-        });
+        },"copy");
 
         var activity=new StackPanel();
         ActivityPanel=activity;
-        var files=Card(activity,"传输活动");
+        var files=Card(activity,"传输活动","history");
         row=Actions(files);
-        cancel=Button(row,"取消发送",() => sending?.Cancel());
+        cancel=Button(row,"取消发送",() => sending?.Cancel(),"close");
         retry=Button(row,"继续 / 重试",async () => {
             if(retryItem is { } item) await RunSending(async token => await SendItem(item,true,token));
-        });
+        },"history");
         files.Children.Add(sent);
         files.Children.Add(emptyActivity);
         files.Children.Add(incomingList);
@@ -129,14 +130,13 @@ internal sealed class BrowserWorkspace : IDisposable
         Refresh(notify:false);
     }
 
-    private static StackPanel Card(Panel root,string title)
+    private static StackPanel Card(Panel root,string title,string icon)
     {
         var border=new Border { Margin=new(0,0,0,13) };
         border.SetResourceReference(FrameworkElement.StyleProperty,"Card");
         var panel=new StackPanel();
         border.Child=panel; root.Children.Add(border);
-        var heading=new TextBlock { Text=title,Margin=new(0,0,0,6) };
-        heading.SetResourceReference(FrameworkElement.StyleProperty,"Heading"); panel.Children.Add(heading);
+        panel.Children.Add(MainWindow.CardHeading(title,icon));
         return panel;
     }
     private static void Caption(Panel root,string text)
@@ -148,12 +148,13 @@ internal sealed class BrowserWorkspace : IDisposable
     {
         var row=new WrapPanel { Margin=new(0,6,0,0) }; root.Children.Add(row); return row;
     }
-    private static Button Button(Panel row,string name,Action action)
+    private static Button Button(Panel row,string name,Action action,string? icon = null)
     {
         var item=new Button { Content=name, Margin=new(0,0,6,4) };
+        if (icon is not null) Glyph.SetIcon(item,icon);
         item.Click+=(_,_)=>action(); row.Children.Add(item); return item;
     }
-    private static Button Button(Panel row,string name,Func<Task> work) => Button(row,name,(Action)(async () => await work()));
+    private static Button Button(Panel row,string name,Func<Task> work,string? icon = null) => Button(row,name,(Action)(async () => await work()),icon);
     private static void Show(UIElement element,bool value) => element.Visibility=value ? Visibility.Visible : Visibility.Collapsed;
     private void Status(string text) => status.Text=text;
 
@@ -532,16 +533,16 @@ internal sealed class BrowserWorkspace : IDisposable
         ui.Actions.Children.Clear();
         if(row.Status=="waiting")
         {
-            Button(ui.Actions,"接收",() => Decide(row,true));
+            Button(ui.Actions,"接收",() => Decide(row,true),"download");
             Button(ui.Actions,"跳过",() => Decide(row,false));
         }
-        if(row.Status=="receiving") Button(ui.Actions,"取消接收",() => Decide(row,false));
+        if(row.Status=="receiving") Button(ui.Actions,"取消接收",() => Decide(row,false),"close");
         if(row.Status=="done")
         {
             if(row.Kind=="file") main.RecordReceived(row.Id,row.Path,row.Size,temporary:true,notify:true);
-            Button(ui.Actions,"保存文件",() => Save(row));
-            if(row.Kind=="text") Button(ui.Actions,"复制文本",() => Copy(row));
-            if(row.Kind=="image") Button(ui.Actions,"复制图片",() => Copy(row));
+            Button(ui.Actions,"保存文件",() => Save(row),"download");
+            if(row.Kind=="text") Button(ui.Actions,"复制文本",() => Copy(row),"copy");
+            if(row.Kind=="image") Button(ui.Actions,"复制图片",() => Copy(row),"copy");
         }
     }
     private async Task Decide(BrowserIncoming row,bool accept)

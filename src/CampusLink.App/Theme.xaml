@@ -1,15 +1,6 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
- xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="clr-namespace:CampusLink.App">
- <SolidColorBrush x:Key="Bg" Color="#1D1728"/><SolidColorBrush x:Key="Rail" Color="#21192C"/>
- <SolidColorBrush x:Key="Panel" Color="#272033"/><SolidColorBrush x:Key="Inset" Color="#21192C"/>
- <SolidColorBrush x:Key="Hover" Color="#42334F"/><SolidColorBrush x:Key="Line" Color="#493C56"/>
- <SolidColorBrush x:Key="Ink" Color="#FAF2F4"/><SolidColorBrush x:Key="Soft" Color="#CEC0D4"/>
- <SolidColorBrush x:Key="Accent" Color="#FFBA76"/><SolidColorBrush x:Key="AccentInk" Color="#312039"/>
- <SolidColorBrush x:Key="Tint" Color="#3C2D48"/><SolidColorBrush x:Key="Warn" Color="#FFC0BA"/>
- <SolidColorBrush x:Key="HeroLine" Color="#765D87"/>
- <LinearGradientBrush x:Key="Hero" StartPoint="0,0" EndPoint="1,1">
-  <GradientStop Color="#302244" Offset="0"/><GradientStop Color="#482E5B" Offset="1"/>
- </LinearGradientBrush>
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="clr-namespace:CampusLink.App"
+ xmlns:ui="clr-namespace:CampusLink.UI">
  <FontFamily x:Key="BodyFont">Segoe UI, Microsoft YaHei UI</FontFamily>
  <BooleanToVisibilityConverter x:Key="Visible"/><local:FalseVisibility x:Key="Hidden"/><local:FileLabel x:Key="FileLabel"/>
  <Style TargetType="TextBlock"><Setter Property="FontFamily" Value="{StaticResource BodyFont}"/></Style>
@@ -26,6 +17,17 @@
   <Setter Property="Background" Value="{DynamicResource Panel}"/><Setter Property="BorderBrush" Value="{DynamicResource Line}"/>
   <Setter Property="BorderThickness" Value="1"/><Setter Property="CornerRadius" Value="16"/><Setter Property="Padding" Value="20"/>
  </Style>
+ <Style TargetType="Border" x:Key="IconTile">
+  <Setter Property="Width" Value="36"/><Setter Property="Height" Value="36"/>
+  <Setter Property="Background" Value="{DynamicResource Tint}"/><Setter Property="CornerRadius" Value="10"/>
+  <Setter Property="TextElement.Foreground" Value="{DynamicResource Accent}"/>
+ </Style>
+ <DataTemplate x:Key="AppearanceItem">
+  <StackPanel Orientation="Horizontal">
+   <ui:Glyph Kind="{Binding Icon}" Width="16" Height="16" Margin="0,0,7,0"/>
+   <TextBlock Text="{Binding Label}" VerticalAlignment="Center"/>
+  </StackPanel>
+ </DataTemplate>
  <Style TargetType="Button" x:Key="Control">
   <Setter Property="FontFamily" Value="{StaticResource BodyFont}"/><Setter Property="FontSize" Value="13"/>
   <Setter Property="Foreground" Value="{DynamicResource Ink}"/><Setter Property="Background" Value="{DynamicResource Inset}"/>
@@ -34,9 +36,14 @@
   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
    <Border x:Name="Surface" Padding="{TemplateBinding Padding}" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
     BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="8" SnapsToDevicePixels="True">
-    <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center">
+     <ui:Glyph x:Name="ButtonIcon" Kind="{TemplateBinding ui:Glyph.Icon}" Width="16" Height="16" Margin="0,0,7,0"/>
+     <ContentPresenter VerticalAlignment="Center" RecognizesAccessKey="True"/>
+    </StackPanel>
    </Border>
    <ControlTemplate.Triggers>
+    <Trigger Property="ui:Glyph.Icon" Value="{x:Null}"><Setter TargetName="ButtonIcon" Property="Visibility" Value="Collapsed"/></Trigger>
+    <Trigger Property="Content" Value="{x:Null}"><Setter TargetName="ButtonIcon" Property="Margin" Value="0"/></Trigger>
     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="BorderBrush" Value="{DynamicResource Accent}"/></Trigger>
     <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Surface" Property="BorderBrush" Value="{DynamicResource Accent}"/></Trigger>
     <Trigger Property="IsPressed" Value="True"><Setter TargetName="Surface" Property="Opacity" Value=".72"/></Trigger>
@@ -48,19 +55,27 @@
  <Style TargetType="Button" x:Key="Primary" BasedOn="{StaticResource Control}">
   <Setter Property="Background" Value="{DynamicResource Accent}"/><Setter Property="Foreground" Value="{DynamicResource AccentInk}"/>
   <Setter Property="BorderBrush" Value="{DynamicResource Accent}"/><Setter Property="FontWeight" Value="SemiBold"/>
+  <Style.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="{DynamicResource AccentHover}"/></Trigger></Style.Triggers>
  </Style>
  <Style TargetType="Button" x:Key="Quiet" BasedOn="{StaticResource Control}">
   <Setter Property="Background" Value="Transparent"/><Setter Property="BorderBrush" Value="Transparent"/><Setter Property="Foreground" Value="{DynamicResource Soft}"/>
+  <Style.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="{DynamicResource Hover}"/><Setter Property="Foreground" Value="{DynamicResource Ink}"/></Trigger></Style.Triggers>
  </Style>
  <Style TargetType="Button" x:Key="Chrome" BasedOn="{StaticResource Quiet}">
   <Setter Property="Padding" Value="0"/><Setter Property="Width" Value="36"/><Setter Property="FontSize" Value="16"/>
+ </Style>
+ <Style TargetType="Button" x:Key="CloseChrome" BasedOn="{StaticResource Chrome}">
+  <Style.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="{DynamicResource WarnFill}"/><Setter Property="Foreground" Value="{DynamicResource Warn}"/></Trigger></Style.Triggers>
  </Style>
  <Style TargetType="RadioButton" x:Key="Nav">
   <Setter Property="Foreground" Value="{DynamicResource Soft}"/><Setter Property="FontSize" Value="14"/>
   <Setter Property="FontFamily" Value="{StaticResource BodyFont}"/><Setter Property="Cursor" Value="Hand"/><Setter Property="Margin" Value="0,0,0,5"/>
   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
-   <Border x:Name="NavBox" CornerRadius="8" Height="42" Background="Transparent" Padding="12,0" BorderThickness="1">
-    <ContentPresenter VerticalAlignment="Center"/>
+   <Border x:Name="NavBox" CornerRadius="9" Height="43" Background="Transparent" Padding="11,0" BorderThickness="1">
+    <StackPanel Orientation="Horizontal">
+     <ui:Glyph Kind="{TemplateBinding ui:Glyph.Icon}" Margin="0,0,10,0"/>
+     <ContentPresenter VerticalAlignment="Center"/>
+    </StackPanel>
    </Border>
    <ControlTemplate.Triggers>
     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="NavBox" Property="Background" Value="{DynamicResource Hover}"/></Trigger>
@@ -91,10 +106,20 @@
  </Style>
  <Style TargetType="TextBox">
   <Setter Property="Background" Value="{DynamicResource Inset}"/><Setter Property="Foreground" Value="{DynamicResource Ink}"/>
-  <Setter Property="BorderBrush" Value="{DynamicResource Line}"/><Setter Property="BorderThickness" Value="1"/>
+  <Setter Property="BorderBrush" Value="{DynamicResource InputLine}"/><Setter Property="BorderThickness" Value="1"/>
   <Setter Property="CaretBrush" Value="{DynamicResource Accent}"/><Setter Property="Padding" Value="10,5"/>
   <Setter Property="MinHeight" Value="35"/><Setter Property="VerticalContentAlignment" Value="Center"/>
   <Setter Property="FontFamily" Value="{StaticResource BodyFont}"/><Setter Property="FontSize" Value="13"/>
+  <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TextBox">
+   <Border x:Name="Input" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+    BorderThickness="{TemplateBinding BorderThickness}" Padding="{TemplateBinding Padding}" CornerRadius="8" SnapsToDevicePixels="True">
+    <ScrollViewer x:Name="PART_ContentHost" VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
+   </Border>
+   <ControlTemplate.Triggers>
+    <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="Input" Property="BorderBrush" Value="{DynamicResource Accent}"/></Trigger>
+    <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".6"/></Trigger>
+   </ControlTemplate.Triggers>
+  </ControlTemplate></Setter.Value></Setter>
  </Style>
  <Style TargetType="ComboBox">
   <Setter Property="Foreground" Value="{DynamicResource Ink}"/><Setter Property="MinHeight" Value="35"/><Setter Property="FontFamily" Value="{StaticResource BodyFont}"/>
@@ -102,9 +127,13 @@
    <Grid>
     <ToggleButton Focusable="False" IsChecked="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
      <ToggleButton.Template><ControlTemplate TargetType="ToggleButton">
-      <Border CornerRadius="7" Background="{DynamicResource Inset}" BorderBrush="{DynamicResource Line}" BorderThickness="1">
-       <TextBlock Text="⌄" Margin="0,0,12,2" HorizontalAlignment="Right" VerticalAlignment="Center" Foreground="{DynamicResource Soft}"/>
+      <Border x:Name="ComboSurface" CornerRadius="8" Background="{DynamicResource Inset}" BorderBrush="{DynamicResource InputLine}" BorderThickness="1">
+       <ui:Glyph Kind="chevron" Width="14" Height="14" Margin="0,0,9,0" HorizontalAlignment="Right" Foreground="{DynamicResource Soft}"/>
       </Border>
+      <ControlTemplate.Triggers>
+       <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="ComboSurface" Property="Background" Value="{DynamicResource Hover}"/></Trigger>
+       <Trigger Property="IsChecked" Value="True"><Setter TargetName="ComboSurface" Property="BorderBrush" Value="{DynamicResource Accent}"/></Trigger>
+      </ControlTemplate.Triggers>
      </ControlTemplate></ToggleButton.Template>
     </ToggleButton>
     <ContentPresenter IsHitTestVisible="False" Margin="10,0,29,0" VerticalAlignment="Center" Content="{TemplateBinding SelectionBoxItem}" ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"/>
@@ -116,6 +145,10 @@
    </Grid>
    <ControlTemplate.Triggers><Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".55"/></Trigger></ControlTemplate.Triggers>
   </ControlTemplate></Setter.Value></Setter>
+ </Style>
+ <Style TargetType="ContextMenu">
+  <Setter Property="Background" Value="{DynamicResource Panel}"/><Setter Property="Foreground" Value="{DynamicResource Ink}"/>
+  <Setter Property="BorderBrush" Value="{DynamicResource Line}"/>
  </Style>
  <Style TargetType="ComboBoxItem">
   <Setter Property="Foreground" Value="{DynamicResource Ink}"/><Setter Property="Padding" Value="8,6"/>
