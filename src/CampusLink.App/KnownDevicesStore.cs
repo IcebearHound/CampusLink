@@ -47,20 +47,28 @@ internal sealed class KnownDevicesStore(string root)
     internal KnownDevice Advertise(string name)
     {
         using var key=Key();
-        var networks=NetworkInterface.GetAllNetworkInterfaces()
-            .Where(n=>n.OperationalStatus==OperationalStatus.Up &&
-                n.NetworkInterfaceType is not (NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel))
-            .OrderBy(n=>n.NetworkInterfaceType==NetworkInterfaceType.Ethernet ? 0 : 1)
-            .SelectMany(n=>
-            {
-                string mac=n.GetPhysicalAddress().ToString();
-                return !LocalWake.TryMac(mac,out _) ? [] : n.GetIPProperties().UnicastAddresses
-                    .Where(a=>a.Address.AddressFamily==AddressFamily.InterNetwork && a.PrefixLength is >0 and <31 &&
-                        !IPAddress.IsLoopback(a.Address) && !a.Address.Equals(IPAddress.Any))
-                    .Select(a=>new DeviceNetwork(a.Address.ToString(),mac));
-            }).Distinct().Take(6).ToArray();
-        return new(BrowserInvitation.NameFor(name),Environment.MachineName,Mailbox,
-            Convert.ToBase64String(key.ExportSubjectPublicKeyInfo()),RdpPort(),networks);
+        return new(BrowserInvitation.NameFor(name),KnownDevice.NormalizeComputer(Environment.MachineName),Mailbox,
+            Convert.ToBase64String(key.ExportSubjectPublicKeyInfo()),RdpPort(),ReadNetworks());
+    }
+
+    private static DeviceNetwork[] ReadNetworks()
+    {
+        try
+        {
+            return NetworkInterface.GetAllNetworkInterfaces()
+                .Where(n=>n.OperationalStatus==OperationalStatus.Up &&
+                    n.NetworkInterfaceType is not (NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel))
+                .OrderBy(n=>n.NetworkInterfaceType==NetworkInterfaceType.Ethernet ? 0 : 1)
+                .SelectMany(n=>
+                {
+                    string mac=n.GetPhysicalAddress().ToString();
+                    return !LocalWake.TryMac(mac,out _) ? [] : n.GetIPProperties().UnicastAddresses
+                        .Where(a=>a.Address.AddressFamily==AddressFamily.InterNetwork && a.PrefixLength is >0 and <31 &&
+                            !IPAddress.IsLoopback(a.Address) && !a.Address.Equals(IPAddress.Any))
+                        .Select(a=>new DeviceNetwork(a.Address.ToString(),mac));
+                }).Distinct().Take(6).ToArray();
+        }
+        catch (NetworkInformationException) { return []; }
     }
 
     internal void Remember(KnownDevice peer)

@@ -119,6 +119,7 @@ internal sealed class RemoteAccessSettings
             {
                 var info=selected.Device;
                 string target=LocalWake.NearbyAddress(info.Networks)?.ToString() ?? info.Computer;
+                if (target.Length==0) { detail.Text="尚未得到可用登录地址。请接入相同局域网并重新连接。"; return; }
                 if (info.RdpPort!=3389) target+=":"+info.RdpPort;
                 detail.Text=OpenWindowsLogin(target);
             }

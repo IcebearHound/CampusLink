@@ -29,7 +29,11 @@ internal static class KnownDeviceSmoke
         if (!LocalWake.SameSubnet(IPAddress.Parse("10.7.2.44"),IPAddress.Parse("10.7.3.22"),IPAddress.Parse("255.255.254.0")) ||
             LocalWake.SameSubnet(IPAddress.Parse("10.7.2.44"),IPAddress.Parse("10.7.3.22"),IPAddress.Parse("255.255.255.0")))
             throw new IOException("Saved wake information was not constrained to the active subnet.");
-        Console.WriteLine("PASS encrypted historical-device signaling, recipient binding, tampering, expiry and local wake eligibility");
+        var localized=KnownDevice.NormalizeComputer("实验室电脑");
+        if (!localized.StartsWith("xn--",StringComparison.Ordinal) || !(first with {Computer=localized}).IsValid() ||
+            !(first with {Computer=""}).IsValid() || KnownDevice.NormalizeComputer("host /admin")!="")
+            throw new IOException("Optional RDP hostname incorrectly changes the known device identity.");
+        Console.WriteLine("PASS encrypted historical-device signaling, Unicode hostnames and local wake eligibility");
     }
 
     internal static async Task RelayAsync(Uri origin,string root,CancellationToken outer)

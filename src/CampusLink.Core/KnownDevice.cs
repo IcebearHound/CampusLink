@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
@@ -10,11 +11,24 @@ public sealed record DeviceNetwork(string Address,string Mac);
 public sealed record KnownDevice(string Name,string Computer,string Mailbox,string PublicKey,int RdpPort,DeviceNetwork[] Networks)
 {
     public bool IsValid() => Name is {Length:>0 and <=48} && Name==BrowserInvitation.NameFor(Name) &&
-        Computer is {Length:>0 and <=63} && Computer.All(c=>char.IsAsciiLetterOrDigit(c) || c is '-' or '.') &&
+        Computer is {Length:<=253} && (Computer.Length==0 || string.Equals(Computer,NormalizeComputer(Computer),StringComparison.OrdinalIgnoreCase)) &&
         KnownDeviceCrypto.IsAddress(Mailbox) && KnownDeviceCrypto.IsKey(PublicKey) && RdpPort is >=0 and <=65535 &&
         Networks is {Length:<=6} && Networks.All(net=>net?.Address is {Length:<=15} &&
             IPAddress.TryParse(net.Address,out var ip) && ip.AddressFamily==AddressFamily.InterNetwork &&
             !IPAddress.IsLoopback(ip) && !ip.Equals(IPAddress.Any) && net.Mac is {Length:12} && LocalWake.TryMac(net.Mac,out _));
+
+    // An optional RDP hostname must never make the paired identity unusable.
+    public static string NormalizeComputer(string value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return "";
+        try
+        {
+            string ascii=new IdnMapping {UseStd3AsciiRules=true}.GetAscii(value.TrimEnd('.')).ToLowerInvariant();
+            return ascii.Length<=253 && Uri.CheckHostName(ascii)==UriHostNameType.Dns &&
+                ascii.All(c=>char.IsAsciiLetterOrDigit(c) || c is '-' or '.') ? ascii : "";
+        }
+        catch (ArgumentException) { return ""; }
+    }
 }
 
 public sealed record KnownSignal(Guid Id,string Kind,long Expires,string? Sdp=null)
