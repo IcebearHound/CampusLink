@@ -22,6 +22,11 @@ var sandbox = Path.Combine(Path.GetTempPath(), "CampusLink-smoke-" + Guid.NewGui
 Directory.CreateDirectory(sandbox);
 try
 {
+    if (args.Contains("--nearby-smoke"))
+    {
+        await NearbySmoke.RunAsync(sandbox,ct);
+        return;
+    }
     if (args.Contains("--offline-answer-smoke"))
     {
         await OfflineAnswerSmoke.RunAsync(ct);
@@ -44,6 +49,7 @@ try
         return;
     }
     DesktopSmoke.ValidateProtocol();
+    BrowserSmoke.ValidateClipboardBinding();
     if (args.Contains("--desktop-smoke"))
     {
         await DesktopSmoke.NativeAsync(sandbox,ct);
@@ -54,6 +60,7 @@ try
     await TestWorkspaceEntriesAsync(sandbox, ct);
     await BrowserSmoke.TestCodeRoutingAsync(ct);
     await BrowserSmoke.TestServiceHealthAsync(ct);
+    await NearbySmoke.RunAsync(sandbox,ct);
     NetworkSmoke.Run();
     await NetworkSmoke.TestRepairAsync();
     if (OperatingSystem.IsWindows())

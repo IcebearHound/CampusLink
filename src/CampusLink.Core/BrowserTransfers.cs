@@ -33,7 +33,7 @@ public sealed class BrowserIncoming(Guid id, Guid peer, string kind, string name
 }
 
 /// <summary>Web workspace v1 protocol. One file in each direction; receiver credits bound queued bytes.</summary>
-public sealed class BrowserTransfers(string directory, Func<string, string>? cachePayload = null, WorkspaceFiles? workspace = null, bool autoAccept = true, bool clipboardEnabled = true, bool rememberDevices = false) : IDisposable
+public sealed class BrowserTransfers(string directory, Func<string, string>? cachePayload = null, WorkspaceFiles? workspace = null, bool autoAccept = true, bool clipboardEnabled = true, bool rememberDevices = false, bool desktopClipboardOnly = false) : IDisposable
 {
     public const int Chunk = 16384, WindowBytes = 16 * Chunk;
     public const long MaxFile = 1L << 30, MaxText = 1L << 20, MaxImage = 12L << 20;
@@ -129,7 +129,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
         _ = ReceiveAsync(link);
         try
         {
-            Send(link,new {type="hello",version=1,session,clipboard=clipboardEnabled ? 1 : 0,paths=workspace is not null,transferControl=1,desktop=rtc.Desktop is null ? 0 : 1,desktopText=rtc.Desktop is not null,desktopChallenge=rtc.Desktop?.LocalChallenge,knownDevices=rememberDevices?1:0,knownReconnect=rememberDevices?1:0});
+            Send(link,new {type="hello",version=1,session,clipboard=clipboardEnabled ? 1 : 0,desktopClipboard=rtc.Desktop is not null && (clipboardEnabled || desktopClipboardOnly) ? 1 : 0,paths=workspace is not null,transferControl=1,desktop=rtc.Desktop is null ? 0 : 1,desktopText=rtc.Desktop is not null,desktopChallenge=rtc.Desktop?.LocalChallenge,knownDevices=rememberDevices?1:0,knownReconnect=rememberDevices?1:0});
             await link.Hello.Task.WaitAsync(TimeSpan.FromSeconds(8),token).ConfigureAwait(false);
         }
         catch { rtc.Dispose(); throw; }
@@ -379,13 +379,14 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
             link.KnownReconnect=link.KnownDevices && Number(obj,"knownReconnect")==1;
             link.Peer = other;
             link.Controls = Number(obj,"transferControl") == 1;
-            if (clipboardEnabled && Number(obj,"clipboard") == 1)
+            bool manualClipboard = clipboardEnabled && Number(obj,"clipboard") == 1;
+            bool desktopClipboard = (clipboardEnabled || desktopClipboardOnly) && link.Desktop is not null &&
+                Number(obj,"desktopClipboard") == 1;
+            if (manualClipboard || desktopClipboard)
             {
-                link.Clipboard = new(session, other, message => Send(link,message), bytes => link.Rtc.Send(bytes));
-                link.Clipboard.Changed += () =>
-                {
-                    if (!link.Clipboard.Active) _ = InvalidateClipboardAsync(link);
-                };
+                link.Clipboard = new(session, other, message => Send(link,message), bytes => link.Rtc.Send(bytes),
+                    manualClipboard, desktopClipboard);
+                link.Clipboard.Changed += () => _ = InvalidateClipboardAsync(link);
             }
             link.Hello.TrySetResult(other);
             return;

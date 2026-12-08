@@ -11,23 +11,9 @@ internal sealed partial class RemoteDesktop
     internal sealed record RemoteFile(string Name,long? Size);
     internal sealed record RemoteListing(string Folder,RemoteFile[] Entries,bool More,string? Error);
 
-    internal BrowserClipboard? ActiveClipboard => session is { Clipboard:true, Phase:Phase.Viewing or Phase.Hosting } current
-        ? current.Peer.Clipboard : null;
-
     private void SetClipboard(Session s,bool enabled)
     {
-        if (session!=s || !s.Clipboard || s.Peer.Clipboard is not { } binding) return;
-        s.ClipboardWasEnabled ??= binding.Enabled;
-        try { binding.Enable(enabled); }
-        catch (IOException) { notify("与目标的剪贴板连接已断开。"); }
-        WorkspaceOwner?.RefreshClipboardBinding();
-    }
-
-    private void RestoreClipboard(Session s)
-    {
-        if (s.Peer.Clipboard is { } binding && s.ClipboardWasEnabled is { } before && before!=binding.Enabled)
-            try { binding.Enable(before); } catch (IOException) { }
-        WorkspaceOwner?.RefreshClipboardBinding();
+        if (session==s && s.Clipboard) SetClipboardSession(s,enabled);
     }
 
     private bool FeatureSignal(Session s,DesktopMessage kind,ReadOnlyMemory<byte> body)
@@ -40,7 +26,7 @@ internal sealed partial class RemoteDesktop
                 s.Workspace=(body.Span[0]&2)!=0;
                 s.Peer.WakeOffered=(body.Span[0]&4)!=0;
                 s.Peer.WakeChanged?.Invoke(s.Peer.WakeOffered.Value);
-                if (s.Clipboard) SetClipboard(s,true);
+                if (!s.Clipboard) SetClipboardSession(s,false);
                 s.Viewer?.Features(s.Clipboard,s.Workspace);
             }
         }
@@ -99,10 +85,23 @@ internal sealed partial class RemoteDesktop
             var path=WorkspacePathEncoding.GetString(request.Span);
             ReceivePaths.Validate(path);
             var parent=path.LastIndexOf('/') is >=0 and var cut ? path[..cut] : "";
-            bool listed=await Task.Run(()=>workspace.Browse(parent).Any(x=>x.Size.HasValue && x.Relative==path),s.Life.Token);
+            bool listed=await Task.Run(()=>BrowseVisible(workspace,parent).Any(x=>x.Size.HasValue && x.Relative==path),s.Life.Token);
             if (listed && session==s) await offer(path);
         }
         catch (Exception e) when (e is OperationCanceledException or IOException or UnauthorizedAccessException or ArgumentException) { }
+    }
+
+    private static IReadOnlyList<WorkspaceEntry> BrowseVisible(WorkspaceFiles workspace,string folder)
+    {
+        if (folder.Length!=0)
+        {
+            var path=ReceivePaths.Resolve(workspace.Root,folder);
+            for (var parent=new DirectoryInfo(path); parent is not null &&
+                !string.Equals(parent.FullName,Path.TrimEndingDirectorySeparator(workspace.Root),StringComparison.OrdinalIgnoreCase); parent=parent.Parent)
+                if ((parent.Attributes & (FileAttributes.Hidden | FileAttributes.System | FileAttributes.ReparsePoint))!=0)
+                    throw new IOException("目标路径不在可共享的文件夹中。");
+        }
+        return workspace.Browse(folder);
     }
 
     private async Task ReadWorkspace(Session s,ReadOnlyMemory<byte> request)
@@ -115,8 +114,7 @@ internal sealed partial class RemoteDesktop
         RemoteListing list;
         try
         {
-            if (folder.Length!=0) ReceivePaths.Validate(folder);
-            var entries=await Task.Run(()=>workspace.Browse(folder),s.Life.Token);
+            var entries=await Task.Run(()=>BrowseVisible(workspace,folder),s.Life.Token);
             list=new(folder,entries.Take(RemoteItemLimit).Select(e=>new RemoteFile(e.Name,e.Size)).ToArray(),entries.Count>RemoteItemLimit,null);
         }
         catch (OperationCanceledException) { return; }

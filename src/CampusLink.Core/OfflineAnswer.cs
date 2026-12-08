@@ -59,20 +59,7 @@ public sealed class OfflineAnswerListener : IDisposable
             listener.Server.DualMode = false;
             listener.ExclusiveAddressUse = true;
             listener.Start(4);
-            using var key = RSA.Create(2048);
-            var request = new CertificateRequest("CN=CampusLink offline", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-            request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
-            var now = DateTimeOffset.UtcNow;
-            var certificate = request.CreateSelfSigned(now.AddMinutes(-1), now.AddMinutes(10));
-            if (OperatingSystem.IsWindows())
-            {
-                // Schannel cannot use an ephemeral private key from CreateSelfSigned.
-                // UserKeySet without PersistKeySet removes the temporary key when the cert is disposed.
-                using var ephemeral = certificate;
-                var pfx = ephemeral.Export(X509ContentType.Pkcs12);
-                try { certificate = X509CertificateLoader.LoadPkcs12(pfx, null, X509KeyStorageFlags.UserKeySet); }
-                finally { CryptographicOperations.ZeroMemory(pfx); }
-            }
+            var certificate = LocalPairingCertificate.Create("CN=CampusLink offline");
             return new(listener, certificate, addresses);
         }
         catch

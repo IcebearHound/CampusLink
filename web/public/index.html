@@ -120,8 +120,8 @@
       </section>
       </div>
       <section class="card tool clipboard" id="clipboard-tool" aria-labelledby="clip-title">
-        <div class="card-title tool-title"><span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-clipboard"/></svg></span><div><h2 id="clip-title">绑定剪贴板</h2><p>两端开启后同步文本和图片；超过 100 MB 需对方确认。</p></div></div>
-        <div class="actions"><button id="clip-toggle" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg><span id="clip-toggle-label">开启绑定</span></button><button id="clip-apply" class="flat" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg>复制最新内容</button><button id="clip-send-large" type="button" hidden>发送大剪贴板</button></div>
+        <div class="card-title tool-title"><span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-clipboard"/></svg></span><div><h2 id="clip-title">绑定剪贴板</h2><p>一方请求、对方同意后，同步新复制的文本和图片；超过 100 MB 仍需确认接收。</p></div></div>
+        <div class="actions"><button id="clip-toggle" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg><span id="clip-toggle-label">请求绑定</span></button><button id="clip-apply" class="flat" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg>复制最新内容</button><button id="clip-send-large" type="button" hidden>发送大剪贴板</button></div>
         <p id="clip-status" role="status">先配对设备。</p>
         <textarea id="clip-input" rows="2" aria-label="粘贴新内容到已绑定剪贴板" placeholder="在这里粘贴即可同步" hidden></textarea>
         <div class="clip-history">
@@ -216,6 +216,17 @@
     <p id="pair-feedback" class="notice" role="status"></p>
     <button type="button" id="pair-debug" class="flat pairing-debug" aria-haspopup="dialog" hidden>查看配对诊断</button>
     <div class="dialog-foot" id="dialog-foot" hidden><span><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>只向你信任的人分享邀请</span><button type="button" id="cancel-pair" class="flat">取消配对</button></div>
+  </dialog>
+  <dialog class="pair-modal" id="clip-consent" aria-labelledby="clip-consent-title" aria-describedby="clip-consent-message">
+    <div class="dialog-head">
+      <span class="tile dialog-tile"><svg class="icon" aria-hidden="true"><use href="#i-clipboard"/></svg></span>
+    </div>
+    <h2 id="clip-consent-title">同意绑定剪贴板？</h2>
+    <p id="clip-consent-message" class="pair-message"></p>
+    <div class="dialog-actions">
+      <button type="button" id="clip-decline" autofocus>拒绝</button>
+      <button type="button" id="clip-accept" class="primary">同意绑定</button>
+    </div>
   </dialog>
   <dialog class="pair-modal" id="diagnostics-dialog" aria-labelledby="diagnostics-title" aria-describedby="diagnostics-intro">
     <div class="dialog-head">

@@ -132,7 +132,9 @@ for (const mode of ["cloud","cloud-join","manual","join"]) test("Windows native 
       input.dispatchEvent(new Event("change",{bubbles:true}));
     });
     await native.wait("SHARED");
-    await page.locator("#clip-toggle").click();
+    const consent = page.getByRole("dialog",{name:"同意绑定剪贴板？"});
+    await expect(consent).toContainText("Windows 原生测试");
+    await consent.getByRole("button",{name:"同意绑定"}).click();
     await expect(page.locator("#clip-status")).toContainText("前台时自动同步");
     await page.evaluate(() => { window.testClipboard = "来自浏览器的文本"; });
     await expect.poll(() => page.evaluate(() => window.testClipboard)).toBe("来自 Windows 的自动同步");

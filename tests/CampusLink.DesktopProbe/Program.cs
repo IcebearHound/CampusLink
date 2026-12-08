@@ -23,6 +23,7 @@ internal static class Program
     private static int Main(string[] args)
     {
         if (args.FirstOrDefault()=="--trusted-reconnect") return KnownReconnectProbe.Run(args);
+        if (args.FirstOrDefault()=="--nearby-ui") return NearbyUiProbe.Run(args.ElementAtOrDefault(1));
         var app=new Application { ShutdownMode=ShutdownMode.OnExplicitShutdown };
         foreach (string resource in new[] { "Palettes/Light.xaml","Theme.xaml" })
             app.Resources.MergedDictionaries.Add(new ResourceDictionary { Source=new($"pack://application:,,,/CampusLink;component/{resource}") });
@@ -34,7 +35,7 @@ internal static class Program
                 if (args.FirstOrDefault()=="--known-settings") await KnownSettingsProbe.RunAsync(args.ElementAtOrDefault(1),limit.Token);
                 else if (args.FirstOrDefault()=="--viewer-preview") ViewerPreview(args.ElementAtOrDefault(1));
                 else if (args.FirstOrDefault()=="--motion-bench") await DesktopMotionProbe.RunAsync(limit.Token);
-                else await TestAsync(args.FirstOrDefault(),limit.Token);
+                else await TestAsync(args.FirstOrDefault(arg=>arg!="--status-only"),args.Contains("--status-only"),limit.Token);
                 app.Shutdown(0);
             }
             catch (Exception ex) { Console.Error.WriteLine(ex); app.Shutdown(1); }
@@ -87,7 +88,7 @@ internal static class Program
         Console.WriteLine("PASS remote viewer HUD, target workspace selection and clipboard controls");
     }
 
-    private static async Task TestAsync(string? preview, CancellationToken token)
+    private static async Task TestAsync(string? preview,bool statusOnly,CancellationToken token)
     {
         if (!DesktopInputTarget.IsInteractiveDesktop()) throw new IOException("Run this probe on an unlocked Windows desktop.");
         var screen=System.Windows.Forms.Screen.PrimaryScreen ?? throw new IOException("No physical display.");
@@ -99,7 +100,7 @@ internal static class Program
             if (!SetWindowPos(new WindowInteropHelper(fixture).Handle,new(-1),b.X,b.Y,b.Width,b.Height,0x10))
                 throw new IOException("Cannot cover the display used by the capture probe.");
         };
-        fixture.Show();
+        if (!statusOnly) fixture.Show();
         var root=Directory.CreateTempSubdirectory("campuslink-desktop-probe-");
         try
         {
@@ -117,7 +118,9 @@ internal static class Program
             using var remote = new RemoteDesktop(fixture, text=> { notices.Add(text); Console.WriteLine("NOTICE "+text); },trusted);
             using var identity=ECDsa.Create(ECCurve.NamedCurves.nistP256);
             string identityKey=Convert.ToBase64String(identity.ExportSubjectPublicKeyInfo());
-            var tracked = remote.Track(files.Desktop,"实验室电脑") ?? throw new IOException("No connected peer.");
+            var localClipboard = files.Clipboard ?? throw new IOException("No clipboard capability.");
+            var peerClipboard = other.Clipboard ?? throw new IOException("No peer clipboard capability.");
+            var tracked = remote.Track(files.Desktop,"实验室电脑",localClipboard) ?? throw new IOException("No connected peer.");
             await using var incoming=peer.ReadAsync(token).GetAsyncEnumerator();
 
             var id=Guid.NewGuid();
@@ -131,6 +134,8 @@ internal static class Program
                 throw new IOException("Screen or state was sent before explicit consent.");
 
             long started = Stopwatch.GetTimestamp();
+            peerClipboard.SetDesktopSession(id);
+            if (localClipboard.Active) throw new IOException("Clipboard started before the host accepted desktop sharing.");
             Click(consent,"开始共享");
             byte[] accept=await firstMessage;
             Verify(accept,id,DesktopMessage.Accept);
@@ -141,6 +146,12 @@ internal static class Program
             BinaryPrimitives.WriteInt64LittleEndian(sentProbe,probeStamp);
             DesktopProtocol.Send(peer,DesktopMessage.Probe,id,sentProbe);
             bool confirmedLatencyProbe=false;
+            while (!localClipboard.Active || !peerClipboard.Active) await Task.Delay(15,token);
+            if (!localClipboard.Automatic || !peerClipboard.Automatic)
+                throw new IOException("Approved view-only desktop session did not auto-bind the clipboard.");
+            var sharing=await WaitWindow("正在共享 · CampusLink",token);
+            await CheckCompact(sharing,preview is null ? null : Path.ChangeExtension(preview,".sharing.png"));
+            await MinimizeFromClose(sharing);
             var animation=((Grid)fixture.Content).Children.OfType<Border>().Last();
             int samples=0;
             EventHandler tick=(_,_)=>animation.Background=new SolidColorBrush(Color.FromRgb((byte)(50+samples++%100),92,148));
@@ -151,7 +162,7 @@ internal static class Program
             var recent=new Queue<long>();
             try
             {
-                while (Stopwatch.GetElapsedTime(started).TotalSeconds<4.5 || frames==0)
+                while (frames==0 || !statusOnly && Stopwatch.GetElapsedTime(started).TotalSeconds<4.5)
                 {
                     var frame=await ReadFrame();
                     if (frame.Format==DesktopPixels.LosslessBgr32)
@@ -179,11 +190,12 @@ internal static class Program
                     Ack(frame);
                 }
                 if (!confirmedLatencyProbe) throw new IOException("The active peer did not return the HUD RTT sample.");
-                if (frames<12 || delta==0) throw new IOException("Capture did not stream changing areas continuously.");
+                if (!statusOnly && (frames<12 || delta==0)) throw new IOException("Capture did not stream changing areas continuously.");
                 double seconds=Stopwatch.GetElapsedTime(started).TotalSeconds;
-                Console.WriteLine($"PASS desktop opt-in, view-only, capture and delta decode; first frame {first:F0} ms, {frames/seconds:F1} frames/s average, {peak:F0} peak over 1 s ({delta}/{frames} deltas, {lossless} lossless), {(bytes*8/seconds/1_000_000):F2} Mbit/s, width {minWidth}–{maxWidth}px");
+                if (!statusOnly)
+                    Console.WriteLine($"PASS desktop opt-in, view-only, capture and delta decode; first frame {first:F0} ms, {frames/seconds:F1} frames/s average, {peak:F0} peak over 1 s ({delta}/{frames} deltas, {lossless} lossless), {(bytes*8/seconds/1_000_000):F2} Mbit/s, width {minWidth}–{maxWidth}px");
 
-                if (maxWidth>1280)
+                if (!statusOnly && maxWidth>1280)
                 {
                     // Hold acknowledgements to exercise the exact same rate control as a congested path.
                     long slow=Stopwatch.GetTimestamp();
@@ -200,11 +212,32 @@ internal static class Program
                 }
             }
             finally { CompositionTarget.Rendering-=tick; }
-            Click(consent,"结束共享");
+            do { accept=await Next(); }
+            while (DesktopProtocol.TryRead(accept,out var type,out _) && type is not (DesktopMessage.Pulse or DesktopMessage.End));
+            Verify(accept,id,DesktopMessage.Pulse);
+            if (!localClipboard.Active || !peerClipboard.Active)
+                throw new IOException("Minimizing the sharing status broke clipboard binding.");
+            sharing.WindowState=WindowState.Normal;
+            Click(sharing,"结束共享");
+            while (peerClipboard.Active) await Task.Delay(15,token);
+            if (localClipboard.Active) throw new IOException("Clipboard remained active after ending desktop sharing.");
+            peerClipboard.SetDesktopSession(null);
             while (true)
             {
                 var message=await Next();
                 if (DesktopProtocol.TryRead(message,out var m,out var s) && m==DesktopMessage.End && s==id) break;
+            }
+            Console.WriteLine("PASS compact sharing status, native × minimizes, pulses continue, and End stops");
+
+            if (statusOnly)
+            {
+                var retry=Guid.NewGuid();
+                DesktopProtocol.Send(peer,DesktopMessage.Request,retry);
+                var nextConsent=await WaitWindow("远程协助请求",token);
+                CloseFromChrome(nextConsent);
+                // The consent form is not a passive indicator: × must still decline the request.
+                Verify(await Next(),retry,DesktopMessage.Decline);
+                Console.WriteLine("PASS immediate retry on the same connection shows a fresh consent prompt; consent × declines");
             }
 
             async Task<DesktopFrame> ReadFrame()
@@ -231,8 +264,10 @@ internal static class Program
             remote.Request(tracked);
             byte[] request=await Next();
             if (!DesktopProtocol.TryRead(request,out var kind,out id) || kind!=DesktopMessage.Request) throw new IOException("Controller did not request consent.");
-            DesktopProtocol.Send(peer,DesktopMessage.Accept,id,[1]);
             var viewer=await WaitWindow("远程桌面 · 实验室电脑",token);
+            await CheckCompact(viewer,preview is null ? null : Path.ChangeExtension(preview,".waiting.png"));
+            await MinimizeFromClose(viewer);
+            DesktopProtocol.Send(peer,DesktopMessage.Accept,id,[1]);
             var tile=Scene(1);
             var width=1920;
             var height=1080;
@@ -245,13 +280,13 @@ internal static class Program
             encoder.Frames.Add(BitmapFrame.Create(source));
             using var jpeg=new MemoryStream();
             encoder.Save(jpeg);
-            new DesktopFrame(1,new(width,height,0,0,width,height),jpeg.ToArray()).Send(peer,id,token);
-            while (true)
-            {
-                var message=await Next();
-                if (DesktopProtocol.TryRead(message,out var m,out var s) && m==DesktopMessage.Presented && s==id) break;
-                if (m==DesktopMessage.End) throw new IOException("Viewer failed to present: "+string.Join(" / ",notices));
-            }
+            byte[] picture=jpeg.ToArray();
+            await Present(1);
+            if (viewer.WindowState!=WindowState.Minimized)
+                throw new IOException("First frame restored a window the user had minimized.");
+            viewer.WindowState=WindowState.Normal;
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            if (viewer.ActualHeight<=120) throw new IOException("Viewer did not expand after the first frame.");
             if (!Elements<TextBlock>(viewer).Any(t=>t.Text.Contains("1920 × 1080",StringComparison.Ordinal)))
                 throw new IOException("Viewer did not display the negotiated resolution.");
             Click(viewer,"输入文字…");
@@ -269,9 +304,12 @@ internal static class Program
                 }
                 if (m==DesktopMessage.End) throw new IOException("IME text was not sent.");
             }
-            Click(viewer,"全屏");
-            if (viewer.WindowStyle!=WindowStyle.None) throw new IOException("Fullscreen toggle did not take effect.");
-            Click(viewer,"退出全屏");
+            if (!statusOnly)
+            {
+                Click(viewer,"全屏");
+                if (viewer.WindowStyle!=WindowStyle.None) throw new IOException("Fullscreen toggle did not take effect.");
+                Click(viewer,"退出全屏");
+            }
             if (preview is not null)
             {
                 await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
@@ -282,13 +320,30 @@ internal static class Program
                 using var output=File.Create(preview);
                 png.Save(output);
             }
+            await MinimizeFromClose(viewer);
+            await Present(2);
+            viewer.WindowState=WindowState.Normal;
             Click(viewer,"结束会话");
             while (true)
             {
                 var message=await Next();
                 if (DesktopProtocol.TryRead(message,out var m,out var s) && m==DesktopMessage.End && s==id) break;
             }
-            Console.WriteLine("PASS native viewer decode, drawing, fullscreen and ending the session");
+            Console.WriteLine("PASS compact wait, native × before and after first frame, frame presentation while minimized, and explicit End");
+
+            async Task Present(int sequence)
+            {
+                new DesktopFrame(sequence,new(width,height,0,0,width,height),picture).Send(peer,id,token);
+                while (true)
+                {
+                    var message=await Next();
+                    if (!DesktopProtocol.TryRead(message,out var m,out var s) || s!=id) continue;
+                    if (m==DesktopMessage.End) throw new IOException("Viewer failed to present: "+string.Join(" / ",notices));
+                    if (m==DesktopMessage.Presented && BinaryPrimitives.ReadInt32LittleEndian(message.AsSpan(DesktopProtocol.HeaderSize))==sequence) return;
+                }
+            }
+
+            if (statusOnly) return;
 
             if (DesktopInputTarget.CanControl)
             {
@@ -298,7 +353,6 @@ internal static class Program
                     HorizontalAlignment=HorizontalAlignment.Center };
                 ((Grid)fixture.Content).Children.Add(input);
                 fixture.Show();
-                await Task.Delay(TimeSpan.FromSeconds(Math.Max(0,8.1-Stopwatch.GetElapsedTime(started).TotalSeconds)),token);
                 id=Guid.NewGuid();
                 DesktopProtocol.Send(peer,DesktopMessage.Request,id,peer.CreateTrustProof(id,identity)!);
                 var allowControl=await WaitWindow("远程协助请求",token);
@@ -326,7 +380,7 @@ internal static class Program
                     await Task.Delay(15,token);
                 if (!input.Text.EndsWith(composed,StringComparison.Ordinal))
                     throw new IOException("Authorized Unicode text did not reach the host's focused test window.");
-                Click(allowControl,"结束共享");
+                Click(await WaitWindow("正在共享 · CampusLink",token),"结束共享");
                 Console.WriteLine("PASS explicit consent, actual Windows keyboard and Chinese Unicode input (including a supplementary character)");
                 while (true)
                 {
@@ -336,7 +390,6 @@ internal static class Program
                 if (new DesktopTrustedDevices(root.FullName).Find(identityKey) is not { Control:true })
                     throw new IOException("The explicit remembered device grant was not saved.");
 
-                await Task.Delay(TimeSpan.FromSeconds(8.1),token);
                 id=Guid.NewGuid();
                 DesktopProtocol.Send(peer,DesktopMessage.Request,id,peer.CreateTrustProof(id,identity)!);
                 var auto=await Next();
@@ -423,6 +476,31 @@ internal static class Program
     private static void Click(Window window,string caption) =>
         Elements<Button>(window).Single(b=>(string)b.Content==caption).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
 
+    private static void CloseFromChrome(Window window) =>
+        SendMessage(new WindowInteropHelper(window).Handle,0x0112,0xf060,0); // WM_SYSCOMMAND / SC_CLOSE
+
+    private static async Task MinimizeFromClose(Window window)
+    {
+        CloseFromChrome(window);
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        if (window.WindowState!=WindowState.Minimized || !window.IsVisible || !window.ShowInTaskbar)
+            throw new IOException("Native × did not minimize a restorable remote window.");
+    }
+
+    private static async Task CheckCompact(Window window,string? preview)
+    {
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        if (window.ActualWidth>370 || window.ActualHeight>120)
+            throw new IOException($"Remote status is too large: {window.ActualWidth} × {window.ActualHeight}.");
+        if (preview is null || window.Content is not FrameworkElement content) return;
+        var img=new RenderTargetBitmap((int)Math.Ceiling(content.ActualWidth),(int)Math.Ceiling(content.ActualHeight),96,96,PixelFormats.Pbgra32);
+        img.Render(content);
+        var png=new PngBitmapEncoder();
+        png.Frames.Add(BitmapFrame.Create(img));
+        using var output=File.Create(preview);
+        png.Save(output);
+    }
+
     private static IEnumerable<T> Elements<T>(DependencyObject root) where T:DependencyObject
     {
         if (root is T t) yield return t;
@@ -431,5 +509,6 @@ internal static class Program
     }
 
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern nint SendMessage(nint hwnd,uint message,nint wParam,nint lParam);
     [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hwnd,IntPtr after,int x,int y,int width,int height,uint flags);
 }

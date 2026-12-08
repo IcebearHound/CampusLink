@@ -3,14 +3,17 @@ using System.Text.Json;
 namespace CampusLink.Core;
 
 /// <summary>Optional, connection-scoped clipboard stream. File frames never exceed Chunk bytes.</summary>
-public sealed class BrowserClipboard(Guid session, Guid peer, Action<object> control, Action<byte[]> data)
+public sealed class BrowserClipboard(Guid session, Guid peer, Action<object> control, Action<byte[]> data,
+    bool manual = true, bool desktop = false)
 {
     public const int FrameSize = BrowserTransfers.Chunk + 1;
     private const int Batch = 8 * BrowserTransfers.Chunk;
     private const byte Marker = 0xc1;
     private readonly object gate = new();
     private readonly bool localWinsTies = string.CompareOrdinal(session.ToString("D"), peer.ToString("D")) > 0;
-    private string? local, remote;
+    private string? local, remote, localManual, remoteManual;
+    private Guid? desktopSession, peerDesktopSession, stoppedDesktop, peerStoppedDesktop;
+    private bool declined;
     private int clock, latest, consentVersion;
     private bool fromPeer, closed;
     private Entry? sending, queued, receiving;
@@ -25,7 +28,14 @@ public sealed class BrowserClipboard(Guid session, Guid peer, Action<object> con
         public int Offset;
     }
 
-    public bool Enabled { get { lock (gate) return local is not null; } }
+    public bool ManualAvailable => manual;
+    public bool SupportsDesktop => desktop;
+    private bool DesktopOffered => desktopSession is { } id && stoppedDesktop != id && peerStoppedDesktop != id;
+    public bool Automatic { get { lock (gate) return Active && localManual != local; } }
+    public bool StartingWithDesktop { get { lock (gate) return !closed && DesktopOffered && !Active; } }
+    public bool Enabled { get { lock (gate) return !closed && (localManual is not null || DesktopOffered); } }
+    public bool Declined { get { lock (gate) return declined; } }
+    public string? IncomingRequest { get { lock (gate) return !closed && localManual is null && !DesktopOffered ? remoteManual : null; } }
     public bool Active { get { lock (gate) return !closed && local is not null && remote is not null; } }
     public int? CaptureConsent() { lock (gate) return Active ? consentVersion : null; }
     internal string? TransferToken(int consent) { lock (gate) return Active && consent == consentVersion ? local : null; }
@@ -39,12 +49,79 @@ public sealed class BrowserClipboard(Guid session, Guid peer, Action<object> con
     {
         lock (gate)
         {
-            if (closed || value == (local is not null)) return;
-            local = value ? Guid.NewGuid().ToString("D") : null;
-            ResetStream();
-            control(new { type = "clip-bind", token = local });
+            if (closed) return;
+            if (value)
+            {
+                if (!manual || localManual is not null || DesktopOffered) return;
+                Bind(remoteManual, true);
+                return;
+            }
+            if (!Enabled) return;
+            string? reply = remoteManual;
+            bool hadManual = localManual is not null || reply is not null;
+            localManual = remoteManual = null;
+            declined = false;
+            Guid? stop = DesktopOffered ? desktopSession : null;
+            if (stop is not null) stoppedDesktop = stop;
+            UpdateStream();
+            if (stop is { } id) SendDesktop(id, false);
+            if (hadManual) SendManual(null, reply);
             Changed?.Invoke();
         }
+    }
+
+    public void Respond(string request, bool allow)
+    {
+        lock (gate)
+        {
+            if (IncomingRequest != request) return;
+            Bind(request, allow);
+        }
+    }
+
+    private void Bind(string? reply, bool allow)
+    {
+        declined = false;
+        localManual = allow ? Guid.NewGuid().ToString("D") : null;
+        if (!allow) remoteManual = null;
+        UpdateStream();
+        SendManual(localManual, reply);
+        Changed?.Invoke();
+    }
+
+    private void SendManual(string? token, string? reply)
+    {
+        if (reply is null) control(new { type = "clip-bind", token });
+        else control(new { type = "clip-bind", token, reply });
+    }
+
+    // Only an approved desktop session on this device can authorize the peer's announcement.
+    public void SetDesktopSession(Guid? id)
+    {
+        lock (gate)
+        {
+            if (closed || !desktop || desktopSession == id || id == Guid.Empty) return;
+            var previous = desktopSession;
+            desktopSession = id;
+            UpdateStream();
+            if (previous is { } ended) SendDesktop(ended, false);
+            if (DesktopOffered && id is { } started) SendDesktop(started, true);
+            Changed?.Invoke();
+        }
+    }
+
+    private void SendDesktop(Guid id, bool enabled) => control(new { type = "clip-desktop", session = id, enabled });
+
+    private void UpdateStream()
+    {
+        string? nextLocal = null, nextRemote = null;
+        if (localManual is not null && remoteManual is not null)
+            (nextLocal, nextRemote) = (localManual, remoteManual);
+        else if (DesktopOffered && desktopSession == peerDesktopSession)
+            nextLocal = nextRemote = desktopSession!.Value.ToString("D");
+        if ((local, remote) == (nextLocal, nextRemote)) return;
+        (local, remote) = (nextLocal, nextRemote);
+        ResetStream();
     }
 
     public bool Publish(string kind, byte[] bytes, int? consent = null)
@@ -69,10 +146,38 @@ public sealed class BrowserClipboard(Guid session, Guid peer, Action<object> con
             string? token = String(obj, "token");
             if (type == "clip-bind")
             {
-                if (token is not null && (!Guid.TryParseExact(token,"D",out var id) || id == Guid.Empty)) return;
-                if (remote == token) return;
-                remote = token;
-                ResetStream();
+                if (!manual || !obj.TryGetProperty("token", out var value) ||
+                    (value.ValueKind != JsonValueKind.Null && !ValidId(token, out _))) return;
+                bool isReply = obj.TryGetProperty("reply", out _);
+                if (isReply && (localManual is null || String(obj, "reply") != localManual)) return;
+                if (token is null)
+                {
+                    if (remoteManual is null && !isReply) return;
+                    declined = localManual is not null && remoteManual is null;
+                    localManual = remoteManual = null;
+                }
+                else
+                {
+                    if (remoteManual == token) return;
+                    declined = false;
+                    remoteManual = token;
+                }
+                UpdateStream();
+                Changed?.Invoke();
+                return;
+            }
+            if (type == "clip-desktop")
+            {
+                if (!desktop || !ValidId(String(obj, "session"), out var id) ||
+                    !obj.TryGetProperty("enabled", out var enabled)) return;
+                if (enabled.ValueKind == JsonValueKind.True) peerDesktopSession = id;
+                else if (enabled.ValueKind == JsonValueKind.False)
+                {
+                    if (peerDesktopSession == id) peerDesktopSession = null;
+                    peerStoppedDesktop = id;
+                }
+                else return;
+                UpdateStream();
                 Changed?.Invoke();
                 return;
             }
@@ -156,6 +261,7 @@ public sealed class BrowserClipboard(Guid session, Guid peer, Action<object> con
     }
 
     internal void Close() { lock (gate) { closed = true; ResetStream(); Changed?.Invoke(); } }
+    private static bool ValidId(string? token, out Guid id) => Guid.TryParseExact(token, "D", out id) && id != Guid.Empty;
     private static bool Valid(string kind,int length) => kind is "text" or "image" && length > 0 && length <= BrowserTransfers.Limit(kind);
     private static int Number(JsonElement obj,string key) => obj.TryGetProperty(key,out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var n) ? n : -1;
     private static string? String(JsonElement obj,string key) => obj.TryGetProperty(key,out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
