@@ -53,4 +53,4 @@ dotnet run --project tests/CampusLink.Smoke -c Release
 
 Windows 本机测试覆盖配对输入、原生 WebRTC 文件传输、远程桌面通道与更新回撤。在独立测试桌面上运行 `dotnet run --project tests/CampusLink.DesktopProbe -c Release`，可验证本机采集、授权、按键、全屏与实际绘制；测试会短暂覆盖主屏幕，向自带的测试窗口发送一个字母。浏览器和 Windows 互通测试见[网页端开发与测试](docs/WEB.md#开发与测试)。安装 EXE 和便携 ZIP 同时输出到 `artifacts/`。
 
-**当前为预览版。** x64 安装版和便携版均未做代码签名。校园网启用终端隔离时，设备可能无法直接互连。
+Windows x64 安装版和便携版均未做代码签名。校园网启用终端隔离时，设备可能无法直接互连。
