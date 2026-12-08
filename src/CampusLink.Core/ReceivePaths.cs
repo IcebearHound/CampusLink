@@ -5,7 +5,7 @@ public static class ReceivePaths
     private static readonly string[] Devices = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"];
     private const string Staging = ".campuslink-parts";
 
-    public static string Resolve(string root, string relative)
+    public static void Validate(string relative)
     {
         if (relative.Length is 0 or > 850) throw new IOException("文件相对路径过长或为空。");
         var parts = relative.Split('/');
@@ -18,6 +18,12 @@ public static class ReceivePaths
                 (stem.Length == 4 && (stem.StartsWith("COM") || stem.StartsWith("LPT")) && "123456789¹²³".Contains(stem[3])))
                 throw new IOException("对端文件名包含不安全的路径或 Windows 保留名称。");
         }
+    }
+
+    public static string Resolve(string root, string relative)
+    {
+        Validate(relative);
+        var parts = relative.Split('/');
         root = Path.GetFullPath(root);
         CheckChain(root);
         var dir = root;

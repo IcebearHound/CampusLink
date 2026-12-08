@@ -6,11 +6,12 @@ const bytes = n => n < 1024 ? n + " B" : n < 1048576 ? (n/1024).toFixed(1)+" KiB
 export { bytes };
 
 export class Transfers {
-  constructor(update, ready, store = receiveStore, clipboard = null) {
+  constructor(update, ready, store = receiveStore, clipboard = null, commitFile = null) {
     this.update = update;
     this.ready = ready;
     this.store = store;
     this.clipboard = clipboard;
+    this.commitFile = commitFile;
     this.session = crypto.randomUUID();
     this.rows = new Map();
     this.inbox = Promise.resolve();
@@ -29,7 +30,7 @@ export class Transfers {
         if (this.link === link) await this.message(link, event.data, guard);
       }).catch(() => channel.close());
     });
-    this.send(link, {type:"hello", version:1, session:this.session, clipboard:this.clipboard ? 1 : 0});
+    this.send(link, {type:"hello", version:1, session:this.session, clipboard:this.clipboard ? 1 : 0, paths:!!this.commitFile});
   }
 
   async detach(link) {
@@ -68,14 +69,15 @@ export class Transfers {
   queue(items) {
     const link = this.link;
     if (!link?.peer || link.channel.readyState !== "open") throw new Error("请先配对设备。");
-    if (items.length > 200 || this.rows.size + items.length > 400) throw new Error("请减少文件数量，或先清理已结束的传输。");
+    if (items.length + [...this.rows.values()].filter(r => r.dir === "out" && !["done","canceled","skipped"].includes(r.status)).length > 5000)
+      throw new Error("发送队列最多 5000 个文件。");
     for (const {blob, kind = "file"} of items) {
       const cap = kind === "text" ? maxText : kind === "image" ? maxImage : maxFile;
       if (blob.size > cap || (kind !== "file" && !blob.size)) throw new Error("超出单项限制：文件 1 GiB、文本 1 MiB、图片 12 MiB。");
     }
-    for (const {blob, kind = "file", name} of items) {
+    for (const {blob, kind = "file", name, relative} of items) {
       const id = crypto.randomUUID();
-      const row = {id, dir:"out", peer:link.peer, kind, name:fileName(name ?? blob.name ?? "CampusLink"), size:blob.size, blob, count:0};
+      const row = {id, dir:"out", peer:link.peer, kind, name:fileName(name ?? blob.name ?? "CampusLink"), size:blob.size, blob, relative, count:0};
       this.rows.set(id,row);
       this.set(row,"queued");
     }
@@ -97,7 +99,7 @@ export class Transfers {
       }
       this.current(link,row);
       this.set(row,"offered");
-      let offset = await this.exchange(link, row, "ready", {type:"offer", id:row.id, kind:row.kind, name:row.name, size:row.size, hash:row.hash, retry:row.attempted === true});
+      let offset = await this.exchange(link, row, "ready", {type:"offer", id:row.id, kind:row.kind, name:row.name, size:row.size, hash:row.hash, retry:row.attempted === true, relative:link.paths ? row.relative : undefined});
       row.attempted = true;
       if (!Number.isSafeInteger(offset) || offset < 0 || offset > row.size) throw new Error("对方的续传偏移无效。");
       row.count = offset;
@@ -119,6 +121,8 @@ export class Transfers {
       await this.exchange(link,row,"done",{type:"finish",id:row.id});
       this.set(row,"done");
       row.blob = null;
+      const finished = [...this.rows.values()].filter(r => r.dir === "out" && ["done","canceled","skipped"].includes(r.status));
+      if (finished.length > 200) { this.rows.delete(finished[0].id); this.update(); }
     } catch (e) {
       if (!row.stopped) {
         try { this.send(link,{type:"interrupt",id:row.id}); } catch {}
@@ -164,12 +168,13 @@ export class Transfers {
       } catch { await this.failReceive(link,row,"浏览器无法写入接收文件。"); }
       return;
     }
-    if (data.length > 2000) { link.channel.close(); return; }
+    if (data.length > 8192) { link.channel.close(); return; }
     let m;
     try { m = JSON.parse(data); } catch { link.channel.close(); return; }
     if (!link.peer) {
       if (m?.type !== "hello" || m.version !== 1 || !idPattern.test(m.session) || m.session === this.session) { link.channel.close(); return; }
       link.peer = m.session;
+      link.paths = m.paths === true;
       if (m.clipboard === 1 && this.clipboard)
         link.clipboard = new ClipboardLink(this.session,link.peer,value => this.send(link,value),this.clipboard.changed,
           row => this.clipboard.receive(link.clipboard,row));
@@ -197,7 +202,7 @@ export class Transfers {
       if (!validOffer(m) || link.in) { this.send(link,{type:"skip",id:m.id}); return; }
       let row = this.rows.get(m.id);
       if (row) {
-        if (row.dir !== "in" || row.peer !== link.peer || row.name !== m.name || row.size !== m.size || row.hash !== m.hash || row.kind !== m.kind) {
+        if (row.dir !== "in" || row.peer !== link.peer || row.name !== m.name || row.size !== m.size || row.hash !== m.hash || row.kind !== m.kind || row.relative !== (m.relative ?? undefined)) {
           this.send(link,{type:"skip",id:m.id}); return;
         }
         if (m.retry === true && row.status === "done") {
@@ -207,13 +212,22 @@ export class Transfers {
         }
         if (m.retry !== true || row.status !== "interrupted") { this.send(link,{type:"skip",id:m.id}); return; }
       } else {
-        if (this.rows.size >= 400) { this.send(link,{type:"skip",id:m.id}); return; }
-        row = {id:m.id, dir:"in", peer:link.peer, name:m.name, size:m.size, hash:m.hash, kind:m.kind,count:0};
+        const incoming = [...this.rows.values()].filter(r => r.dir === "in");
+        if (incoming.length >= 400) {
+          const finished = incoming.find(r => ["done","canceled","skipped"].includes(r.status));
+          if (!finished) { this.send(link,{type:"skip",id:m.id}); return; }
+          await this.discard(finished);
+          this.rows.delete(finished.id);
+        }
+        row = {id:m.id, dir:"in", peer:link.peer, name:m.name, size:m.size, hash:m.hash, kind:m.kind,
+          relative:m.relative ?? undefined,count:0};
         this.rows.set(row.id,row);
       }
       link.in = row;
-      if (row.store) await this.accept(row);
-      else this.set(row,"waiting");
+      if (row.store || row.kind === "file" && this.commitFile) {
+        row.status = "waiting";
+        await this.accept(row);
+      } else this.set(row,"waiting");
       return;
     }
     const row = link.in;
@@ -240,7 +254,11 @@ export class Transfers {
         await row.store.seal();
         const blob = await row.store.blob();
         if (blob.size !== row.size || await hashBlob(blob) !== row.hash) throw new Error("文件不完整或校验不符。");
-        if (row.kind === "text") {
+        if (row.kind === "file" && this.commitFile) {
+          await this.commitFile(row,blob);
+          await row.store.clear();
+          row.store = null;
+        } else if (row.kind === "text") {
           row.text = await blob.text();
           await row.store.clear();
           row.store = null;

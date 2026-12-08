@@ -75,12 +75,20 @@ for (const mode of ["cloud","manual","join"]) test("Windows native WebRTC with C
     }
     await native.wait("READY");
     await expect(page.locator("#connection")).toHaveText(/直连$/,{timeout:35000});
-    const received=page.getByRole("listitem").filter({hasText:"native-offer.bin"});
-    await received.getByRole("button",{name:"接收",exact:true}).click();
-    await expect(received).toContainText("已完成");
+    const received=page.locator("#workspace-files li").filter({hasText:"Windows/项目/native-offer.bin"});
+    await expect(received).toBeVisible();
     const saved=page.waitForEvent("download");
     await received.getByRole("link",{name:"保存文件"}).click();
     expect(await readFile(await (await saved).path())).toEqual(Buffer.alloc(708001,37));
+    await page.locator("#folders").evaluate(input => {
+      const files = new DataTransfer();
+      const file = new File(["browser file"],"回传.txt");
+      Object.defineProperty(file,"webkitRelativePath",{value:"网页/嵌套/回传.txt"});
+      files.items.add(file);
+      input.files = files.files;
+      input.dispatchEvent(new Event("change",{bubbles:true}));
+    });
+    await native.wait("SHARED");
     await page.locator("#clip-toggle").click();
     await expect(page.locator("#clip-status")).toContainText("前台时自动同步");
     await page.evaluate(() => { window.testClipboard = "来自浏览器的文本"; });

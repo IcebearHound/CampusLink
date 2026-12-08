@@ -70,19 +70,28 @@
           <button type="button" id="stop">断开连接</button>
         </div>
         <p id="pair-error" class="error" role="alert" hidden></p>
-        <div id="incoming-alert" aria-live="polite"><a id="incoming-link" href="#activity-title" hidden>有等待接收的传输</a></div>
+        <div id="incoming-alert" aria-live="polite"><a id="incoming-link" href="#activity-title" hidden>有待查看的剪贴板</a></div>
         <noscript><p class="error">传输需要启用 JavaScript。仍可<a href="#desktop-app">下载 Windows App</a>。</p></noscript>
       </section>
     </div>
 
     <div class="section-rule" id="workspace"><h2><svg class="icon" aria-hidden="true"><use href="#i-workspace"/></svg>传输工作台</h2></div>
-    <div class="work">
+    <div class="work workspace-tools">
+      <div class="workspace-column">
       <section id="drop" class="card tool" aria-labelledby="send-title">
-        <div class="card-title tool-title"><span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg></span><div><h2 id="send-title">发送文件</h2><p>拖入文件，或选择文件与文件夹。文件夹打包成 ZIP。</p></div></div>
-        <div class="actions"><button id="choose-files" disabled><svg class="icon" aria-hidden="true"><use href="#i-file"/></svg>选择文件</button><button id="choose-folder" disabled><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>选择文件夹</button></div>
+        <div class="card-title tool-title"><span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg></span><div><h2 id="send-title">添加到工作区</h2><p>拖入文件或文件夹。已连接时自动共享，未连接时只存本机。</p></div></div>
+        <div class="actions"><button id="choose-files"><svg class="icon" aria-hidden="true"><use href="#i-file"/></svg>选择文件</button><button id="choose-folder"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>选择文件夹</button></div>
         <input type="file" id="files" multiple hidden>
         <input type="file" id="folders" webkitdirectory multiple hidden>
       </section>
+      <section class="card workspace-files" aria-labelledby="workspace-title">
+        <div class="card-title"><div class="inline-title"><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg><h2 id="workspace-title">共享工作区</h2></div><span id="workspace-count" class="status"></span></div>
+        <p id="workspace-empty">添加或收到的文件会保存在此浏览器中。</p>
+        <ul id="workspace-files"></ul>
+        <button id="workspace-more" class="flat" hidden>显示更多文件</button>
+        <p id="notice" class="notice" role="status"></p>
+      </section>
+      </div>
       <section class="card tool clipboard" aria-labelledby="clip-title">
         <div class="card-title tool-title"><span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-clipboard"/></svg></span><div><h2 id="clip-title">绑定剪贴板</h2><p>两端开启后，同步新复制的文本和图片。</p></div></div>
         <div class="actions"><button id="clip-toggle" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg><span id="clip-toggle-label">开启绑定</span></button><button id="clip-apply" class="flat" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg>复制最新内容</button></div>
@@ -100,9 +109,8 @@
     <div class="work results">
       <section class="card activity" aria-labelledby="activity-title">
         <div class="card-title"><div class="inline-title"><span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-history"/></svg></span><h2 id="activity-title" tabindex="-1">传输记录</h2></div><button id="clear-history" class="flat" hidden><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg>清除已结束</button></div>
-        <div id="empty"><svg class="icon" aria-hidden="true"><use href="#i-transfer"/></svg><div><strong>还没有传输</strong><p>发送或接收后，可在这里查看进度、续传和保存。</p></div></div>
+        <div id="empty"><svg class="icon" aria-hidden="true"><use href="#i-transfer"/></svg><div><strong>还没有传输</strong><p>发送或接收后，可在这里查看进度和续传。</p></div></div>
         <ul id="transfers"></ul>
-        <p id="notice" class="notice" role="status"></p>
       </section>
 
       <section class="card desktop-app" id="desktop-app" aria-labelledby="desktop-title" tabindex="-1">
@@ -119,7 +127,7 @@
         </div>
         <div class="native-download">
           <h3>Windows 原生客户端 <small>x64</small></h3>
-          <p>Windows App 接收文件后会弹出小组件。可从「最近收到」直接拖出文件，也可在工作台点「保存文件」。</p>
+          <p>从网页发送后，文件自动出现在 Windows App 的共享工作区。可在「此电脑」打开共享盘，也可从小组件的「最近收到」拖出文件。</p>
           <div class="actions download-actions">
             <a class="action-link" id="windows" href="https://github.com/IcebearHound/CampusLink/releases"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>下载安装包</a>
             <a class="text-link" id="windows-portable" href="https://github.com/IcebearHound/CampusLink/releases">便携 ZIP</a>

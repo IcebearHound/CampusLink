@@ -10,7 +10,7 @@ public partial class MainWindow
 
     private void CacheSettings(StackPanel outer)
     {
-        var card = Card(outer, "传输缓存", "文件缓存保存跨平台临时收件和打包文件；剪贴板缓存保存本机加密的同步记录和跨平台剪贴板暂存。", "folder");
+        var card = Card(outer, "传输缓存", "文件缓存保存传输中的数据和兼容打包文件。已进共享工作区的文件不会被清理。", "folder");
         var locations = TwoColumns(card);
         foreach (bool clipboard in new[] { false, true })
         {
@@ -25,7 +25,7 @@ public partial class MainWindow
             {
                 try
                 {
-                    cache.Change(clipboard,folder);
+                    cache.Change(clipboard,folder is null ? null : drive.Translate(folder));
                     path.ToolTip = path.Text = cache.Root(clipboard);
                     cacheFeedback!.Text = "后续传输使用新位置；原缓存仍可清理。";
                 }

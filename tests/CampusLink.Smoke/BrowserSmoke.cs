@@ -43,15 +43,16 @@ internal static class BrowserSmoke
         Console.WriteLine("PASS codes use only WebRTC signaling, including expired and unavailable rooms");
     }
 
-    private static TaskCompletionSource<BrowserIncoming> Receive(BrowserTransfers service, Func<BrowserIncoming,Task>? beforeAccept = null)
+    private static TaskCompletionSource<BrowserIncoming> Receive(BrowserTransfers service)
     {
         var done=new TaskCompletionSource<BrowserIncoming>(TaskCreationOptions.RunContinuationsAsynchronously);
         service.IncomingChanged += row =>
         {
-            if(row.Status=="waiting") _=Task.Run(async () => {
+            if (row.Kind == "file" && row.Status == "waiting")
+                done.TrySetException(new IOException("A shared file waited for confirmation."));
+            if(row.Kind!="file" && row.Status=="waiting") _=Task.Run(async () => {
                 try
                 {
-                    if (beforeAccept is not null) await beforeAccept(row);
                     await service.DecideAsync(row,true);
                 }
                 catch(Exception e){ done.TrySetException(e); }
@@ -65,11 +66,13 @@ internal static class BrowserSmoke
     {
         using var host=new BrowserRtc(true);
         using var guest=new BrowserRtc(false);
-        using var a=new BrowserTransfers(Path.Combine(sandbox,"rtc-a"));
+        var workspace = new WorkspaceFiles(Path.Combine(sandbox, "shared-b"));
+        workspace.Open();
+        using var a=new BrowserTransfers(Path.Combine(sandbox,"rtc-a"),workspace:new(Path.Combine(sandbox,"shared-a")));
         var fileCache = Path.Combine(sandbox,"file-cache");
         var clipCache = Path.Combine(sandbox,"clip-cache");
-        using var b=new BrowserTransfers(Path.Combine(sandbox,"rtc-b"), kind =>
-            TransferCache.NewPayload(kind == "file" ? fileCache : clipCache, TransferCache.PartialName));
+        using var b=new BrowserTransfers(Path.Combine(sandbox,"rtc-b"),kind =>
+            TransferCache.NewPayload(kind == "file" ? fileCache : clipCache, TransferCache.PartialName),workspace);
         guest.RemoteDescription(await host.LocalDescriptionAsync(true,token),true);
         host.RemoteDescription(await guest.LocalDescriptionAsync(false,token),false);
         await Task.WhenAll(a.AttachAsync(host,token),b.AttachAsync(guest,token));
@@ -94,25 +97,19 @@ internal static class BrowserSmoke
         clipboardA.Publish("text",clipData);
         var path=Path.Combine(sandbox,"native-browser-test.bin");
         await File.WriteAllBytesAsync(path,file,token);
-        var received=Receive(b, async row =>
-        {
-            if (row.Kind != "file") return;
-            var folder = Path.GetDirectoryName(row.Path)!;
-            Directory.CreateDirectory(folder);
-            File.WriteAllText(row.Path, "active cache fixture");
-            var result = await b.CleanCacheAsync(active => TransferCache.Clean([fileCache, clipCache], null, active));
-            if (result.Failed != 0 || result.Deleted.Contains(row.Path) || !File.Exists(row.Path))
-                throw new IOException("Cleanup did not protect the active receiver.");
-            File.Delete(row.Path);
-        });
-        await a.SendAsync(await a.PrepareAsync(path,"file","跨平台.bin",token),false,token);
+        var existing = Path.Combine(workspace.Root,"项目","文档","跨平台.bin");
+        Directory.CreateDirectory(Path.GetDirectoryName(existing)!);
+        await File.WriteAllTextAsync(existing,"保留原文件",token);
+        var received=Receive(b);
+        await a.SendAsync(await a.PrepareAsync(path,"file","跨平台.bin",token,"项目/文档/跨平台.bin"),false,token);
         var result=await received.Task.WaitAsync(TimeSpan.FromSeconds(8),token);
         var contents=await File.ReadAllBytesAsync(result.Path,token);
-        if(!file.SequenceEqual(contents) || Path.GetFileName(result.Path) != "跨平台.bin" ||
-            !TransferCache.Contains(fileCache,result.Path))
-            throw new InvalidOperationException("Native WebRTC file was not published at its verified shell path.");
-        Console.WriteLine("PASS native WebRTC consent, file integrity, active cache protection and original drag-out name");
-
+        if (!file.SequenceEqual(contents) || workspace.Relative(result.Path) != "项目/文档/跨平台 (2).bin" ||
+            await File.ReadAllTextAsync(existing,token) != "保留原文件" || workspace.TakeChanges([result.Path]).Count != 0)
+            throw new InvalidOperationException("Shared file content, folder path, collision safety or echo suppression failed.");
+        await File.AppendAllTextAsync(result.Path,"本地改动",token);
+        if (workspace.TakeChanges([result.Path]).Single().Relative != "项目/文档/跨平台 (2).bin")
+            throw new InvalidOperationException("Local workspace edit was not recognized.");
         var clipResult = await toB.Task.WaitAsync(TimeSpan.FromSeconds(5),token);
         if (!clipData.SequenceEqual(clipResult))
             throw new IOException("Windowed clipboard stream corrupted the clipboard or concurrent file.");
@@ -125,7 +122,7 @@ internal static class BrowserSmoke
         clipboardB.Enable(false);
         await disabled.Task.WaitAsync(TimeSpan.FromSeconds(5),token);
         if (clipboardA.CanApply(back.Revision)) throw new IOException("Unbind left a stale update applicable.");
-        Console.WriteLine("PASS native WebRTC ICE/DTLS/SCTP, explicit consent, and windowed file integrity");
+        Console.WriteLine("PASS native WebRTC automatic share, nested path, keep both, content integrity, no echo, and local edits");
         Console.WriteLine("PASS two-sided clipboard bind, multi-window clipboard alongside file, reverse update, unbind");
         // Add only a completion listener; the original receiver already accepts new offers.
         var clipboard = new TaskCompletionSource<BrowserIncoming>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -139,15 +136,19 @@ internal static class BrowserSmoke
         var saved = Path.Combine(sandbox,"saved-copy.bin");
         File.Copy(result.Path,saved);
         File.SetLastWriteTimeUtc(result.Path,DateTime.UtcNow.AddDays(-8));
+        var stale = TransferCache.NewPayload(fileCache,"old.partial");
+        Directory.CreateDirectory(Path.GetDirectoryName(stale)!);
+        File.WriteAllText(stale,"old");
+        File.SetLastWriteTimeUtc(stale,DateTime.UtcNow.AddDays(-8));
         var unrelated = Path.Combine(fileCache,"User document.txt");
         File.WriteAllText(unrelated,"ordinary file");
         var scheduled = await b.CleanCacheAsync(active => TransferCache.Clean([fileCache,clipCache],DateTime.UtcNow.AddDays(-7),active));
-        if (!scheduled.Deleted.SetEquals([result.Path]) || result.Status != "expired" ||
+        if (!scheduled.Deleted.SetEquals([stale]) || result.Status != "done" || !File.Exists(result.Path) ||
             !File.Exists(clip.Path) || !File.Exists(saved) || !File.Exists(unrelated))
             throw new InvalidOperationException("Age cleanup touched the wrong files or left stale transfer state.");
         var manual = await b.CleanCacheAsync(active => TransferCache.Clean([fileCache,clipCache],null,active));
         if (!manual.Deleted.SetEquals([clip.Path]) || clip.Status != "expired" || !File.Exists(source) ||
-            !File.Exists(saved) || !File.Exists(unrelated))
+            !File.Exists(saved) || !File.Exists(result.Path) || !File.Exists(unrelated))
             throw new InvalidOperationException("Manual cleanup did not preserve non-cache copies.");
         Console.WriteLine("PASS separate file/clipboard cache, 7-day expiration, manual cleanup and preserved source/saved copies");
     }
@@ -155,7 +156,8 @@ internal static class BrowserSmoke
     internal static async Task RunProbeAsync(string sandbox,bool cloud,bool join,CancellationToken token)
     {
         using var host=new BrowserRtc(!join);
-        using var transfers=new BrowserTransfers(Path.Combine(sandbox,"browser-probe"));
+        var workspace = new WorkspaceFiles(Path.Combine(sandbox,"browser-share"));
+        using var transfers=new BrowserTransfers(Path.Combine(sandbox,"browser-probe"),workspace:workspace);
         BrowserPairTicket? ticket=null;
         BrowserPairing? service=null;
         if(join)
@@ -194,6 +196,7 @@ internal static class BrowserSmoke
         }
         await transfers.AttachAsync(host,token);
         if(ticket is not null && service is not null) await service.CancelAsync(ticket,token);
+        var inbound = Receive(transfers);
         Console.WriteLine("READY");
         var clipboard = transfers.Clipboard ?? throw new IOException("Browser did not advertise clipboard binding.");
         var back = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -202,7 +205,12 @@ internal static class BrowserSmoke
         var bytes=Enumerable.Repeat((byte)37,708001).ToArray();
         var path=Path.Combine(sandbox,"native-offer.bin");
         await File.WriteAllBytesAsync(path,bytes,token);
-        await transfers.SendAsync(await transfers.PrepareAsync(path,"file","native-offer.bin",token),false,token);
+        await transfers.SendAsync(await transfers.PrepareAsync(path,"file","native-offer.bin",token,"Windows/项目/native-offer.bin"),false,token);
+        var shared = await inbound.Task.WaitAsync(TimeSpan.FromSeconds(20),token);
+        if (workspace.Relative(shared.Path) != "网页/嵌套/回传.txt" ||
+            await File.ReadAllTextAsync(shared.Path,token) != "browser file")
+            throw new IOException("Browser file did not land in the Windows workspace.");
+        Console.WriteLine("SHARED");
         if(Encoding.UTF8.GetString(await back.Task.WaitAsync(TimeSpan.FromSeconds(30),token)) != "来自浏览器的文本")
             throw new IOException("Browser clipboard contents differ.");
         clipboard.Publish("text","来自 Windows 的自动同步"u8.ToArray());

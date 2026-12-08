@@ -257,7 +257,12 @@ button .icon, .action-link .icon { width: 16px; height: 16px; }
 #empty .icon { color: var(--accent); width: 19px; height: 19px; }
 #empty strong { font-size: .88rem; color: var(--ink); }
 #empty p { font-size: .83rem; }
-#transfers { margin: 0; padding: 0; list-style: none; }
+.workspace-tools { align-items: start; }
+.workspace-column { min-width: 0; display: grid; gap: 12px; }
+.workspace-files .card-title { gap: 10px; }
+.workspace-files .actions { flex-wrap: wrap; }
+#workspace-empty { color: var(--soft); font-size: .9rem; }
+#workspace-files, #transfers { margin: 0; padding: 0; list-style: none; }
 .transfer {
   padding: 12px 0; border-top: 1px solid var(--line); display: grid;
   grid-template-columns: auto minmax(0,1fr) auto; gap: 7px 10px; align-items: center;

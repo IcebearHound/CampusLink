@@ -1,0 +1,175 @@
+namespace CampusLink.Core;
+
+/// <summary>Durable workspace files. Incomplete copies stay out of the visible folder.</summary>
+public sealed class WorkspaceFiles(string root)
+{
+    public string Root { get; } = Path.GetFullPath(root);
+    internal string StagingRoot => Root + "-parts";
+    private readonly object gate = new();
+    private readonly Dictionary<string, (long Length, DateTime Written)> observed = new(StringComparer.OrdinalIgnoreCase);
+
+    public void Open()
+    {
+        ReceivePaths.CheckChain(Root);
+        Directory.CreateDirectory(Root);
+    }
+
+    public string NewPart()
+    {
+        ReceivePaths.CheckChain(StagingRoot);
+        Directory.CreateDirectory(StagingRoot);
+        return Path.Combine(StagingRoot, Guid.NewGuid().ToString("N") + ".partial");
+    }
+
+    public string PublishFromCache(string part, string relative)
+    {
+        if (string.Equals(Path.GetPathRoot(part), Path.GetPathRoot(Root), StringComparison.OrdinalIgnoreCase))
+        {
+            MarkExternalFile(part);
+            return Publish(part, relative);
+        }
+        // A cross-volume move can expose a partial copy. Stage on the workspace volume first.
+        var local = NewPart();
+        try
+        {
+            File.Copy(part, local);
+            MarkExternalFile(local);
+            var path = Publish(local, relative);
+            DeletePart(part);
+            return path;
+        }
+        finally { DeletePart(local); }
+    }
+
+    private static void MarkExternalFile(string path)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        // Keep Windows' external-file warning where the workspace supports alternate streams.
+        try { File.WriteAllText(path + ":Zone.Identifier", "[ZoneTransfer]\r\nZoneId=3\r\n"); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException) { }
+    }
+
+    private static void DeletePart(string part)
+    {
+        try { File.Delete(part); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+
+    public string Publish(string part, string relative)
+    {
+        lock (gate)
+        {
+            var path = ReceivePaths.Resolve(Root, relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            path = ReceivePaths.Resolve(Root, relative);
+            // A different process can create the destination between the check and move.
+            for (int attempt = 0; attempt < 100; attempt++)
+            {
+                var target = Path.Exists(path) ? ReceivePaths.Unique(path) : path;
+                try { File.Move(part, target); }
+                catch (IOException) when (Path.Exists(target) && File.Exists(part)) { continue; }
+                observed[target] = Stamp(target);
+                return target;
+            }
+            throw new IOException("同名文件正在被其他程序保存，请重试。");
+        }
+    }
+
+    public string? Relative(string path)
+    {
+        var relative = Path.GetRelativePath(Root, path).Replace('\\', '/');
+        return relative is "." or ".." || relative.StartsWith("../", StringComparison.Ordinal) ||
+            Path.IsPathRooted(relative) ? null : relative;
+    }
+
+    public async Task<IReadOnlyList<Source>> ImportAsync(string[] paths)
+    {
+        var result = new List<Source>();
+        foreach (var item in Source.Collect(paths))
+        {
+            ReceivePaths.CheckChain(item.Local);
+            if (Relative(item.Local) is { } existing)
+            {
+                result.Add(new(item.Local, existing));
+                continue;
+            }
+            var stage = NewPart();
+            try
+            {
+                // File.Copy keeps Windows alternate streams, including downloaded-file metadata.
+                await Task.Run(() => File.Copy(item.Local, stage)).ConfigureAwait(false);
+                var path = Publish(stage, item.Relative);
+                result.Add(new(path, Relative(path)!));
+            }
+            finally { if (File.Exists(stage)) File.Delete(stage); }
+        }
+        return result;
+    }
+
+    // Called for Explorer notifications, including whole trees moved into the drive.
+    public IReadOnlyList<Source> TakeChanges(IEnumerable<string> changed, List<string>? locked = null)
+    {
+        var files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var path in changed)
+        {
+            if (Relative(path) is not { } name || name.Split('/').Any(x => x.StartsWith('.') || x.StartsWith('~'))) continue;
+            if (Directory.Exists(path))
+            {
+                try
+                {
+                    ReceivePaths.CheckChain(path);
+                    foreach (var source in Source.Collect([path])) files.Add(source.Local);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
+            else files.Add(path);
+        }
+        var result = new List<Source>();
+        foreach (var file in files)
+        {
+            lock (gate)
+            {
+                try
+                {
+                    var relative = Relative(file);
+                    if (relative is null || relative.Split('/').Any(x => x.StartsWith('.') || x.StartsWith('~'))) continue;
+                    ReceivePaths.Resolve(Root, relative);
+                    if (!File.Exists(file)) { observed.Remove(file); continue; }
+                    if ((File.GetAttributes(file) & (FileAttributes.Hidden | FileAttributes.System | FileAttributes.Temporary)) != 0) continue;
+                    var stamp = Stamp(file);
+                    if (observed.TryGetValue(file, out var previous) && previous == stamp) continue;
+                    try { using var ready = File.OpenRead(file); }
+                    catch (IOException ex) when (locked is not null && (ex.HResult & 0xFFFF) is 32 or 33)
+                    { locked.Add(file); continue; }
+                    observed[file] = stamp;
+                    result.Add(new(file, relative));
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
+        }
+        return result;
+    }
+
+    public void PruneAbandonedParts(DateTime cutoff)
+    {
+        try
+        {
+            ReceivePaths.CheckChain(StagingRoot);
+            foreach (var file in Directory.EnumerateFiles(StagingRoot, "*.partial"))
+            {
+                if (!Guid.TryParseExact(Path.GetFileNameWithoutExtension(file), "N", out _) ||
+                    File.GetAttributes(file).HasFlag(FileAttributes.ReparsePoint) ||
+                    File.GetLastWriteTimeUtc(file) >= cutoff) continue;
+                try { File.Delete(file); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+
+    private static (long, DateTime) Stamp(string path)
+    {
+        var info = new FileInfo(path);
+        return (info.Length, info.LastWriteTimeUtc);
+    }
+}

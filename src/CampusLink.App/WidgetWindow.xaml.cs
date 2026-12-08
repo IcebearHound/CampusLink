@@ -66,8 +66,8 @@ public partial class WidgetWindow : Window
     private void RefreshDropCard()
     {
         WidgetStatus.Text = main.DeviceConnectionStatus;
-        WidgetPeer.Text = main.DeviceConnected ? main.DeviceDisplayName : "配对设备后可发送";
-        SendLabel.Text = !fileOver ? "拖入文件或文件夹" : main.DeviceConnected ? "松开发送" : "松开前往配对";
+        WidgetPeer.Text = main.DeviceConnected ? main.DeviceDisplayName : "存入本机共享工作区";
+        SendLabel.Text = !fileOver ? "拖入文件或文件夹" : main.DeviceConnected ? "松开添加并发送" : "松开添加到本机";
     }
 
     private void SetFileOver(bool value)
@@ -94,7 +94,6 @@ public partial class WidgetWindow : Window
         e.Effects = paths is null ? DragDropEffects.None : DragDropEffects.Copy;
         if (paths is null) return;
         ((App)Application.Current).KeepWidgetAfterDrop();
-        if (!main.DeviceConnected) Notice("请先配对，再拖入文件。");
         await main.SendSelectedPathsAsync(paths);
     }
 

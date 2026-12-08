@@ -25,6 +25,8 @@ internal sealed class CacheLocations(RelayState state)
     public void Change(bool clipboard, string? parent)
     {
         var root = At(parent is null ? defaultParent : Path.GetFullPath(parent), clipboard);
+        if (string.Equals(root, state.Workspace.Root, StringComparison.OrdinalIgnoreCase) || state.Workspace.Relative(root) is not null)
+            throw new IOException("缓存不能放在会自动共享的工作区中。");
         var old = Root(clipboard);
         if (string.Equals(root, old, StringComparison.OrdinalIgnoreCase)) return;
         if (Roots().Append(LegacyWebRoot).Append(LegacyHistoryRoot).Any(existing =>

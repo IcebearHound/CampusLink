@@ -16,6 +16,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
     private readonly BrowserTransfers transfers;
     private readonly BrowserPairing signaling = new(new Uri(BrowserPairing.DefaultService));
     private readonly CacheLocations cache;
+    private readonly SemaphoreSlim sendQueue = new(1, 1);
     private readonly TextBlock sent = new() { TextWrapping = TextWrapping.Wrap, Margin = new(0, 5, 0, 0) };
     private readonly TextBlock emptyActivity = new() { Text = "还没有传输", Margin = new(0, 7, 0, 7) };
     private readonly StackPanel incomingList = new();
@@ -33,6 +34,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
     public FrameworkElement ActivityPanel { get; }
     internal BrowserClipboard? ClipboardBinding => transfers.Clipboard;
     public bool HasActivity => incoming.Count != 0 || sent.Text.Length != 0;
+    public object? FileConnection => transfers.Connection;
     public bool Connected => transfers.Peer is not null;
     public bool Pairing => attempt is not null;
     public string PeerName => peerName;
@@ -55,7 +57,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
     {
         this.main = main;
         this.cache = cache;
-        transfers = new(cache.LegacyWebRoot, kind => TransferCache.NewPayload(cache.Root(kind != "file"), TransferCache.PartialName));
+        transfers = new(cache.LegacyWebRoot, kind => TransferCache.NewPayload(cache.Root(kind != "file"), TransferCache.PartialName), main.SharedFiles);
         transfers.IncomingChanged += row => main.Dispatcher.InvokeAsync(() => { if (!closed) { PaintIncoming(row); Refresh(); } });
         transfers.SentProgress += (row,n) => main.Dispatcher.InvokeAsync(() =>
         {
@@ -398,55 +400,70 @@ internal sealed partial class BrowserWorkspace : IDisposable
         else if(Connected || sending is not null) transfers.Disconnect();
     }
 
-    internal async Task PrepareAndSend(string[] paths) => await RunSending(async token =>
+    internal Task ShareAsync(IReadOnlyList<Source> sources) => RunSending(async token =>
     {
-        foreach(var path in paths)
+        bool supportsPaths = transfers.SupportsPaths;
+        var groups = sources.GroupBy(source => supportsPaths ? source.Relative : source.Relative.Split('/')[0]);
+        foreach (var group in groups)
         {
             token.ThrowIfCancellationRequested();
-            if(Directory.Exists(path))
+            var source = group.First();
+            if (!supportsPaths && source.Relative.Contains('/'))
             {
-                var staged=cache.NewOutgoing(false, "文件夹.zip");
-                await Task.Run(() => ZipFolder(path,staged,token),token);
-                var name=Path.GetFileName(Path.TrimEndingDirectorySeparator(path))+".zip";
-                await SendItem(await transfers.PrepareAsync(staged,"file",name,token),false,token);
+                var staged = cache.NewOutgoing(false, "文件夹.zip");
+                await Task.Run(() => ZipFolder(group, staged, token), token);
+                await SendItem(await transfers.PrepareAsync(staged, "file", group.Key + ".zip", token), false, token);
             }
             else
             {
-                if(File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint)) throw new IOException("不会发送指向其他位置的文件链接。");
-                await SendItem(await transfers.PrepareAsync(path,"file",Path.GetFileName(path),token),false,token);
+                ReceivePaths.CheckChain(source.Local);
+                await SendItem(await transfers.PrepareAsync(source.Local, "file", Path.GetFileName(source.Local), token,
+                    supportsPaths ? source.Relative : null), false, token);
             }
         }
     });
-    private static void ZipFolder(string path,string staged,CancellationToken token)
+
+    private static void ZipFolder(IEnumerable<Source> sources,string staged,CancellationToken token)
     {
-        var sources=Source.Collect([path]);
-        if(sources.Count==0) throw new IOException("文件夹中没有可发送的文件。");
         if(sources.Sum(f => new FileInfo(f.Local).Length)>BrowserTransfers.MaxFile-4*1024*1024)
             throw new IOException("文件夹太大，请分开打包后再发送。");
         using var archive=ZipFile.Open(staged,ZipArchiveMode.Create);
         foreach(var source in sources)
         {
             token.ThrowIfCancellationRequested();
+            ReceivePaths.CheckChain(source.Local);
             archive.CreateEntryFromFile(source.Local,source.Relative,CompressionLevel.Fastest);
         }
     }
 
     private async Task RunSending(Func<CancellationToken,Task> sendWork)
     {
-        if(sending is not null || transfers.Peer is null) return;
-        if(main.CacheCleaning) { main.ToastMessage("正在清理缓存，请稍后再发送。"); return; }
-        using var ct=new CancellationTokenSource();
+        if (FileConnection is not { } connection) return;
+        var disconnected = transfers.ConnectionClosed;
+        await sendQueue.WaitAsync();
+        if (closed || !ReferenceEquals(FileConnection, connection))
+        {
+            sendQueue.Release();
+            return;
+        }
+        if (main.CacheCleaning)
+        {
+            sendQueue.Release();
+            main.ToastMessage("正在清理缓存。文件已保留在工作区，可重试发送。");
+            return;
+        }
+        using var ct=CancellationTokenSource.CreateLinkedTokenSource(disconnected);
         sending=ct;
         sent.Text="正在准备…";
         Refresh();
         try { await sendWork(ct.Token); }
         catch(Exception ex) when(Expected(ex)) { if(!closed) sent.Text=Message(ex); }
-        finally { if(ct.IsCancellationRequested) retryItem=null; sending=null; if(!closed) Refresh(); }
+        finally { if(ct.IsCancellationRequested && !disconnected.IsCancellationRequested) retryItem=null; sending=null; sendQueue.Release(); if(!closed) Refresh(); }
     }
     private async Task SendItem(BrowserOutgoing item,bool continuing,CancellationToken token)
     {
         retryItem=item;
-        sent.Text=$"等待对方接收 · {item.Name}";
+        sent.Text=$"正在发送 · {item.Relative ?? item.Name}";
         try { await transfers.SendAsync(item,continuing,token); }
         catch(BrowserTransferDeclined) { retryItem=null; throw; }
         retryItem=null;
@@ -474,7 +491,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
         }
         var stage=row.Status switch { "waiting"=>"等待接收","receiving"=>"接收中","checking"=>"正在校验","done"=>"已完成",
             "interrupted"=>"已中断","canceled"=>"已取消",_=>"失败" };
-        ui.Status.Text=$"{row.Name} · {stage} · {FileSize.Format(row.Count)} / {FileSize.Format(row.Size)}";
+        ui.Status.Text=$"{row.Relative ?? row.Name} · {stage} · {FileSize.Format(row.Count)} / {FileSize.Format(row.Size)}";
         if (Equals(ui.Actions.Tag,row.Status)) return;
         ui.Actions.Tag=row.Status;
         ui.Actions.Children.Clear();
@@ -486,8 +503,12 @@ internal sealed partial class BrowserWorkspace : IDisposable
         if(row.Status=="receiving") Button(ui.Actions,"取消接收",() => Decide(row,false),"close");
         if(row.Status=="done")
         {
-            if(row.Kind=="file") main.RecordReceived(row.Id,row.Path,row.Size,temporary:true,notify:true);
-            Button(ui.Actions,"保存文件",() => Save(row),"download");
+            if (row.Kind == "file")
+            {
+                main.RecordReceived(row.Id,row.Path,row.Size,notify:true);
+                Button(ui.Actions,"显示文件",() => main.Locate(row.Path),"folder");
+            }
+            Button(ui.Actions,"另存为",() => Save(row),"download");
             if(row.Kind=="text") Button(ui.Actions,"复制文本",() => Copy(row),"copy");
             if(row.Kind=="image") Button(ui.Actions,"复制图片",() => Copy(row),"copy");
         }

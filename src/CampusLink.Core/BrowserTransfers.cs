@@ -4,9 +4,9 @@ using System.Text.RegularExpressions;
 
 namespace CampusLink.Core;
 
-public sealed record BrowserOutgoing(Guid Id,Guid Peer,string Kind,string Name,string Path,long Size,string Hash);
+public sealed record BrowserOutgoing(Guid Id,Guid Peer,string Kind,string Name,string Path,long Size,string Hash,string? Relative = null);
 public sealed class BrowserTransferDeclined(string message) : IOException(message);
-public sealed class BrowserIncoming(Guid id, Guid peer, string kind, string name, long size, string hash, string path)
+public sealed class BrowserIncoming(Guid id, Guid peer, string kind, string name, long size, string hash, string path, string? relative = null)
 {
     public Guid Id { get; } = id;
     public Guid Peer { get; } = peer;
@@ -15,6 +15,7 @@ public sealed class BrowserIncoming(Guid id, Guid peer, string kind, string name
     public long Size { get; } = size;
     public string Hash { get; } = hash;
     public string Path { get; internal set; } = path;
+    public string? Relative { get; } = relative;
     public long Count { get; internal set; }
     public string Status { get; internal set; } = "waiting";
     internal bool Accepted, Completed;
@@ -23,7 +24,7 @@ public sealed class BrowserIncoming(Guid id, Guid peer, string kind, string name
 }
 
 /// <summary>Web workspace v1 protocol. One file in each direction; receiver credits bound queued bytes.</summary>
-public sealed class BrowserTransfers(string directory, Func<string, string>? cachePayload = null) : IDisposable
+public sealed class BrowserTransfers(string directory, Func<string, string>? cachePayload = null, WorkspaceFiles? workspace = null) : IDisposable
 {
     public const int Chunk = 16384, WindowBytes = 16 * Chunk;
     public const long MaxFile = 1L << 30, MaxText = 1L << 20, MaxImage = 12L << 20;
@@ -34,6 +35,9 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
     private Link? current;
     public Guid? Peer => current?.Peer is { } p && p != Guid.Empty ? p : null;
     public BrowserClipboard? Clipboard => current?.Clipboard;
+    public object? Connection => current is { Peer: var p } link && p != Guid.Empty ? link : null;
+    public CancellationToken ConnectionClosed => current?.Rtc.Closed ?? new CancellationToken(true);
+    public bool SupportsPaths => current?.Paths == true;
     public event Action<BrowserIncoming>? IncomingChanged;
     public event Action<BrowserOutgoing,long>? SentProgress;
     public event Action? Disconnected;
@@ -43,6 +47,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
         public BrowserRtc Rtc { get; } = rtc;
         public Guid Peer;
         public BrowserClipboard? Clipboard;
+        public bool Paths;
         public readonly TaskCompletionSource<Guid> Hello = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public BrowserIncoming? Receiving;
         public Sending? Sending;
@@ -63,7 +68,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
         _ = ReceiveAsync(link);
         try
         {
-            Send(link,new {type="hello",version=1,session,clipboard=1});
+            Send(link,new {type="hello",version=1,session,clipboard=1,paths=workspace is not null});
             await link.Hello.Task.WaitAsync(TimeSpan.FromSeconds(8),token).ConfigureAwait(false);
         }
         catch { rtc.Dispose(); throw; }
@@ -79,13 +84,15 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
         return value.Length == 0 ? "CampusLink" : value;
     }
 
-    public async Task<BrowserOutgoing> PrepareAsync(string path,string kind,string name,CancellationToken token)
+    public async Task<BrowserOutgoing> PrepareAsync(string path,string kind,string name,CancellationToken token,string? relative=null)
     {
+        token.ThrowIfCancellationRequested();
         var peer = Peer ?? throw new IOException("请先连接对方设备。");
+        if (relative is not null) ReceivePaths.Validate(relative);
         using var file = File.OpenRead(path);
         if (file.Length > Limit(kind) || kind != "file" && file.Length == 0) throw new IOException("超出单项限制：文件 1 GiB，文本 1 MiB，图片 12 MiB。");
         string hash = Convert.ToHexStringLower(await SHA256.HashDataAsync(file,token).ConfigureAwait(false));
-        return new(Guid.NewGuid(),peer,kind,SafeName(name),path,file.Length,hash);
+        return new(Guid.NewGuid(),peer,kind,SafeName(name),path,file.Length,hash,relative);
     }
 
     public async Task SendAsync(BrowserOutgoing item,bool retry,CancellationToken token)
@@ -101,7 +108,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
             using var input = File.OpenRead(item.Path);
             if (input.Length != item.Size || Convert.ToHexStringLower(await SHA256.HashDataAsync(input,ct).ConfigureAwait(false)) != item.Hash)
                 throw new IOException("源文件已改变，无法续传。请重新选择文件。");
-            var offset = await Step("ready",new {type="offer",item.Id,item.Name,item.Size,item.Kind,item.Hash,retry}).ConfigureAwait(false);
+            var offset = await Step("ready",new {type="offer",item.Id,item.Name,item.Size,item.Kind,item.Hash,retry,relative=link.Paths ? item.Relative : null}).ConfigureAwait(false);
             if (offset < 0 || offset > item.Size) throw new IOException("对方返回了无效的续传偏移。");
             SentProgress?.Invoke(item,offset);
             input.Position = offset;
@@ -230,6 +237,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
         {
             if (type != "hello" || Number(obj,"version") != 1 || !Guid.TryParseExact(Value(obj,"session"),"D",out var other) ||
                 other == Guid.Empty || other == session) throw new IOException("对方协议不兼容。");
+            link.Paths = obj.TryGetProperty("paths",out var paths) && paths.ValueKind == JsonValueKind.True;
             link.Peer = other;
             if (Number(obj,"clipboard") == 1)
                 link.Clipboard = new(session, other, message => Send(link,message), bytes => link.Rtc.Send(bytes));
@@ -262,6 +270,12 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
             var name = Value(obj,"name");
             var hash = Value(obj,"hash");
             var kind = Value(obj,"kind");
+            var relative = workspace is not null && link.Paths && kind == "file" ? Value(obj,"relative") : null;
+            if (workspace is not null && kind == "file")
+            {
+                try { ReceivePaths.Validate(relative ?? name ?? ""); }
+                catch (IOException) { TrySend(link,new {type="skip",id}); return; }
+            }
             var size = Number(obj,"size");
             bool retry = obj.TryGetProperty("retry",out var prop) && prop.ValueKind == JsonValueKind.True;
             if (link.Receiving is not null || name is null || SafeName(name) != name || hash is null ||
@@ -270,19 +284,32 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
             { TrySend(link,new {type="skip",id}); return; }
             if (incoming.TryGetValue(id,out var old))
             {
-                if (!retry || old.Peer != link.Peer || old.Name != name || old.Size != size || old.Hash != hash || old.Kind != kind)
+                if (!retry || old.Peer != link.Peer || old.Name != name || old.Size != size || old.Hash != hash || old.Kind != kind || old.Relative != relative)
                 { TrySend(link,new {type="skip",id}); return; }
                 link.Receiving = old;
                 if (old.Completed) { TrySend(link,new {type="ready",id,count=size}); return; }
-                if (old.Accepted) Accept(link,old); else Change(old,"waiting");
+                if (old.Accepted || workspace is not null && old.Kind == "file") AcceptAutomatically(link,old);
+                else Change(old,"waiting");
                 return;
             }
-            if (incoming.Count >= 400) { TrySend(link,new {type="skip",id}); return; }
+            if (incoming.Count >= 400)
+            {
+                var evict = incoming.Values.FirstOrDefault(x => x.Completed);
+                if (evict is not null) incoming.Remove(evict.Id);
+                else { TrySend(link,new {type="skip",id}); return; }
+            }
             var item = new BrowserIncoming(id,link.Peer,kind,name,size,hash,
-                cachePayload?.Invoke(kind) ?? Path.Combine(directory,id.ToString("N")+".partial"));
+                cachePayload?.Invoke(kind) ?? Path.Combine(directory,id.ToString("N")+".partial"),relative);
+            if (cachePayload is null && workspace is not null && kind == "file")
+            {
+                try { item.Path = workspace.NewPart(); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                { TrySend(link,new {type="interrupt",id}); Change(item,"failed"); return; }
+            }
             incoming[id] = item;
             link.Receiving = item;
-            Change(item,"waiting");
+            if (workspace is not null && kind == "file") AcceptAutomatically(link,item);
+            else Change(item,"waiting");
             return;
         }
         if (link.Receiving is not { } r || r.Id != id) return;
@@ -316,7 +343,20 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
                     return;
                 }
             }
-            if (cachePayload is not null)
+            if (workspace is not null && r.Kind == "file")
+            {
+                try
+                {
+                    r.Path = workspace.PublishFromCache(r.Path, r.Relative ?? r.Name);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    TrySend(link,new {type="interrupt",id});
+                    Drop(link,r,"failed");
+                    return;
+                }
+            }
+            else if (cachePayload is not null)
                 r.Path = TransferCache.Publish(r.Path, r.Kind == "text" ? r.Name + ".txt" : r.Name);
             r.Completed = true;
             Change(r,"done");
@@ -324,12 +364,21 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
         if (r.Completed) { link.Receiving=null; TrySend(link,new {type="done",id}); }
     }
 
+    private void AcceptAutomatically(Link link, BrowserIncoming item)
+    {
+        try { Accept(link,item); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            TrySend(link,new {type="interrupt",item.Id});
+            Drop(link,item,"failed");
+        }
+    }
+
     private void Accept(Link link,BrowserIncoming row)
     {
         if (row.Stream is not null) return;
-        var folder = Path.GetDirectoryName(row.Path)!;
-        if (cachePayload is not null) ReceivePaths.CheckChain(row.Path);
-        Directory.CreateDirectory(folder);
+        ReceivePaths.CheckChain(row.Path);
+        Directory.CreateDirectory(Path.GetDirectoryName(row.Path)!);
         var file = new FileStream(row.Path,FileMode.OpenOrCreate,FileAccess.Write,FileShare.None,65536,true);
         row.Stream = file;
         if (file.Length != row.Count) { file.SetLength(0); row.Count = 0; }
@@ -363,7 +412,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
         row.Stream = null;
         incoming.Remove(row.Id);
         try { File.Delete(row.Path); }
-        catch (DirectoryNotFoundException) { } // A declined offer may never have created its folder.
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         Change(row,status);
     }
 

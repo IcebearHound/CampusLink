@@ -1,6 +1,5 @@
 import { test, expect, devices } from "@playwright/test";
 import { readFile } from "node:fs/promises";
-import { unzipSync } from "fflate";
 
 async function connect(a,b,info) {
   await a.locator("#create").click();
@@ -43,10 +42,9 @@ test("Cloud pair, two-way verified transfers, clipboard, folder, mobile layout",
     await connect(a,b,info);
     const payload = Buffer.alloc(701000, 37);
     await a.locator("#files").setInputFiles({name:"跨设备.bin",mimeType:"application/octet-stream",buffer:payload});
-    const received = b.getByRole("listitem").filter({hasText:"跨设备.bin"});
-    await received.getByRole("button",{name:"接收",exact:true}).click();
-    await expect(received).toContainText("已完成",{timeout:25000});
-    await expect(received.getByRole("link",{name:"用桌面 App 接收"})).toHaveCount(0);
+    const received = b.locator("#workspace-files li").filter({hasText:"跨设备.bin"});
+    await expect(received).toBeVisible({timeout:25000});
+    await expect(b.locator("#transfers").getByRole("button",{name:"接收",exact:true})).toHaveCount(0);
     await b.screenshot({path:info.outputPath("received.png"),fullPage:true});
     const saved = b.waitForEvent("download");
     await received.getByRole("link",{name:"保存文件"}).click();
@@ -91,13 +89,33 @@ test("Cloud pair, two-way verified transfers, clipboard, folder, mobile layout",
       dt.items.add(f); input.files = dt.files;
       input.dispatchEvent(new Event("change",{bubbles:true}));
     });
-    const folder = b.getByRole("listitem").filter({hasText:"demo.zip"});
-    await folder.getByRole("button",{name:"接收",exact:true}).click();
-    await expect(folder).toContainText("已完成");
-    const zipDownload = b.waitForEvent("download");
+    const folder = b.locator("#workspace-files li").filter({hasText:"demo/nested/note.txt"});
+    await expect(folder).toBeVisible();
+    const download = b.waitForEvent("download");
     await folder.getByRole("link",{name:"保存文件"}).click();
-    const zip = unzipSync(await readFile(await (await zipDownload).path()));
-    expect(Buffer.from(zip["demo/nested/note.txt"]).toString()).toBe("hello");
+    expect(await readFile(await (await download).path(),"utf8")).toBe("hello");
+
+    await b.locator("#drop").evaluate(drop => {
+      const file = {name:"note.txt",isFile:true,file:ok => ok(new File(["from browser drop"],"note.txt"))};
+      const directory = (name,entries) => ({name,isDirectory:true,createReader() {
+        const batches = entries.map(entry => [entry]);
+        return {readEntries:ok => ok(batches.shift() ?? [])};
+      }});
+      const root = directory("拖入",[directory("子目录",[file]),{...file,name:"second.txt"}]);
+      const event = new Event("drop",{bubbles:true,cancelable:true});
+      Object.defineProperty(event,"dataTransfer",{value:{types:["Files"],files:[],items:[{
+        kind:"file",webkitGetAsEntry:() => root
+      }]}});
+      drop.dispatchEvent(event);
+    });
+    await expect(a.locator("#workspace-files")).toContainText("拖入/子目录/note.txt");
+    await expect(a.locator("#workspace-files")).toContainText("拖入/second.txt");
+
+    await a.locator("#files").setInputFiles({name:"跨设备.bin",mimeType:"application/octet-stream",buffer:Buffer.from("second")});
+    await expect(b.locator("#workspace-files")).toContainText("跨设备 (2).bin");
+    await b.locator("#clear-history").click();
+    await expect(b.locator("#transfers")).not.toContainText("跨设备.bin");
+    await expect(received).toBeVisible();
 
     await b.locator("#stop").click();
     await b.locator("#keep-connected").click();
@@ -105,6 +123,14 @@ test("Cloud pair, two-way verified transfers, clipboard, folder, mobile layout",
     await b.locator("#stop").click();
     await b.locator("#disconnect").click();
     await expect(a.locator("#connection")).toHaveText("未连接",{timeout:15000});
+    await b.reload();
+    await expect(b.locator("#workspace-files")).toContainText("demo/nested/note.txt");
+    const persisted = b.waitForEvent("download");
+    await received.getByRole("link",{name:"保存文件"}).click();
+    expect(await readFile(await (await persisted).path())).toEqual(payload);
+    await b.locator("#files").setInputFiles({name:"离线.txt",mimeType:"text/plain",buffer:Buffer.from("offline")});
+    await expect(b.locator("#workspace-files")).toContainText("离线.txt");
+    await expect(a.locator("#workspace-files")).not.toContainText("离线.txt");
   } finally { await a.close(); await b.close(); }
 });
 

@@ -14,6 +14,7 @@ public sealed class RelayState(Profile profile) : INotifyPropertyChanged
     public Preferences Options => profile.Settings;
     public string Machine => Environment.MachineName;
     public string DataDirectory => profile.Root;
+    internal WorkspaceFiles Workspace { get; } = new(Path.Combine(profile.Root, "shared-workspace"));
     internal string CacheKey => profile.CacheKey;
     public bool HasReceived => Received.Count > 0;
     public string ReceivedCount => HasReceived ? $"{Received.Count} 项可拖出" : "等待文件";
@@ -23,8 +24,8 @@ public sealed class RelayState(Profile profile) : INotifyPropertyChanged
     {
         "Connect" => "共享配对邀请，或从这台设备加入。",
         "Clipboard" => "在已连接的设备之间共享剪贴板。",
-        "Settings" => "自定义外观、接收目录和桌面行为。",
-        _ => "发送文件，并查看当前会话的传输进度。"
+        "Settings" => "自定义外观、共享工作区和桌面行为。",
+        _ => "存入共享工作区，并查看当前会话的传输进度。"
     };
     public string ReceiveDirectory => Options.ReceiveDirectory;
     public bool TrayOnClose { get => Options.TrayOnClose; set { Options.TrayOnClose = value; Save(); } }

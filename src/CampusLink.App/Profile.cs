@@ -9,8 +9,10 @@ namespace CampusLink.App;
 public sealed class Preferences
 {
     public string ReceiveDirectory { get; set; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "CampusLink");
+    public bool WorkspaceDrive { get; set; } = true;
     public bool TrayOnClose { get; set; } = true;
     public bool WidgetPinned { get; set; } = true;
+    public bool ShareDriveWrites { get; set; } = true;
     public bool WidgetShown { get; set; }
     public bool WidgetOnDrag { get; set; } = true;
     public bool WidgetOnReceive { get; set; } = true;

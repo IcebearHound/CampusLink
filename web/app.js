@@ -2,7 +2,8 @@ import qrcode from "qrcode-generator";
 import { setupWebInstall } from "./install.js";
 import { icon } from "./icons.js";
 import { Pairing } from "./pairing.js";
-import { cleanName, codePattern, packFolder, pairingTarget, parseInvite } from "./protocol.js";
+import { cleanName, codePattern, maxFile, packFolder, pairingTarget, parseInvite } from "./protocol.js";
+import { droppedFiles, listFiles, localPath, removeFile, saveFile } from "./workspace.js";
 import { bytes, Transfers } from "./transfers.js";
 import { clipboardPanel } from "./clipboard-panel.js";
 
@@ -23,8 +24,8 @@ const targetHint = message => { text("target-hint",message); hidden("target-hint
 const note = message => text("notice",message);
 const clipboard = clipboardPanel(() => connected ? transfers?.link?.clipboard : null,() => clipboardPeer);
 const workState = () => {
-  $("choose-files").disabled = !connected;
-  $("choose-folder").disabled = !connected || folderBusy || !("webkitdirectory" in $("folders"));
+  $("choose-files").disabled = folderBusy;
+  $("choose-folder").disabled = folderBusy || !("webkitdirectory" in $("folders"));
   clipboard.changed();
 };
 const dialog = $("pair-dialog");
@@ -85,6 +86,7 @@ const pairing = new Pairing({
   reset(message, wasConnected) {
     tellDesktop("idle");
     connected = false;
+    scheduleWorkspace();
     clipboardPeer = "";
     status("未连接");
     hidden("pair-form",false);
@@ -135,6 +137,7 @@ const pairing = new Pairing({
   },
   connected(name) {
     connected = true;
+    scheduleWorkspace();
     clipboardPeer = name || "";
     status("已直连",true);
     hidden("pair-form",true);
@@ -152,7 +155,13 @@ const pairing = new Pairing({
   }
 }, channel => transfers.attach(channel));
 
-transfers = new Transfers(paint, () => pairing.markConnected(), undefined, clipboard);
+const workspace = new Map();
+let renderQueued = false, shown = 60, fileUrls = [];
+transfers = new Transfers(paint, () => pairing.markConnected(), undefined, clipboard, async (row, blob) => {
+  const file = await saveFile(row.relative ?? row.name,blob);
+  workspace.set(file.pathKey,file);
+  scheduleWorkspace();
+});
 const rows = new Map();
 const names = {
   queued:"排队中",hashing:"正在校验源文件",offered:"等待对方接收",waiting:"等待你接收",opening:"准备接收",
@@ -177,19 +186,23 @@ function addLink(parent,row) {
   parent.append(link);
 }
 function paint() {
+  const recent = [...transfers.rows.values()].reverse();
+  const active = recent.filter(r => !["queued","done","canceled","skipped"].includes(r.status));
+  const displayed = new Set([...active,...recent.slice(0,100)].map(r => r.id));
   for (const [id, ui] of rows) {
-    if (transfers.rows.has(id)) continue;
+    if (displayed.has(id)) continue;
     if (ui.url) URL.revokeObjectURL(ui.url);
     ui.li.remove();
     rows.delete(id);
   }
-  for (const row of [...transfers.rows.values()].reverse()) {
+  for (const row of recent) {
+    if (!displayed.has(row.id)) continue;
     let ui = rows.get(row.id);
     if (!ui) {
       const li = document.createElement("li"), body = document.createElement("div"), title = document.createElement("strong"),
         sub = document.createElement("p"), actions = document.createElement("div"), progress = document.createElement("progress");
       li.className = "transfer"; actions.className = "actions";
-      title.textContent = row.name;
+      title.textContent = row.relative ?? row.name;
       progress.setAttribute("aria-label",row.name + " 的传输进度");
       const direction = document.createElement("span");
       direction.className = "tile";
@@ -229,7 +242,7 @@ function paint() {
         ui.body.append(ui.preview);
       }
       addButton(ui.actions,"复制文本",() => copy(row.text,ui.preview),false,"copy");
-    } else {
+    } else if (row.kind === "image") {
       if (!ui.url) ui.url = URL.createObjectURL(row.blob); // Generic byte stream: no active content preview.
       row.url = ui.url;
       addLink(ui.actions,row);
@@ -338,34 +351,99 @@ handle("copy-code",() => copyPair($("ticket-code").textContent,$("ticket-link"),
 handle("copy-ticket",() => copyPair(ticketLink,$("ticket-link"),"配对链接"));
 handle("copy-manual",() => copyPair($("manual-output").value,$("manual-output"),scene === "offline-host" ? "邀请链接" : "应答链接"));
 
-function sendFiles(files) {
-  if (files.length) { transfers.queue(files.map(blob => ({blob}))); note(""); }
+function scheduleWorkspace() {
+  if (renderQueued) return;
+  renderQueued = true;
+  requestAnimationFrame(() => {
+    renderQueued = false;
+    const files = [...workspace.values()].sort((a,b) => a.path.localeCompare(b.path));
+    text("workspace-count",files.length ? files.length + " 项" : "");
+    hidden("workspace-empty",files.length !== 0);
+    hidden("workspace-more",shown >= files.length);
+    for (const url of fileUrls) URL.revokeObjectURL(url);
+    fileUrls = [];
+    $("workspace-files").replaceChildren(...files.slice(0,shown).map(file => {
+      const li = document.createElement("li"), label = document.createElement("strong");
+      const body = document.createElement("div"), size = document.createElement("p"), actions = document.createElement("div");
+      li.className = "transfer"; actions.className = "actions";
+      label.textContent = file.path; size.textContent = bytes(file.blob.size);
+      const url = URL.createObjectURL(file.blob);
+      fileUrls.push(url);
+      const download = document.createElement("a");
+      download.className = "action-link"; download.textContent = "保存文件";
+      download.href = url; download.download = file.path.split("/").at(-1);
+      actions.append(download);
+      if (connected) addButton(actions,"发送",() => sendWorkspace([file],transfers.link).catch(e => note(e.message)));
+      addButton(actions,"移除",async () => {
+        if (!window.confirm("从本机工作区移除「" + file.path + "」？")) return;
+        try { await removeFile(file); workspace.delete(file.pathKey); scheduleWorkspace(); }
+        catch (e) { note(e.message); }
+      });
+      body.append(label,size); li.append(body,actions); return li;
+    }));
+  });
+}
+handle("workspace-more",() => { shown += 60; scheduleWorkspace(); });
+
+async function sendWorkspace(files, link) {
+  if (!connected || !link?.peer || link !== transfers.link) return;
+  let items = files.map(f => ({blob:f.blob,name:f.path.split("/").at(-1),relative:f.path}));
+  if (!link.paths) {
+    // Older workspaces still support flat file offers. Keep a folder together as ZIP.
+    const folders = new Map(), flat = [];
+    for (const item of items) {
+      if (!item.relative.includes("/")) { flat.push(item); continue; }
+      const root = item.relative.split("/")[0];
+      if (!folders.has(root)) folders.set(root,[]);
+      folders.get(root).push(item);
+    }
+    for (const entries of folders.values()) {
+      const byBlob = new Map(entries.map(f => [f.blob,f.relative]));
+      const archive = await packFolder([...byBlob.keys()],blob => byBlob.get(blob));
+      flat.push({blob:archive,name:archive.name});
+    }
+    items = flat;
+  }
+  if (link === transfers.link && connected) transfers.queue(items);
+}
+
+async function importFiles(read) {
+  if (folderBusy) return;
+  const link = connected ? transfers.link : null;
+  folderBusy = true; workState();
+  try {
+    const entries = await read();
+    if (!entries.length) { note("没有可添加的文件。空文件夹会跳过。"); return; }
+    if (entries.length > 5000 || entries.some(f => f.blob.size > maxFile))
+      throw new Error("一次最多添加 5000 个文件，单个文件最多 1 GiB。");
+    const files = [];
+    for (const {blob,relative} of entries) {
+      const file = await saveFile(relative,blob);
+      workspace.set(file.pathKey,file);
+      files.push(file);
+    }
+    note("已存入工作区 · " + files.length + " 项");
+    await sendWorkspace(files,link);
+  } finally { folderBusy = false; workState(); scheduleWorkspace(); }
 }
 handle("choose-files",() => $("files").click());
 handle("choose-folder",() => $("folders").click());
-handle("files",e => { const files = [...e.target.files]; e.target.value = ""; sendFiles(files); },"change",note);
-handle("folders",async e => {
+function pick(e) {
   const files = [...e.target.files];
   e.target.value = "";
-  if (!files.length) return;
-  const peer = transfers.link?.peer;
-  folderBusy = true; workState(); note("正在打包文件夹…");
-  try {
-    const zip = await packFolder(files);
-    if (!connected || transfers.link.peer !== peer) throw new Error("配对已改变，文件夹未发送。");
-    sendFiles([zip]);
-  } finally { folderBusy = false; workState(); }
-},"change",note);
+  return importFiles(() => files.map(blob => ({blob,relative:localPath(blob.webkitRelativePath || blob.name)})));
+}
+handle("files",pick,"change",note);
+handle("folders",pick,"change",note);
 $("drop").addEventListener("dragover",e => {
   if (!e.dataTransfer.types.includes("Files")) return;
-  e.preventDefault(); e.dataTransfer.dropEffect = connected ? "copy" : "none"; $("drop").dataset.over = connected;
+  e.preventDefault(); e.dataTransfer.dropEffect = folderBusy ? "none" : "copy"; $("drop").dataset.over = !folderBusy;
 });
 $("drop").addEventListener("dragleave",() => { $("drop").dataset.over = false; });
 handle("drop",e => {
   if (!e.dataTransfer.types.includes("Files")) return;
   e.preventDefault(); $("drop").dataset.over = false;
-  if ([...e.dataTransfer.items].some(item => item.webkitGetAsEntry?.()?.isDirectory)) throw new Error("请选择「选择文件夹」发送目录。");
-  sendFiles([...e.dataTransfer.files]);
+  return importFiles(() => droppedFiles(e.dataTransfer));
 },"drop",note);
 window.addEventListener("dragover",e => { if (e.dataTransfer.types.includes("Files")) e.preventDefault(); });
 window.addEventListener("drop",e => { if (e.dataTransfer.types.includes("Files")) e.preventDefault(); });
@@ -403,6 +481,10 @@ desktop?.addEventListener("message", event => {
   } catch { error("请粘贴完整的 CampusLink 网页配对链接。"); }
 });
 window.addEventListener("hashchange",readFragment);
+listFiles().then(files => {
+  for (const file of files) if (!workspace.has(file.pathKey)) workspace.set(file.pathKey,file);
+  scheduleWorkspace();
+}).catch(() => note("无法读取浏览器工作区，请检查站点存储权限。"));
 readFragment();
 workState();
 tellDesktop("ready");

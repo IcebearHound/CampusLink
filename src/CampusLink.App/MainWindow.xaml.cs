@@ -22,6 +22,10 @@ public partial class MainWindow : Window
     private readonly CacheLocations cache;
     private readonly DispatcherTimer cacheClock;
     private ClipboardBridge? clipboardBridge;
+    private readonly WorkspaceDrive drive;
+    private WorkspaceWatch? diskWatch;
+    internal WorkspaceFiles SharedFiles => state.Workspace;
+    private object? FileConnection => browser.FileConnection;
     internal bool WebSessionBusy => browser.SessionBusy;
     internal bool DeviceConnected => browser.Connected;
     internal string DeviceConnectionStatus => DeviceConnected ? "已连接" : browser.Pairing ? "正在配对" : "未连接";
@@ -38,6 +42,9 @@ public partial class MainWindow : Window
         DataContext = state;
         cache = new(state);
         browser = new(this,cache);
+        drive = new(SharedFiles.Root);
+        ConfigureDrive();
+        _ = Task.Run(() => SharedFiles.PruneAbandonedParts(DateTime.UtcNow.AddDays(-7)));
         BrowserActivity.Content = browser.ActivityPanel;
         pages = new() { ["Connect"] = browser.PairingPanel, ["Clipboard"] = ClipboardPage(), ["Settings"] = OptionsPage() };
         RefreshConnectionView();
@@ -103,6 +110,7 @@ public partial class MainWindow : Window
         ConnectionDetail.Text = browser.Detail;
         ConnectionDetail.ToolTip = ConnectionDetail.Text;
         RefreshClipboardBinding();
+        diskWatch?.SetPeer(state.Options.ShareDriveWrites ? FileConnection : null);
         ConnectionViewChanged?.Invoke();
     }
 
@@ -140,6 +148,8 @@ public partial class MainWindow : Window
     {
         cacheClock.Stop();
         clipboardBridge?.Dispose();
+        diskWatch?.Dispose();
+        drive.Dispose();
         browser.Dispose();
         base.OnClosed(e);
     }
@@ -149,31 +159,52 @@ public partial class MainWindow : Window
 
     internal async Task PickAsync(bool folder, Window owner)
     {
-        if (!browser.Connected) { Program.ShowMain(); Switch("Connect"); state.Say("连接设备后即可发送文件。"); return; }
         if (folder)
         {
-            var dialog = new OpenFolderDialog { Title = "选择要发送的文件夹", Multiselect = true };
+            var dialog = new OpenFolderDialog { Title = "添加文件夹到共享工作区", Multiselect = true, InitialDirectory = drive.PathForExplorer };
             if (dialog.ShowDialog(owner) == true) await SendSelectedPathsAsync(dialog.FolderNames, revealWorkspace:true);
         }
         else
         {
-            var dialog = new OpenFileDialog { Title = "选择要发送的文件", Multiselect = true };
+            var dialog = new OpenFileDialog { Title = "添加文件到共享工作区", Multiselect = true, InitialDirectory = drive.PathForExplorer };
             if (dialog.ShowDialog(owner) == true) await SendSelectedPathsAsync(dialog.FileNames, revealWorkspace:true);
         }
     }
 
-    internal Task SendSelectedPathsAsync(string[] paths,bool revealWorkspace = false)
+    internal async Task SendSelectedPathsAsync(string[] paths,bool revealWorkspace = false)
     {
-        if (!browser.Connected)
-        {
-            Program.ShowMain();
-            Switch("Connect");
-            state.Say("连接设备后即可发送文件。");
-            return Task.CompletedTask;
-        }
+        var target = FileConnection;
         if (revealWorkspace) Switch("Workspace");
-        return browser.PrepareAndSend(paths);
+        try
+        {
+            var items = await Task.Run(() => SharedFiles.ImportAsync(paths.Select(drive.Translate).ToArray()));
+            if (items.Count == 0) { state.Say("没有可添加的文件。空目录和符号链接会跳过。"); return; }
+            state.Say(target is null || !ReferenceEquals(target, FileConnection)
+                ? $"已存入共享工作区 · {items.Count} 项" : $"已存入共享工作区 · 正在发送 {items.Count} 项");
+            if (target is not null) await ShareFilesAsync(target, items);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        { state.Say("无法添加全部文件：" + ex.Message); }
     }
+
+    private Task ShareFilesAsync(object target, IReadOnlyList<Source> items) =>
+        ReferenceEquals(target, FileConnection) ? browser.ShareAsync(items) : Task.CompletedTask;
+
+    private void ConfigureDrive()
+    {
+        try
+        {
+            SharedFiles.Open();
+            diskWatch ??= new(SharedFiles, Dispatcher, ShareFilesAsync, state.Say);
+            if (state.Options.WorkspaceDrive) drive.Mount(); else drive.Dispose();
+            diskWatch.SetPeer(state.Options.ShareDriveWrites ? FileConnection : null);
+            DriveLocation.Text = drive.Letter is { } letter ? $"Windows 共享盘 · {letter}" : "Windows 本地文件夹";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        { DriveLocation.Text = "共享文件夹暂不可用"; }
+    }
+
+    private void OpenWorkspaceFolder(object sender, RoutedEventArgs e) => OpenDir(drive.PathForExplorer);
 
     private void OverFiles(object sender, DragEventArgs e)
     {
@@ -238,22 +269,28 @@ public partial class MainWindow : Window
         Bind(picker, Selector.SelectedValueProperty, nameof(state.Appearance), true);
         appearance.Children.Add(picker);
         var pair = TwoColumns(outer);
-        var receive = Card(pair, "接收文件", null, "download");
-        BoundText(receive, nameof(state.ReceiveDirectory));
-        var actions = Actions(receive);
-        Action(actions, "更改目录", () =>
+        var receive = Card(pair, "共享工作区", "已配对的设备发送文件时自动存入工作区。同名保留两份。", "folder");
+        Label(receive, SharedFiles.Root);
+        var mount = new CheckBox { Content = "在「此电脑」中显示为磁盘", IsChecked = state.Options.WorkspaceDrive };
+        mount.Click += (_, _) => { state.Options.WorkspaceDrive = mount.IsChecked == true; state.Save(); ConfigureDrive(); };
+        receive.Children.Add(mount);
+        var share = new CheckBox { Content = "连接期间自动共享从磁盘写入的文件", IsChecked = state.Options.ShareDriveWrites };
+        share.Click += (_, _) => { state.Options.ShareDriveWrites = share.IsChecked == true; state.Save(); ConfigureDrive(); };
+        receive.Children.Add(share);
+        var workspaceActions = Actions(receive);
+        Action(workspaceActions, "打开共享文件夹", () => OpenDir(drive.PathForExplorer), icon: "external");
+        Action(workspaceActions, "打开旧接收目录", () => OpenDir(state.ReceiveDirectory), icon: "external");
+        Action(workspaceActions, "更改另存为位置", () =>
         {
-            var dialog = new OpenFolderDialog { Title = "选择接收目录", InitialDirectory = state.ReceiveDirectory };
+            var dialog = new OpenFolderDialog { Title = "选择另存为的初始文件夹", InitialDirectory = state.ReceiveDirectory };
             if (dialog.ShowDialog(this) == true)
             {
-                if (cache.Contains(dialog.FolderName)) state.Say("正式接收目录不能设在缓存区内。");
+                if (cache.Contains(dialog.FolderName)) state.Say("另存为的位置不能设在缓存区内。");
                 else state.SetReceiveDirectory(dialog.FolderName);
             }
         }, icon: "folder");
-        Action(actions, "打开目录", () => OpenDir(state.ReceiveDirectory), icon: "external");
         var desktop = Card(pair, "桌面与连接", null, "widget");
         Toggle(desktop, "小组件保持置顶", nameof(state.WidgetPinned));
-        Label(receive, "保存文件时默认打开此目录。");
         Toggle(desktop, "关闭窗口时保留托盘", nameof(state.TrayOnClose));
         Toggle(desktop, "登录 Windows 时启动", nameof(state.Startup));
         var popups = Card(outer, "小组件自动弹出", "弹出时不抢焦点；关闭主窗口后，托盘模式下也可使用。", "widget");

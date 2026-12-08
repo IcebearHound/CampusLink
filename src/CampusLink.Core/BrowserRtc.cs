@@ -78,7 +78,7 @@ public sealed class BrowserRtc : IDisposable
         if (payload==IntPtr.Zero || Volatile.Read(ref disposed)!=0) return;
         if(size<0)
         {
-            const int limit=2000;
+            const int limit=8192;
             byte* p=(byte*)payload;
             int len=0;
             while(len<=limit && p[len]!=0) len++;

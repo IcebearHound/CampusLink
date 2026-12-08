@@ -39,9 +39,17 @@ export const cleanName = value => value.replace(/[\p{Cc}\p{Cf}]/gu, "").trim().s
 export const fileName = (value, fallback = "CampusLink") => value.replace(/[<>:"/\\|?*\p{Cc}\p{Cf}]/gu, "_").trim()
   .replace(/^(?=CON(?:\.|$)|PRN(?:\.|$)|AUX(?:\.|$)|NUL(?:\.|$)|(?:COM|LPT)[1-9](?:\.|$))/i,"_").slice(0,180).replace(/[. ]+$/g, "") || fallback;
 
+export function validRelative(value) {
+  return typeof value === "string" && value.length > 0 && value.length <= 850 && value.split("/").every(part =>
+    part.length > 0 && part.length <= 240 && !/[. ]$/.test(part) &&
+    !/[<>:"\\|?*\x00-\x1f]/.test(part) && part.toLowerCase() !== ".campuslink-parts" &&
+    !/^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³])$/i.test(part.split(".")[0].trimEnd()));
+}
+
 export function validOffer(m) {
   if (!idPattern.test(m.id) || typeof m.name !== "string" || !m.name || m.name !== fileName(m.name) ||
       typeof m.hash !== "string" || !/^[0-9a-f]{64}$/.test(m.hash) || !Number.isSafeInteger(m.size) || m.size < 0) return false;
+  if (m.relative != null && (m.kind !== "file" || !validRelative(m.relative))) return false;
   return m.kind === "file" ? m.size <= maxFile
     : m.kind === "text" ? m.size > 0 && m.size <= maxText
     : m.kind === "image" && m.size > 0 && m.size <= maxImage;
@@ -57,7 +65,7 @@ export async function hashBlob(blob, check = () => {}) {
   return bytesToHex(hash.digest());
 }
 
-export function packFolder(files) {
+export function packFolder(files, pathFor = file => file.webkitRelativePath) {
   if (!files.length) throw new Error("文件夹为空。");
   if (files.length > 5000 || files.reduce((sum, f) => sum + f.size + 1024, 0) > maxMemory)
     throw new Error("文件夹最多 5000 个文件、约 64 MiB；较大的文件夹请先压缩为 ZIP 再发送。");
@@ -67,7 +75,7 @@ export function packFolder(files) {
     const zip = new Zip((err, bytes) => { if (err) failure = err; else parts.push(bytes); });
     for (const file of files) {
       // Use only paths relative to the browser-selected folder. No absolute paths or traversal entries.
-      const raw = file.webkitRelativePath.split("/");
+      const raw = pathFor(file).split("/");
       if (raw.length < 2 || raw.some(s => !s || s === "." || s === "..")) throw new Error("无法读取文件夹的相对路径。");
       const path = raw.map(s => fileName(s)).join("/");
       if (paths.has(path.toLocaleLowerCase("en-US"))) throw new Error("文件夹中有重名路径，请先重命名。");
@@ -81,7 +89,7 @@ export function packFolder(files) {
     }
     zip.end();
     if (failure) throw failure;
-    return new File(parts, fileName(files[0].webkitRelativePath.split("/")[0]) + ".zip", { type:"application/zip" });
+    return new File(parts, fileName(pathFor(files[0]).split("/")[0]) + ".zip", { type:"application/zip" });
   })();
 }
 
