@@ -15,11 +15,12 @@ namespace CampusLink.App;
 /// <summary>One locally authorized desktop session across both paired devices and mesh rooms.</summary>
 internal sealed class RemoteDesktop : IDisposable
 {
-    internal sealed class Peer(DesktopTransport wire,string name,BrowserClipboard? clipboard)
+    internal sealed class Peer(DesktopTransport wire,string name,BrowserClipboard? clipboard,KnownDevice? automaticIdentity)
     {
         public readonly DesktopTransport Wire = wire;
         public readonly string Name = name;
         public readonly BrowserClipboard? Clipboard = clipboard?.SupportsDesktop == true ? clipboard : null;
+        public KnownDevice? AutomaticIdentity=automaticIdentity;
         public long LastRequest;
     }
 
@@ -39,11 +40,12 @@ internal sealed class RemoteDesktop : IDisposable
         public readonly DesktopFrameReader Frames = new();
         public HwndSource? Source;
         public bool Hotkey, Control;
-        public string? VerifiedKey;
+        public string? VerifiedKey, AutomaticMailbox;
     }
 
     private readonly Window main;
     private readonly Action<string> notify;
+    private readonly Func<KnownDevice,bool>? allowAutomatic;
     internal DesktopTrustedDevices? Trusted { get; }
     internal event Action<Peer,bool>? ClipboardSessionChanged;
     private volatile Session? session;
@@ -51,19 +53,20 @@ internal sealed class RemoteDesktop : IDisposable
     private static readonly TimeSpan ConsentTime = TimeSpan.FromSeconds(30);
     private const int StopHotkey = 0x3a19;
 
-    internal RemoteDesktop(Window main,Action<string> notify,DesktopTrustedDevices? trusted=null)
+    internal RemoteDesktop(Window main,Action<string> notify,DesktopTrustedDevices? trusted=null,Func<KnownDevice,bool>? allowAutomatic=null)
     {
         this.main = main;
         this.notify = notify;
         Trusted=trusted;
+        this.allowAutomatic=allowAutomatic;
         SystemEvents.SessionSwitch += SessionSwitch;
         SystemEvents.DisplaySettingsChanged += DisplayChanged;
     }
 
-    internal Peer? Track(DesktopTransport? wire,string name,BrowserClipboard? clipboard)
+    internal Peer? Track(DesktopTransport? wire,string name,BrowserClipboard? clipboard,KnownDevice? automaticIdentity=null)
     {
         if (wire is null || wire.Closed.IsCancellationRequested) return null;
-        var peer = new Peer(wire,name,clipboard);
+        var peer = new Peer(wire,name,clipboard,automaticIdentity);
         _ = Task.Run(() => ReadAsync(peer));
         return peer;
     }
@@ -95,7 +98,7 @@ internal sealed class RemoteDesktop : IDisposable
             byte[]? proof=null;
             try { proof=Trusted?.Proof(s.Peer.Wire,s.Id); }
             catch (Exception ex) when (ex is IOException or System.Security.Cryptography.CryptographicException)
-            { notify("无法加载信任设备身份。本次需要对方手动同意。"); }
+            { notify("无法验证已保存的屏幕和键鼠授权，可能需要对方重新同意。"); }
             Send(s,DesktopMessage.Request,proof ?? []);
         }
         catch (Exception ex) when (ex is OperationCanceledException or TimeoutException or IOException)
@@ -270,13 +273,21 @@ internal sealed class RemoteDesktop : IDisposable
         var s=session=new(peer,id,Phase.Approval) { VerifiedKey=key };
         var monitors=Forms.Screen.AllScreens;
         DesktopGrant? grant=null;
-        try { grant=Trusted?.Find(key); }
-        catch (IOException ex) { notify(ex.Message); }
-        if (grant is not null && monitors.FirstOrDefault(m=>DesktopInputTarget.MonitorIdentity(m)==grant.Display) is { } remembered &&
-            (!grant.Control || DesktopInputTarget.CanControl))
+        Forms.Screen? automaticScreen=null;
+        try
         {
+            grant=Trusted?.Find(key);
+            if (grant is null && peer.AutomaticIdentity is { } identity && allowAutomatic?.Invoke(identity)==true)
+                automaticScreen=monitors.FirstOrDefault(m=>m.Primary);
+        }
+        catch (IOException ex) { notify(ex.Message); }
+        var remembered=grant is not null && (!grant.Control || DesktopInputTarget.CanControl)
+            ? monitors.FirstOrDefault(m=>DesktopInputTarget.MonitorIdentity(m)==grant.Display) : null;
+        if ((remembered ?? automaticScreen) is { } display)
+        {
+            if (automaticScreen is not null) s.AutomaticMailbox=peer.AutomaticIdentity?.Mailbox;
             _=Watch(s);
-            Accept(s,remembered,grant.Control,remember:false);
+            Accept(s,display,grant?.Control==true,remember:false);
             return;
         }
         var window = s.Window = NewHostWindow("远程协助请求");
@@ -367,7 +378,7 @@ internal sealed class RemoteDesktop : IDisposable
             hint.SetResourceReference(FrameworkElement.StyleProperty,"Low");
             info.Children.Add(hint);
         }
-        if (s.Peer.Clipboard is not null)
+        if (s.Peer.Clipboard is not null && s.AutomaticMailbox is null)
         {
             var hint=new TextBlock { Text="剪贴板默认随会话同步",ToolTip="可在工作台的「剪贴板」中解除绑定。" };
             hint.SetResourceReference(FrameworkElement.StyleProperty,"Low");
@@ -493,6 +504,14 @@ internal sealed class RemoteDesktop : IDisposable
     private void SetClipboardSession(Session s, bool active)
     {
         if (s.Peer.Clipboard is not { } clipboard) return;
+        if (s.AutomaticMailbox is not null)
+        {
+            // This grant covers screen viewing only; keep any independently approved clipboard binding.
+            if (active)
+                try { clipboard.DeclineDesktopSession(s.Id); }
+                catch (IOException) { }
+            return;
+        }
         try { clipboard.SetDesktopSession(active ? s.Id : null); }
         catch (IOException) { } // Desktop cleanup must still run if the file channel has already closed.
         ClipboardSessionChanged?.Invoke(s.Peer, active);
@@ -527,6 +546,12 @@ internal sealed class RemoteDesktop : IDisposable
         Trusted?.Revoke(key);
         if (session is { VerifiedKey: var active } s && active==key)
             End(s,"已取消此设备的信任并结束共享。");
+    }
+
+    internal void RevokeAutomatic(string mailbox)
+    {
+        if (session is { AutomaticMailbox: var active } s && active==mailbox)
+            End(s,"已关闭自动同意并结束共享。");
     }
 
     public void Dispose()

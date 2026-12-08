@@ -60,8 +60,8 @@ internal sealed class RemoteAccessSettings
         Add(actions,"新增",()=> { saved.SelectedIndex=-1; name.Clear(); host.Clear(); mac.Clear(); name.Focus(); },"Quiet");
         Add(actions,"移除",RemoveComputer,"Quiet");
         body=(StackPanel)scroll.Content;
-        body.Children.Add(MainWindow.CardHeading("允许免确认的设备","check"));
-        Note(body,"信任只能在对方发起协助、你第一次同意时授予。仅在 CampusLink 已连接、Windows 未锁屏并且权限未撤销时免确认。");
+        body.Children.Add(MainWindow.CardHeading("已授权的屏幕和键鼠","check"));
+        Note(body,"在远程请求中可授权指定屏幕和键鼠权限。已配对设备的主屏幕免确认（仅观看）可在「设备」中随时关闭。");
         body.Children.Add(trusted);
         saved.SelectionChanged+=(_,_)=> {
             if (saved.SelectedItem is not RemoteComputer c) return;
@@ -145,7 +145,7 @@ internal sealed class RemoteAccessSettings
         try
         {
             var list=desktop.Trusted?.Grants ?? [];
-            if (list.Count==0) { Note(trusted,"还没有信任设备。"); return; }
+            if (list.Count==0) { Note(trusted,"还没有保存指定屏幕的授权。"); return; }
             foreach (var grant in list)
             {
                 var row=new DockPanel { Margin=new(0,6,0,0) };

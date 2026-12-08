@@ -68,10 +68,12 @@ internal static class KnownReconnectProbe
             await Until(()=>left.Connected && right.Connected && Trust(b) is not null,token,"first Windows pairing");
             if (Trust(b)!.IsChecked==true) throw new IOException("Automatic reconnect was not opt-in.");
             SetTrust(b,true);
-            if (new KnownDevicesStore(rightProfile.Root).Devices.Single().AutoConnect!=true)
-                throw new IOException("The receiving grant was not saved.");
-            if (new DesktopTrustedDevices(rightProfile.Root).Grants.Count!=0)
-                throw new IOException("A reconnect grant also granted remote desktop control.");
+            RememberedDevice Saved() => new KnownDevicesStore(rightProfile.Root).Devices.Single();
+            if (Saved() is not {AutoConnect:true,AutoDesktop:false} || AllowRemote(b)?.IsChecked!=false)
+                throw new IOException("A reconnect grant either failed to save or enabled remote sharing without opt-in.");
+            SetRemote(b,true);
+            if (Saved() is not {AutoConnect:true,AutoDesktop:true} || new DesktopTrustedDevices(rightProfile.Root).Grants.Count!=0)
+                throw new IOException("The combined grant did not save separately from keyboard and mouse permissions.");
 
             if (preview is not null)
             {
@@ -84,15 +86,30 @@ internal static class KnownReconnectProbe
                 png.Save(output);
             }
 
+            await RequestAutomaticRemote("current pairing after explicit consent");
             await Task.Delay(250,token);
             b.Hide();
             await DropAndRecover("one-sided trust, receiver hidden");
             if (b.IsVisible || Application.Current.Windows.OfType<Window>().Any(w=>w.Owner==b && w.IsVisible))
                 throw new IOException("The unattended receiver displayed a confirmation window.");
+            await Until(()=>HostSharing() is null,token,"old sharing session ends after transport loss");
+            await RequestAutomaticRemote("authenticated link after automatic reconnect");
+            if (b.IsVisible) throw new IOException("Automatic screen sharing opened the device settings window.");
+            b.Show();
+            SetRemote(b,false);
+            await Until(()=>HostSharing() is null,token,"disabling automatic remote stops sharing immediately");
+            if (Saved() is not {AutoConnect:true,AutoDesktop:false} || !right.Connected)
+                throw new IOException("Disabling automatic remote incorrectly revoked reconnect or disconnected the peer.");
+            SetRemote(b,true);
             await Until(()=>Trust(a) is not null,token,"trust toggle after reconnect");
             SetTrust(a,true);
             await Task.Delay(250,token);
             await DropAndRecover("crossed offers with trust on both sides");
+            await RequestAutomaticRemote("authenticated link after crossed offers");
+            SetTrust(b,false);
+            await Until(()=>HostSharing() is null,token,"revoking reconnect trust stops sharing");
+            if (Saved() is not {AutoConnect:false,AutoDesktop:false} || AllowRemote(b)?.IsEnabled!=false)
+                throw new IOException("Revoking reconnect trust did not clear its remote permission.");
 
             left.Stop();
             await Until(()=>!left.Connected && !right.Connected,token,"intentional disconnect");
@@ -102,7 +119,6 @@ internal static class KnownReconnectProbe
 
             b.Show();
             await Until(()=>Trust(b) is not null,token,"saved device row");
-            SetTrust(b,false);
             var reconnect=left.GetType().GetMethod("Reconnect",BindingFlags.Instance|BindingFlags.NonPublic,
                 [typeof(string),typeof(bool)])!;
             string target=new KnownDevicesStore(leftProfile.Root).Devices.Single().Device.Mailbox;
@@ -115,7 +131,12 @@ internal static class KnownReconnectProbe
             var manual=await Dialog(b,"允许连接",token);
             Click(manual,"允许连接");
             await Until(()=>left.Connected && right.Connected,token,"manual saved-device reconnect still asks for consent");
-            Console.WriteLine("PASS Windows trusted reconnect: one-time authorization, hidden receiver, fresh direct links, deliberate disconnect, revocation, and manual compatibility");
+            await Until(()=>left.DesktopAvailable && right.DesktopAvailable,token,"desktop available after manual reconnect");
+            left.OpenDesktop();
+            Window? remoteRequest=null;
+            await Until(()=> (remoteRequest=HostWindow("远程协助请求")) is not null,token,"revoked remote permission still prompts");
+            Click(remoteRequest!,"拒绝");
+            Console.WriteLine("PASS Windows trusted reconnect and remote desktop: explicit opt-in, hidden receiver, view-only sharing, revocation, and manual compatibility");
         }
         finally
         {
@@ -143,6 +164,30 @@ internal static class KnownReconnectProbe
             await Until(()=>!left.Pairing && !right.Pairing,token,scenario+" settled");
             Console.WriteLine("PASS fresh WebRTC connection after unexpected transport loss: "+scenario);
         }
+
+        Window? HostWindow(string title) => Application.Current.Windows.OfType<Window>().FirstOrDefault(w=>w.IsVisible && w.Title==title);
+        Window? HostSharing() => HostWindow("正在共享 · CampusLink");
+
+        async Task RequestAutomaticRemote(string scenario)
+        {
+            await Until(()=>left.DesktopAvailable && right.DesktopAvailable &&
+                !Application.Current.Windows.OfType<DesktopViewer>().Any(w=>w.IsVisible),token,scenario+" ready");
+            left.OpenDesktop();
+            Window? sharing=null;
+            await Until(()=>
+            {
+                if (HostWindow("远程协助请求") is not null) throw new IOException("Unexpected desktop confirmation: "+scenario);
+                return (sharing=HostSharing()) is not null;
+            },token,scenario);
+            if (!Elements<TextBlock>(sharing!).Any(t=>t.Text.StartsWith("仅观看 · ",StringComparison.Ordinal)))
+                throw new IOException("Automatic desktop consent granted more than screen viewing: "+scenario);
+            await Until(()=>Application.Current.Windows.OfType<DesktopViewer>().Any(w=>w.IsVisible &&
+                Elements<Image>(w).Any(i=>i.Source is WriteableBitmap) &&
+                Elements<TextBlock>(w).Any(t=>t.Text.EndsWith(" · 仅观看",StringComparison.Ordinal))),token,scenario+" draws a view-only frame");
+            await Until(()=>left.ClipboardBinding is {Active:false,StartingWithDesktop:false} &&
+                right.ClipboardBinding is {Active:false,StartingWithDesktop:false},token,scenario+" does not bind the clipboard");
+            Console.WriteLine("PASS automatic remote desktop, view only: "+scenario);
+        }
     }
 
     private static void SwitchToDevices(MainWindow window) =>
@@ -151,6 +196,15 @@ internal static class KnownReconnectProbe
         (T)obj.GetType().GetField(name,BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(obj)!;
     private static CheckBox? Trust(Window window) =>
         Elements<CheckBox>(window).FirstOrDefault(b=>b.IsVisible && Equals(b.Content,"信任此设备并自动重连"));
+    private static CheckBox? AllowRemote(Window window) =>
+        Elements<CheckBox>(window).FirstOrDefault(b=>b.IsVisible && Equals(b.Content,"同时自动同意远程桌面（仅观看主屏幕）"));
+    private static void SetRemote(Window window,bool allow)
+    {
+        var toggle=AllowRemote(window) ?? throw new IOException("Automatic remote control missing.");
+        if (!toggle.IsEnabled) throw new IOException("Automatic remote consent checkbox is disabled.");
+        toggle.IsChecked=allow;
+        toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+    }
     private static void SetTrust(Window window,bool allow)
     {
         var toggle=Trust(window) ?? throw new IOException("Trust control missing.");

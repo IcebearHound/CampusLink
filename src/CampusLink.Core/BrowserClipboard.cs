@@ -110,6 +110,12 @@ public sealed class BrowserClipboard(Guid session, Guid peer, Action<object> con
         }
     }
 
+    public void DeclineDesktopSession(Guid id)
+    {
+        lock (gate)
+            if (!closed && desktop && id != Guid.Empty) SendDesktop(id, false);
+    }
+
     private void SendDesktop(Guid id, bool enabled) => control(new { type = "clip-desktop", session = id, enabled });
 
     private void UpdateStream()
