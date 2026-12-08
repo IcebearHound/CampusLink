@@ -14,6 +14,7 @@
     <ProjectReference Include="../CampusLink.Core/CampusLink.Core.csproj" />
     <PackageReference Include="QRCoder" Version="1.9.0" />
     <Resource Include="Assets/CampusLink.ico" />
+    <EmbeddedResource Include="Assets/WorkspaceFolder.ico" LogicalName="CampusLink.WorkspaceFolder.ico" />
     <Resource Include="../../web/public/icon-192.png" Link="Assets/CampusLink.png" />
     <Compile Include="../../ui/Glyph.cs" Link="UI/Glyph.cs" />
     <EmbeddedResource Include="../../ui/icons.svg" LogicalName="CampusLink.UI.icons.svg" />

@@ -253,15 +253,22 @@ button .icon, .action-link .icon { width: 16px; height: 16px; }
 .activity { min-height: 150px; }
 .activity .card-title { min-height: 36px; margin-bottom: 13px; }
 .inline-title .icon { color: var(--accent); }
-#empty { display: flex; align-items: center; gap: 10px; padding: 13px; background: var(--inset); border-radius: 10px; color: var(--soft); }
-#empty .icon { color: var(--accent); width: 19px; height: 19px; }
-#empty strong { font-size: .88rem; color: var(--ink); }
-#empty p { font-size: .83rem; }
+.workspace-state {
+  display: grid; align-items: start; grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px 10px; padding: 12px; border-radius: 10px; color: var(--soft); background: var(--inset);
+}
+.workspace-state .icon { color: var(--accent); width: 19px; height: 19px; margin-top: 2px; }
+.workspace-state strong { display: block; font-size: .88rem; color: var(--ink); }
+.workspace-state p { font-size: .83rem; overflow-wrap: anywhere; }
+.workspace-state[data-kind="saved"] .icon { color: var(--status-on); }
+.workspace-state[data-kind="error"] .icon { color: var(--error); }
+.workspace-state progress { grid-column: 2; width: 100%; height: 5px; accent-color: var(--accent); }
+.workspace-state button { grid-column: 2; justify-self: start; }
+#workspace-import { margin-top: 12px; }
 .workspace-tools { align-items: start; }
 .workspace-column { min-width: 0; display: grid; gap: 12px; }
 .workspace-files .card-title { gap: 10px; }
 .workspace-files .actions { flex-wrap: wrap; }
-#workspace-empty { color: var(--soft); font-size: .9rem; }
 #workspace-files, #transfers { margin: 0; padding: 0; list-style: none; }
 .transfer {
   padding: 12px 0; border-top: 1px solid var(--line); display: grid;

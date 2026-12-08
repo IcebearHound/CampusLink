@@ -26,7 +26,15 @@ $app = Join-Path $parent 'CampusLink'
 $profile = Join-Path $test 'Profile'
 [IO.Directory]::CreateDirectory($profile) > $null
 $settings = Join-Path $profile 'settings.json'
-[IO.File]::WriteAllText($settings, '{"AutoCheckUpdates":false}')
+$workspaceKey = [guid]::NewGuid().ToString('N').Substring(0,12).ToUpperInvariant()
+$workspaceId = "{1D3E8C52-6898-4E0F-98AD-$workspaceKey}"
+$entryPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\MyComputer\NameSpace\$workspaceId"
+$classPath = "HKCU:\Software\Classes\CLSID\$workspaceId"
+$workspace = Join-Path $profile 'shared-workspace'
+[IO.Directory]::CreateDirectory($workspace) > $null
+$workspaceFile = Join-Path $workspace 'workspace-probe.txt'
+[IO.File]::WriteAllText($workspaceFile, 'kept after Shell entry removal')
+[IO.File]::WriteAllText($settings, (@{ AutoCheckUpdates = $false; TrayOnClose = $false; CacheKey = $workspaceKey } | ConvertTo-Json))
 $uninstaller = Join-Path $parent '.CampusLink.setup\unins000.exe'
 $appExe = Join-Path $app 'CampusLink.exe'
 $userFile = Join-Path $app 'personal-note.txt'
@@ -106,7 +114,17 @@ try {
     if ($own.HasExited -or $own.MainWindowTitle -ne 'CampusLink') { throw 'Installed executable did not open the desktop window.' }
     Write-Host "PASS v$($manifest.version) install ($scope), Start menu, desktop icon, ARP registration, updater manifest and launch"
 
-    if ($own.Path -eq $appExe) { Stop-Process -Id $own.Id; $own.WaitForExit() }
+    if (!(Test-Path -LiteralPath $entryPath) -or
+        (Get-ItemPropertyValue -LiteralPath "$classPath\Instance\InitPropertyBag" -Name TargetFolderPath) -ne $workspace -or
+        !(Test-Path -LiteralPath (Join-Path $profile 'Shell\WorkspaceFolder.ico')) -or
+        ((& "$env:SystemRoot\System32\subst.exe") -like "*$workspace")) {
+        throw 'The workspace must have a registered custom folder entry and no DOS drive alias.'
+    }
+    if (!$own.CloseMainWindow() -or !$own.WaitForExit(15000)) { throw 'The test application did not close cleanly.' }
+    if ((Test-Path -LiteralPath $entryPath) -or (Test-Path -LiteralPath $classPath) -or !(Test-Path -LiteralPath $workspaceFile)) {
+        throw 'Exiting should remove the Shell entry but retain workspace files.'
+    }
+    Write-Host 'PASS This PC workspace entry, dedicated icon, no drive alias and cleanup without deleting files'
     if ($Maintenance -and $AllUsers) {
         & (Join-Path $PSScriptRoot 'test-protected-update.ps1') -Install $app -Profile $profile
     }

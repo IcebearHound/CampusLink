@@ -4,6 +4,7 @@ using System.Net.Http;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows.Media.Imaging;
+using System.Windows.Automation;
 using Microsoft.Win32;
 using QRCoder;
 using CampusLink.UI;
@@ -18,9 +19,10 @@ internal sealed partial class BrowserWorkspace : IDisposable
     private readonly CacheLocations cache;
     private readonly SemaphoreSlim sendQueue = new(1, 1);
     private readonly TextBlock sent = new() { TextWrapping = TextWrapping.Wrap, Margin = new(0, 5, 0, 0) };
-    private readonly TextBlock emptyActivity = new() { Text = "还没有传输", Margin = new(0, 7, 0, 7) };
+    private readonly Border emptyActivity = new();
+    private readonly ProgressBar sendMeter = new() { Margin = new(0,6,0,0), Visibility = Visibility.Collapsed };
     private readonly StackPanel incomingList = new();
-    private readonly Dictionary<Guid,(TextBlock Status, WrapPanel Actions)> incoming = [];
+    private readonly Dictionary<Guid,(Border Container, TextBlock Status, ProgressBar Meter, WrapPanel Actions)> incoming = [];
     private readonly Button cancel, retry;
     private readonly MainWindow main;
     private Attempt? attempt;
@@ -61,7 +63,11 @@ internal sealed partial class BrowserWorkspace : IDisposable
         transfers.IncomingChanged += row => main.Dispatcher.InvokeAsync(() => { if (!closed) { PaintIncoming(row); Refresh(); } });
         transfers.SentProgress += (row,n) => main.Dispatcher.InvokeAsync(() =>
         {
-            if (!closed && sending is not null) sent.Text = $"发送 · {row.Name} · {FileSize.Format(n)} / {FileSize.Format(row.Size)}";
+            if (closed || sending is null) return;
+            sent.Text = $"发送 · {row.Relative ?? row.Name} · {FileSize.Format(n)} / {FileSize.Format(row.Size)}";
+            sendMeter.IsIndeterminate = false;
+            sendMeter.Maximum = Math.Max(1,row.Size);
+            sendMeter.Value = n;
         });
         transfers.Disconnected += () => main.Dispatcher.InvokeAsync(() =>
         {
@@ -84,6 +90,19 @@ internal sealed partial class BrowserWorkspace : IDisposable
             if(retryItem is { } item) await RunSending(async token => await SendItem(item,true,token));
         },"history");
         files.Children.Add(sent);
+        files.Children.Add(sendMeter);
+        emptyActivity.SetResourceReference(FrameworkElement.StyleProperty,"WorkspaceState");
+        var emptyDock = new DockPanel();
+        var emptyGlyph = new Glyph { Kind="transfer", Width=19, Height=19, Margin=new(0,1,9,0), VerticalAlignment=VerticalAlignment.Top };
+        emptyGlyph.SetResourceReference(Control.ForegroundProperty,"Accent");
+        emptyDock.Children.Add(emptyGlyph);
+        var emptyBody = new StackPanel();
+        emptyBody.Children.Add(new TextBlock { Text="还没有传输", FontSize=13, FontWeight=FontWeights.SemiBold });
+        var emptyHint = new TextBlock { Text="连接设备后，进度与结果会显示在这里。", TextWrapping=TextWrapping.Wrap };
+        emptyHint.SetResourceReference(FrameworkElement.StyleProperty,"Low");
+        emptyBody.Children.Add(emptyHint);
+        emptyDock.Children.Add(emptyBody);
+        emptyActivity.Child=emptyDock;
         files.Children.Add(emptyActivity);
         files.Children.Add(incomingList);
         Status("连接另一台设备后即可开始传输。");
@@ -455,10 +474,18 @@ internal sealed partial class BrowserWorkspace : IDisposable
         using var ct=CancellationTokenSource.CreateLinkedTokenSource(disconnected);
         sending=ct;
         sent.Text="正在准备…";
+        sendMeter.IsIndeterminate=true;
+        Show(sendMeter,true);
         Refresh();
         try { await sendWork(ct.Token); }
         catch(Exception ex) when(Expected(ex)) { if(!closed) sent.Text=Message(ex); }
-        finally { if(ct.IsCancellationRequested && !disconnected.IsCancellationRequested) retryItem=null; sending=null; sendQueue.Release(); if(!closed) Refresh(); }
+        finally
+        {
+            if(ct.IsCancellationRequested && !disconnected.IsCancellationRequested) retryItem=null;
+            sending=null;
+            sendQueue.Release();
+            if (!closed) { Show(sendMeter,false); Refresh(); }
+        }
     }
     private async Task SendItem(BrowserOutgoing item,bool continuing,CancellationToken token)
     {
@@ -476,22 +503,35 @@ internal sealed partial class BrowserWorkspace : IDisposable
         {
             if(incoming.Remove(row.Id,out var expired))
             {
-                incomingList.Children.Remove(expired.Status);
-                incomingList.Children.Remove(expired.Actions);
+                incomingList.Children.Remove(expired.Container);
             }
             return;
         }
         if(!incoming.TryGetValue(row.Id,out var ui))
         {
-            var label=new TextBlock { TextWrapping=TextWrapping.Wrap,Margin=new(0,8,0,0) };
-            incomingList.Children.Add(label);
-            ui=(label,Actions(incomingList));
+            var label=new TextBlock { TextWrapping=TextWrapping.Wrap, FontWeight=FontWeights.SemiBold };
+            var detail=new TextBlock { TextWrapping=TextWrapping.Wrap };
+            detail.SetResourceReference(FrameworkElement.StyleProperty,"Low");
+            var meter=new ProgressBar { Margin=new(0,6,0,0) };
+            AutomationProperties.SetName(meter,"接收进度");
+            var body=new StackPanel();
+            body.Children.Add(label); body.Children.Add(detail); body.Children.Add(meter);
+            var container=new Border { Child=body, Margin=new(0,8,0,0) };
+            container.SetResourceReference(FrameworkElement.StyleProperty,"WorkspaceState");
+            incomingList.Children.Add(container);
+            ui=(container,detail,meter,Actions(body));
+            label.Text=row.Relative ?? row.Name;
             incoming[row.Id]=ui;
             if (row.Status=="waiting") main.ToastMessage($"收到文件邀请：{row.Name}");
         }
         var stage=row.Status switch { "waiting"=>"等待接收","receiving"=>"接收中","checking"=>"正在校验","done"=>"已完成",
             "interrupted"=>"已中断","canceled"=>"已取消",_=>"失败" };
-        ui.Status.Text=$"{row.Relative ?? row.Name} · {stage} · {FileSize.Format(row.Count)} / {FileSize.Format(row.Size)}";
+        ui.Status.Text=$"{stage} · {FileSize.Format(row.Count)} / {FileSize.Format(row.Size)}";
+        ui.Status.SetResourceReference(TextBlock.ForegroundProperty,row.Status switch { "done"=>"Success", "failed"=>"Warn", _=>"Soft" });
+        ui.Meter.IsIndeterminate=row.Status=="checking";
+        ui.Meter.Maximum=Math.Max(1,row.Size);
+        ui.Meter.Value=row.Count;
+        Show(ui.Meter,row.Status is "receiving" or "checking");
         if (Equals(ui.Actions.Tag,row.Status)) return;
         ui.Actions.Tag=row.Status;
         ui.Actions.Children.Clear();

@@ -41,6 +41,18 @@ public partial class App : Application
             _ = RunUpdateHelperAsync(install, job);
             return;
         }
+        if (e.Args is ["--remove-workspace-entry"])
+        {
+            try
+            {
+                WorkspaceShellFolder.RemoveDefault();
+                RetiredWorkspaceDrive.Remove(Path.Combine(Profile.DefaultRoot,"shared-workspace"));
+                Shutdown();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+            { Shutdown(1); }
+            return;
+        }
         try
         {
             var i = Array.IndexOf(e.Args, "--profile");

@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Windows.Automation;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls.Primitives;
 using System.Windows.Data;
 using System.Windows.Interop;
@@ -22,8 +23,9 @@ public partial class MainWindow : Window
     private readonly CacheLocations cache;
     private readonly DispatcherTimer cacheClock;
     private ClipboardBridge? clipboardBridge;
-    private readonly WorkspaceDrive drive;
+    private readonly WorkspaceShellFolder workspaceFolder;
     private WorkspaceWatch? diskWatch;
+    private bool importing;
     internal WorkspaceFiles SharedFiles => state.Workspace;
     private object? FileConnection => browser.FileConnection;
     internal bool WebSessionBusy => browser.SessionBusy;
@@ -42,8 +44,9 @@ public partial class MainWindow : Window
         DataContext = state;
         cache = new(state);
         browser = new(this,cache);
-        drive = new(SharedFiles.Root);
-        ConfigureDrive();
+        workspaceFolder = new(SharedFiles.Root,state.DataDirectory,state.IsDefaultProfile,state.CacheKey);
+        RetiredWorkspaceDrive.Remove(SharedFiles.Root);
+        ConfigureWorkspace();
         _ = Task.Run(() => SharedFiles.PruneAbandonedParts(DateTime.UtcNow.AddDays(-7)));
         BrowserActivity.Content = browser.ActivityPanel;
         pages = new() { ["Connect"] = browser.PairingPanel, ["Clipboard"] = ClipboardPage(), ["Settings"] = OptionsPage() };
@@ -110,7 +113,7 @@ public partial class MainWindow : Window
         ConnectionDetail.Text = browser.Detail;
         ConnectionDetail.ToolTip = ConnectionDetail.Text;
         RefreshClipboardBinding();
-        diskWatch?.SetPeer(state.Options.ShareDriveWrites ? FileConnection : null);
+        diskWatch?.SetPeer(state.Options.ShareFolderWrites ? FileConnection : null);
         ConnectionViewChanged?.Invoke();
     }
 
@@ -149,7 +152,8 @@ public partial class MainWindow : Window
         cacheClock.Stop();
         clipboardBridge?.Dispose();
         diskWatch?.Dispose();
-        drive.Dispose();
+        try { workspaceFolder.Remove(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException) { }
         browser.Dispose();
         base.OnClosed(e);
     }
@@ -159,56 +163,100 @@ public partial class MainWindow : Window
 
     internal async Task PickAsync(bool folder, Window owner)
     {
+        if (importing) { state.Say("正在存入工作区，请稍候。"); return; }
         if (folder)
         {
-            var dialog = new OpenFolderDialog { Title = "添加文件夹到共享工作区", Multiselect = true, InitialDirectory = drive.PathForExplorer };
+            var dialog = new OpenFolderDialog { Title = "添加文件夹到共享工作区", Multiselect = true, InitialDirectory = SharedFiles.Root };
             if (dialog.ShowDialog(owner) == true) await SendSelectedPathsAsync(dialog.FolderNames, revealWorkspace:true);
         }
         else
         {
-            var dialog = new OpenFileDialog { Title = "添加文件到共享工作区", Multiselect = true, InitialDirectory = drive.PathForExplorer };
+            var dialog = new OpenFileDialog { Title = "添加文件到共享工作区", Multiselect = true, InitialDirectory = SharedFiles.Root };
             if (dialog.ShowDialog(owner) == true) await SendSelectedPathsAsync(dialog.FileNames, revealWorkspace:true);
         }
     }
 
     internal async Task SendSelectedPathsAsync(string[] paths,bool revealWorkspace = false)
     {
+        if (importing) { state.Say("正在存入工作区，请稍候。"); return; }
         var target = FileConnection;
         if (revealWorkspace) Switch("Workspace");
+        importing = true;
+        ChooseFilesButton.IsEnabled = ChooseFolderButton.IsEnabled = false;
+        ShowImport("clock","正在存入工作区","正在读取文件和文件夹…");
+        var progress = new Progress<(int Saved, int Total)>(step =>
+        {
+            if (!importing) return;
+            ImportDetail.Text = $"{step.Saved} / {step.Total} 项";
+            ImportProgress.IsIndeterminate = step.Saved == 0;
+            ImportProgress.Maximum = Math.Max(1,step.Total);
+            ImportProgress.Value = step.Saved;
+        });
+        IReadOnlyList<Source> items;
         try
         {
-            var items = await Task.Run(() => SharedFiles.ImportAsync(paths.Select(drive.Translate).ToArray()));
-            if (items.Count == 0) { state.Say("没有可添加的文件。空目录和符号链接会跳过。"); return; }
-            state.Say(target is null || !ReferenceEquals(target, FileConnection)
-                ? $"已存入共享工作区 · {items.Count} 项" : $"已存入共享工作区 · 正在发送 {items.Count} 项");
-            if (target is not null) await ShareFilesAsync(target, items);
+            items = await Task.Run(() => SharedFiles.ImportAsync(paths,progress));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
-        { state.Say("无法添加全部文件：" + ex.Message); }
+        {
+            ShowImport("alert","未能添加全部文件",
+                "已经写入的文件仍在工作区。" + ex.Message);
+            return;
+        }
+        finally
+        {
+            importing = false;
+            ChooseFilesButton.IsEnabled = ChooseFolderButton.IsEnabled = true;
+        }
+        if (items.Count == 0) { ShowImport("folder","没有可添加的文件","空文件夹和符号链接会跳过。"); return; }
+        bool sharing = target is not null && ReferenceEquals(target,FileConnection);
+        ShowImport("check","已存入共享工作区",$"{items.Count} 项 · " + (sharing ? "发送进度见传输活动" : "保留在本机"));
+        if (sharing) await ShareFilesAsync(target!,items);
+    }
+
+    private void ShowImport(string icon,string title,string detail)
+    {
+        var key = icon switch { "check" => "Success", "alert" => "Warn", _ => "Accent" };
+        ImportIcon.Kind = icon;
+        ImportIcon.SetResourceReference(ForegroundProperty,key);
+        ImportTitle.Text = title;
+        ImportDetail.Text = detail;
+        ImportProgress.Visibility = icon == "clock" ? Visibility.Visible : Visibility.Collapsed;
+        ImportProgress.IsIndeterminate = icon == "clock";
+        ImportFeedback.Visibility = Visibility.Visible;
+        if (UIElementAutomationPeer.FromElement(ImportTitle) is { } peer) peer.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
+        if (icon != "clock" && (!IsVisible || WindowState == WindowState.Minimized)) state.Say(title + " · " + detail);
     }
 
     private Task ShareFilesAsync(object target, IReadOnlyList<Source> items) =>
         ReferenceEquals(target, FileConnection) ? browser.ShareAsync(items) : Task.CompletedTask;
 
-    private void ConfigureDrive()
+    private void ConfigureWorkspace()
     {
         try
         {
             SharedFiles.Open();
             diskWatch ??= new(SharedFiles, Dispatcher, ShareFilesAsync, state.Say);
-            if (state.Options.WorkspaceDrive) drive.Mount(); else drive.Dispose();
-            diskWatch.SetPeer(state.Options.ShareDriveWrites ? FileConnection : null);
-            DriveLocation.Text = drive.Letter is { } letter ? $"Windows 共享盘 · {letter}" : "Windows 本地文件夹";
+            diskWatch.SetPeer(state.Options.ShareFolderWrites ? FileConnection : null);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
-        { DriveLocation.Text = "共享文件夹暂不可用"; }
+        { WorkspaceLocation.Text = "共享文件夹暂不可用"; return; }
+
+        try
+        {
+            var inThisPc = state.Options.ShowWorkspaceInThisPc;
+            workspaceFolder.SetVisible(inThisPc);
+            WorkspaceLocation.Text = inThisPc ? "此电脑 · 共享文件夹" : "Windows 本地文件夹";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        { WorkspaceLocation.Text = "系统入口暂不可用 · 可直接打开文件夹"; }
     }
 
-    private void OpenWorkspaceFolder(object sender, RoutedEventArgs e) => OpenDir(drive.PathForExplorer);
+    private void OpenWorkspaceFolder(object sender, RoutedEventArgs e) => OpenDir(SharedFiles.Root);
 
     private void OverFiles(object sender, DragEventArgs e)
     {
-        e.Effects = FileDrop.CanAccept(e) ? DragDropEffects.Copy : DragDropEffects.None;
+        e.Effects = !importing && FileDrop.CanAccept(e) ? DragDropEffects.Copy : DragDropEffects.None;
         if (e.Effects != DragDropEffects.None) DropArea.SetResourceReference(Border.BorderBrushProperty, "Accent");
         e.Handled = true;
     }
@@ -271,14 +319,14 @@ public partial class MainWindow : Window
         var pair = TwoColumns(outer);
         var receive = Card(pair, "共享工作区", "已配对的设备发送文件时自动存入工作区。同名保留两份。", "folder");
         Label(receive, SharedFiles.Root);
-        var mount = new CheckBox { Content = "在「此电脑」中显示为磁盘", IsChecked = state.Options.WorkspaceDrive };
-        mount.Click += (_, _) => { state.Options.WorkspaceDrive = mount.IsChecked == true; state.Save(); ConfigureDrive(); };
-        receive.Children.Add(mount);
-        var share = new CheckBox { Content = "连接期间自动共享从磁盘写入的文件", IsChecked = state.Options.ShareDriveWrites };
-        share.Click += (_, _) => { state.Options.ShareDriveWrites = share.IsChecked == true; state.Save(); ConfigureDrive(); };
+        var shellEntry = new CheckBox { Content = "在「此电脑」中显示共享文件夹", IsChecked = state.Options.ShowWorkspaceInThisPc };
+        shellEntry.Click += (_, _) => { state.Options.ShowWorkspaceInThisPc = shellEntry.IsChecked == true; state.Save(); ConfigureWorkspace(); };
+        receive.Children.Add(shellEntry);
+        var share = new CheckBox { Content = "连接期间自动共享从文件夹写入的文件", IsChecked = state.Options.ShareFolderWrites };
+        share.Click += (_, _) => { state.Options.ShareFolderWrites = share.IsChecked == true; state.Save(); RefreshConnectionView(); };
         receive.Children.Add(share);
         var workspaceActions = Actions(receive);
-        Action(workspaceActions, "打开共享文件夹", () => OpenDir(drive.PathForExplorer), icon: "external");
+        Action(workspaceActions, "打开共享文件夹", () => OpenDir(SharedFiles.Root), icon: "external");
         Action(workspaceActions, "打开旧接收目录", () => OpenDir(state.ReceiveDirectory), icon: "external");
         Action(workspaceActions, "更改另存为位置", () =>
         {

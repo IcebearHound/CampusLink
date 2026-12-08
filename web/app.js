@@ -156,7 +156,7 @@ const pairing = new Pairing({
 }, channel => transfers.attach(channel));
 
 const workspace = new Map();
-let renderQueued = false, shown = 60, fileUrls = [];
+let renderQueued = false, shown = 60, fileUrls = [], libraryPhase = "loading";
 transfers = new Transfers(paint, () => pairing.markConnected(), undefined, clipboard, async (row, blob) => {
   const file = await saveFile(row.relative ?? row.name,blob);
   workspace.set(file.pathKey,file);
@@ -351,6 +351,36 @@ handle("copy-code",() => copyPair($("ticket-code").textContent,$("ticket-link"),
 handle("copy-ticket",() => copyPair(ticketLink,$("ticket-link"),"配对链接"));
 handle("copy-manual",() => copyPair($("manual-output").value,$("manual-output"),scene === "offline-host" ? "邀请链接" : "应答链接"));
 
+function workspaceFeedback(id, kind, title, detail) {
+  const panel = $(id);
+  const icons = {loading:"clock", saved:"check", empty:"folder", error:"alert"};
+  panel.dataset.kind = kind;
+  panel.querySelector("use").setAttribute("href","#i-" + icons[kind]);
+  panel.querySelector("strong").textContent = title;
+  panel.querySelector("p").textContent = detail;
+  panel.hidden = false;
+}
+function paintWorkspaceState() {
+  if (libraryPhase === "ready" && workspace.size) { hidden("workspace-state",true); return; }
+  const messages = {
+    loading:["正在加载工作区","读取保存在本机的文件。"],
+    ready:["工作区还没有文件","拖入文件或文件夹，也可在配对后接收对方的文件。"],
+    error:["暂时无法读取工作区","检查浏览器的站点存储权限后重试。"]
+  };
+  workspaceFeedback("workspace-state",libraryPhase === "ready" ? "empty" : libraryPhase,...messages[libraryPhase]);
+  hidden("workspace-loading",libraryPhase !== "loading");
+  hidden("workspace-retry",libraryPhase !== "error");
+}
+async function loadWorkspace() {
+  libraryPhase = "loading";
+  paintWorkspaceState();
+  try {
+    for (const file of await listFiles()) if (!workspace.has(file.pathKey)) workspace.set(file.pathKey,file);
+    libraryPhase = "ready";
+  } catch { libraryPhase = "error"; }
+  scheduleWorkspace();
+}
+handle("workspace-retry",loadWorkspace);
 function scheduleWorkspace() {
   if (renderQueued) return;
   renderQueued = true;
@@ -358,7 +388,8 @@ function scheduleWorkspace() {
     renderQueued = false;
     const files = [...workspace.values()].sort((a,b) => a.path.localeCompare(b.path));
     text("workspace-count",files.length ? files.length + " 项" : "");
-    hidden("workspace-empty",files.length !== 0);
+    hidden("workspace-count",files.length === 0);
+    paintWorkspaceState();
     hidden("workspace-more",shown >= files.length);
     for (const url of fileUrls) URL.revokeObjectURL(url);
     fileUrls = [];
@@ -366,6 +397,7 @@ function scheduleWorkspace() {
       const li = document.createElement("li"), label = document.createElement("strong");
       const body = document.createElement("div"), size = document.createElement("p"), actions = document.createElement("div");
       li.className = "transfer"; actions.className = "actions";
+      const tile = document.createElement("span"); tile.className = "tile"; tile.append(icon("file"));
       label.textContent = file.path; size.textContent = bytes(file.blob.size);
       const url = URL.createObjectURL(file.blob);
       fileUrls.push(url);
@@ -379,7 +411,7 @@ function scheduleWorkspace() {
         try { await removeFile(file); workspace.delete(file.pathKey); scheduleWorkspace(); }
         catch (e) { note(e.message); }
       });
-      body.append(label,size); li.append(body,actions); return li;
+      body.append(label,size); li.append(tile,body,actions); return li;
     }));
   });
 }
@@ -411,20 +443,30 @@ async function importFiles(read) {
   if (folderBusy) return;
   const link = connected ? transfers.link : null;
   folderBusy = true; workState();
+  const meter = $("import-progress");
+  const files = [];
+  workspaceFeedback("workspace-import","loading","正在存入工作区","正在读取文件和文件夹…");
+  meter.removeAttribute("value"); meter.hidden = false;
   try {
     const entries = await read();
-    if (!entries.length) { note("没有可添加的文件。空文件夹会跳过。"); return; }
+    if (!entries.length) { workspaceFeedback("workspace-import","empty","没有可添加的文件","空文件夹会跳过。"); return; }
     if (entries.length > 5000 || entries.some(f => f.blob.size > maxFile))
       throw new Error("一次最多添加 5000 个文件，单个文件最多 1 GiB。");
-    const files = [];
+    meter.max = entries.length;
     for (const {blob,relative} of entries) {
       const file = await saveFile(relative,blob);
       workspace.set(file.pathKey,file);
       files.push(file);
+      meter.value = files.length;
+      text("import-detail",files.length + " / " + entries.length + " 项");
     }
-    note("已存入工作区 · " + files.length + " 项");
+    const sharing = connected && link === transfers.link;
+    workspaceFeedback("workspace-import","saved","已存入共享工作区",files.length + " 项 · " + (sharing ? "发送进度见传输记录" : "保留在本机"));
+    meter.hidden = true;
     await sendWorkspace(files,link);
-  } finally { folderBusy = false; workState(); scheduleWorkspace(); }
+  } catch (e) {
+    workspaceFeedback("workspace-import","error","操作未完成",(files.length ? "已保存 " + files.length + " 项。" : "") + e.message);
+  } finally { meter.hidden = true; folderBusy = false; workState(); scheduleWorkspace(); }
 }
 handle("choose-files",() => $("files").click());
 handle("choose-folder",() => $("folders").click());
@@ -481,10 +523,7 @@ desktop?.addEventListener("message", event => {
   } catch { error("请粘贴完整的 CampusLink 网页配对链接。"); }
 });
 window.addEventListener("hashchange",readFragment);
-listFiles().then(files => {
-  for (const file of files) if (!workspace.has(file.pathKey)) workspace.set(file.pathKey,file);
-  scheduleWorkspace();
-}).catch(() => note("无法读取浏览器工作区，请检查站点存储权限。"));
+void loadWorkspace();
 readFragment();
 workState();
 tellDesktop("ready");

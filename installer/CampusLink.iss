@@ -1,4 +1,4 @@
-﻿#if Ver < EncodeVer(6, 7, 3)
+#if Ver < EncodeVer(6, 7, 3)
   #error Use Inno Setup 6.7.3 or newer.
 #endif
 #ifndef PayloadDir
@@ -331,12 +331,20 @@ begin
 end;
 
 procedure CurUninstallStepChanged(Step: TUninstallStep);
-var AppDir, Work, BaseList, Command: String; Owner: TArrayOfString;
+var AppDir, Work, BaseList, Command, ShellHelper: String; Owner: TArrayOfString; ShellExitCode: Integer;
 begin
   if Step <> usUninstall then Exit;
   AppDir := ExpandConstant('{app}');
   Work := Workspace(AppDir);
   BaseList := AddBackslash(MetadataDir('')) + 'payload-files.txt';
+  { The installed machine helper remains compatible after a rollback. Never
+    start the replaced app with the elevated uninstaller's privileges. }
+  if IsAdminInstallMode then ShellHelper := AddBackslash(MetadataDir('')) + 'maintenance\CampusLink.exe'
+  else ShellHelper := AddBackslash(AppDir) + 'CampusLink.exe';
+  if FileExists(ShellHelper) then
+    if not Exec(ShellHelper, '--remove-workspace-entry', ExtractFileDir(ShellHelper),
+      SW_HIDE, ewWaitUntilTerminated, ShellExitCode) or (ShellExitCode <> 0) then
+      Log('CampusLink workspace shortcut could not be removed for this account.');
   CleanManagedFiles(AppDir, BaseList);
   if ChainSafe(AddBackslash(Work) + 'installation.txt') and
     LoadStringsFromFile(AddBackslash(Work) + 'installation.txt', Owner) and
