@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Drawing.Imaging;
 using System.IO.Compression;
 using System.Runtime.InteropServices;
@@ -18,15 +19,17 @@ internal sealed class DesktopCapture : IDisposable
     private readonly EncoderParameters settings = new(1);
     private static readonly ImageCodecInfo Codec = ImageCodecInfo.GetImageEncoders().Single(c => c.FormatID == ImageFormat.Jpeg.Guid);
     private bool first = true;
+    private long lastVideo,lastPreview;
     private const int Tile = 64;
 
-    internal DesktopCapture(Drawing.Rectangle area, int edge)
+    internal DesktopCapture(Drawing.Rectangle area,int edge,bool videoAligned=false)
     {
         this.area = area;
         double scale = Math.Min(1, Math.Min((double)edge / Math.Max(area.Width, area.Height),
             Math.Min((double)DesktopProtocol.MaxWidth / area.Width, (double)DesktopProtocol.MaxHeight / area.Height)));
         width = Math.Max(1,(int)Math.Round(area.Width * scale));
         height = Math.Max(1,(int)Math.Round(area.Height * scale));
+        if (videoAligned && width>=16 && height>=16) { width&=~15; height&=~15; }
         previous = GC.AllocateUninitializedArray<byte>(width * height * 4);
         IntPtr screen = GetDC(IntPtr.Zero);
         try { surface = CreateCompatibleDC(screen); }
@@ -47,18 +50,39 @@ internal sealed class DesktopCapture : IDisposable
 
     internal readonly record struct FrameCost(bool Motion,bool Initial);
 
-    internal unsafe DesktopFrame? Capture(int sequence,int motionQuality,DesktopDuplication? gpu,bool highRefresh,out FrameCost cost)
+    internal unsafe DesktopFrame? Capture(int sequence,int motionQuality,DesktopDuplication? gpu,bool highRefresh,out FrameCost cost,DesktopVideoPipeline? video=null,int bitrate=0,bool preferAv1=false)
     {
         cost=default;
+        long started=Stopwatch.GetTimestamp();
+        bool refine=lastVideo!=0 && Stopwatch.GetElapsedTime(lastVideo).TotalMilliseconds>=280;
         if (gpu is null) CopyGdi();
-        else if (!gpu.Copy(pixels,width,height,first)) return null;
+        else if (!gpu.Copy(pixels,width,height,first || refine)) return null;
         var current = new ReadOnlySpan<byte>((void*)pixels, previous.Length);
         int changed=0;
-        var region=first ? new DesktopRegion(width,height,0,0,width,height) : DirtyRegion(previous,current,width,height,out changed);
+        var screen=new DesktopRegion(width,height,0,0,width,height);
+        var region=first ? screen : DirtyRegion(previous,current,width,height,out changed);
+        bool motion=changed>=width*height*.24;
+        if ((motion || (!refine && lastVideo!=0 && region.Valid)) && video is { Available:true } &&
+            (width&15)==0 && (height&15)==0 && video.Schedule(screen,current,bitrate,preferAv1,started))
+        {
+            if (motion) lastVideo=started;
+            current.CopyTo(previous);
+            return null;
+        }
+        if (video is { Busy:true }) return null;
+        bool preview=video is { Preparing:true } && motion;
+        if (preview)
+        {
+            if (lastPreview!=0 && Stopwatch.GetElapsedTime(lastPreview,started).TotalMilliseconds<85) return null;
+            lastPreview=started;
+        }
+        if (refine)
+        {
+            region=screen;
+            lastVideo=0;
+        }
         if (!region.Valid) return null;
-
-        bool motion=changed>=width*height*.28;
-        cost=new(motion,first);
+        cost=new(motion && !refine,first || refine || preview);
         DesktopPixels format=DesktopPixels.Jpeg;
         if (!motion && CompressDesktop(current,region,highRefresh))
         {
@@ -69,8 +93,9 @@ internal sealed class DesktopCapture : IDisposable
             using var crop = region.Full ? null : bitmap.Clone(
                 new Drawing.Rectangle(region.X,region.Y,region.RegionWidth,region.RegionHeight),PixelFormat.Format32bppRgb);
             var image = crop ?? bitmap;
-            Encode(image,motion ? motionQuality : first ? 85 : 91);
-            if (encoded.Length > DesktopProtocol.MaxImage) Encode(image, 52);
+            Encode(image,preview ? Math.Min(motionQuality,68) : motion && !refine ? motionQuality : first ? 85 : 92);
+            if (encoded.Length>DesktopProtocol.MaxImage) Encode(image,74);
+            if (encoded.Length>DesktopProtocol.MaxImage) Encode(image,52);
             if (encoded.Length > DesktopProtocol.MaxImage) throw new IOException("画面细节过多，无法按当前画质发送。");
         }
         first = false;

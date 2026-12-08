@@ -10,13 +10,14 @@ internal static class DesktopSmoke
     private static byte[] Dimensions(int width,int height) =>
         [0xff,0xd8,0xff,0xc0,0,8,8,(byte)(height>>8),(byte)height,(byte)(width>>8),(byte)width,1,0xff,0xd9];
 
-    private static byte[] Header(int seq,int count,DesktopRegion box)
+    private static byte[] Header(int seq,int count,DesktopRegion box,DesktopPixels format=DesktopPixels.Jpeg)
     {
         var b=new byte[21];
         BinaryPrimitives.WriteInt32LittleEndian(b,seq);
         BinaryPrimitives.WriteInt32LittleEndian(b.AsSpan(4),count);
         int[] fields=[box.Width,box.Height,box.X,box.Y,box.RegionWidth,box.RegionHeight];
         for (int i=0;i<fields.Length;i++) BinaryPrimitives.WriteUInt16LittleEndian(b.AsSpan(8+2*i),(ushort)fields[i]);
+        b[20]=(byte)format;
         return b;
     }
 
@@ -44,6 +45,17 @@ internal static class DesktopSmoke
         if (reader.Read(Dimensions(128,64)) is not { Sequence:2 })
             throw new InvalidOperationException("Desktop delta failed after a full frame.");
         Invalid(()=>reader.Start(Header(4,bytes.Length,box)));
+        Invalid(()=>reader.Start(Header(3,bytes.Length,small,DesktopPixels.Av1)));
+        Invalid(()=>new DesktopFrameReader().Start(Header(1,bytes.Length,box,DesktopPixels.H264))); // uncoded dimensions
+        var videoBox=new DesktopRegion(1920,1072,0,0,1920,1072);
+        new DesktopFrameReader().Start(Header(1,bytes.Length,videoBox,DesktopPixels.Av1));
+        try
+        {
+            // Frame OBU before a sequence header; never hand it to Media Foundation.
+            new DesktopVideoBounds().Check(new DesktopFrame(1,videoBox,[0x32,0],DesktopPixels.Av1));
+            throw new InvalidOperationException("An unconfigured video sequence was accepted.");
+        }
+        catch (InvalidDataException) { }
 
         var bad=new DesktopFrameReader();
         bad.Start(Header(1,bytes.Length,box));
@@ -74,7 +86,7 @@ internal static class DesktopSmoke
             !packet.Skip(6).Chunk(6).All(copy=>copy.SequenceEqual(mac)) ||
             !LocalWake.Broadcast(IPAddress.Parse("192.168.6.100"),IPAddress.Parse("255.255.252.0")).Equals(IPAddress.Parse("192.168.7.255")))
             throw new IOException("Wake-on-LAN packet or local subnet broadcast was wrong.");
-        Console.WriteLine("PASS desktop frame bounds, lossless pixels, IME input, and local Wake-on-LAN packet");
+        Console.WriteLine("PASS desktop frame and coded-video bounds, lossless pixels, IME input, and local Wake-on-LAN packet");
     }
 
     internal static async Task NativeAsync(string root,CancellationToken token)

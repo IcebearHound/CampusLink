@@ -3,17 +3,19 @@ using System.Diagnostics;
 namespace CampusLink.App;
 
 /// <summary>Trades image size and JPEG quality for responsive delivery before reducing the frame cadence.</summary>
-internal sealed class DesktopPacing
+internal sealed class DesktopPacing(bool preferVideo=false)
 {
-    internal readonly record struct Plan(int Edge,int Fps,int MotionQuality,int CreditFrames);
+    internal readonly record struct Plan(int Edge,int Fps,int MotionQuality,int CreditFrames,int Bitrate,bool PreferAv1);
     private static readonly int[] Edges=[960,1280,1600,1920,2560];
     private const int MaxBytes=1024*1024;
     private readonly object gate=new();
-    private readonly Queue<(int Sequence,long At,int Bytes)> waiting=[];
-    private int level=Edges.Length-1, fps=60, quality=77, outstanding, samples, pressure, recovery;
-    private double sendDelay, workTime, payload;
+    private readonly Queue<(int Sequence,long At,int Bytes,bool Initial)> waiting=[];
+    private int level=preferVideo ? 3 : Edges.Length-1, fps=60, quality=77, outstanding, samples, pressure, recovery;
+    private double sendDelay, minimumDelay, workTime, payload;
+    private int bitrate=10_000_000;
+    private long lastVideo,lastRate=Stopwatch.GetTimestamp();
     private long lastChange=Stopwatch.GetTimestamp();
-    private bool gpu;
+    private bool gpu,preferAv1;
 
     internal void SetCapture(bool accelerated)
     {
@@ -24,56 +26,64 @@ internal sealed class DesktopPacing
     {
         lock (gate)
         {
-            var oldest=waiting.TryPeek(out var first) ? Stopwatch.GetElapsedTime(first.At).TotalMilliseconds : 0;
-            if (oldest>220) Slow();
+            var oldest=waiting.TryPeek(out var first) && !first.Initial ? Stopwatch.GetElapsedTime(first.At).TotalMilliseconds : 0;
+            bool video=lastVideo!=0 && Stopwatch.GetElapsedTime(lastVideo).TotalSeconds<1;
+            if (video && (oldest>145 || sendDelay>Math.Max(92,minimumDelay+48))) AdjustBitrate(false);
+            if (oldest>220 && (!video || bitrate<=3_000_000)) Slow(video);
+            int cadence=video ? Math.Min(fps,60) : fps;
             // Absorb ordinary propagation delay, but drain stale frames before queuing new work.
             int credits=oldest>180 || sendDelay>130
                 ? 2
-                : Math.Clamp((int)Math.Ceiling(Math.Max(sendDelay,16)*fps/1000)+2,3,8);
-            return new(Edges[level],fps,quality,credits);
+                : Math.Clamp((int)Math.Ceiling(Math.Max(sendDelay,16)*cadence/1000)+2,3,8);
+            return new(Edges[level],cadence,quality,credits,bitrate,preferAv1);
         }
     }
 
     internal bool CanCapture(Plan plan,int buffered)
     {
         lock (gate)
-            return waiting.Count<plan.CreditFrames && outstanding<MaxBytes && buffered<256*1024;
+            return waiting.Count<plan.CreditFrames && outstanding<MaxBytes && buffered<256*1024 &&
+                (!preferVideo || !waiting.TryPeek(out var front) || front.Sequence!=1);
     }
 
-    internal void Sent(int sequence,int bytes,double millis,bool motion,bool initial)
+    internal void Sent(int sequence,int bytes,double millis,bool motion,bool initial,bool video=false)
     {
         lock (gate)
         {
-            waiting.Enqueue((sequence,Stopwatch.GetTimestamp(),bytes));
+            waiting.Enqueue((sequence,Stopwatch.GetTimestamp(),bytes,initial));
             outstanding+=bytes;
-            // A resolution change begins with a full refresh. It should not train the steady-motion controller.
+            if (video) lastVideo=Stopwatch.GetTimestamp();
+            // A new encoder or a sharp still refresh should not train the steady-motion controller.
             if (initial) return;
             samples++;
             workTime=Smooth(workTime,millis,.15);
             payload=Smooth(payload,bytes,.12);
-            if (motion)
+            if (motion && !video)
             {
                 if (payload>175*1024 && quality>56) quality--;
                 else if (payload<105*1024 && quality<82) quality++;
             }
 
-            bool slow=workTime>(fps>=60 ? 17 : 1000d/fps*.92) || sendDelay>115 ||
-                motion && waiting.Count>=4 && payload>245*1024;
+            bool slow=(!video && workTime>(fps>=60 ? 17 : 1000d/fps*.92)) ||
+                sendDelay>115 && (!video || bitrate<=3_000_000) ||
+                motion && !video && waiting.Count>=4 && payload>245*1024;
             pressure=slow ? pressure+1 : Math.Max(0,pressure-1);
-            if (pressure>=7) { Slow(); return; }
+            if (pressure>=7) { Slow(video); return; }
 
             double headroom=fps==120 ? 8 : 13;
-            bool canGrow=(!motion || workTime<8 && payload<145*1024) && workTime<headroom && sendDelay<55;
+            bool clear=sendDelay<Math.Max(60,minimumDelay+25);
+            if (video && clear && waiting.Count<=3) AdjustBitrate(true);
+            bool canGrow=(!motion || workTime<(video ? 11 : 8) && payload<145*1024) && workTime<headroom && clear;
             recovery=canGrow ? recovery+1 : 0;
             if (recovery<32 || Stopwatch.GetElapsedTime(lastChange).TotalMilliseconds<1900) return;
 
-            if (fps<60) { fps=fps<30 ? 30 : 60; Changed(); }
+            if (fps<60) { fps=fps<30 ? 30 : video && fps<45 ? 45 : 60; Changed(); }
             else if (level<Edges.Length-1)
             {
                 double growth=Edges[level+1]/(double)Edges[level];
-                if (!motion || workTime*growth*growth<13) { level++; Changed(); }
+                if (!motion || workTime*growth*growth<(video ? 17 : 13)) { level++; Changed(); }
             }
-            else if (fps<120 && gpu && workTime<8.0 && sendDelay<36 && payload<155*1024)
+            else if (!video && fps<120 && gpu && workTime<8.0 && sendDelay<36 && payload<155*1024)
             { fps=120; Changed(); }
         }
     }
@@ -86,14 +96,37 @@ internal sealed class DesktopPacing
                 throw new IOException("远程桌面帧确认顺序无效。");
             waiting.Dequeue();
             outstanding-=first.Bytes;
-            sendDelay=Smooth(sendDelay,Stopwatch.GetElapsedTime(first.At).TotalMilliseconds,.15);
+            double elapsed=Stopwatch.GetElapsedTime(first.At).TotalMilliseconds;
+            if (first.Initial)
+            {
+                if (first.Sequence==1 && preferVideo && first.Bytes>=110_000 && elapsed>=110)
+                {
+                    // A sufficiently large first still image gives a conservative initial throughput estimate.
+                    double speed=8000d*first.Bytes/elapsed;
+                    preferAv1=speed<11_000_000;
+                    bitrate=(int)Math.Clamp(speed*.68,3_000_000,bitrate);
+                }
+                return;
+            }
+            sendDelay=Smooth(sendDelay,elapsed,.15);
+            minimumDelay=minimumDelay==0 ? elapsed : Math.Min(elapsed,minimumDelay+.02);
         }
     }
 
-    private void Slow()
+    private void AdjustBitrate(bool grow)
+    {
+        if (Stopwatch.GetElapsedTime(lastRate).TotalMilliseconds<(grow ? 2100 : 600)) return;
+        int next=grow ? Math.Min(16_000_000,bitrate+1_000_000) : Math.Max(3_000_000,bitrate*3/4);
+        if (bitrate==next) return;
+        bitrate=next;
+        lastRate=Stopwatch.GetTimestamp();
+    }
+
+    private void Slow(bool video)
     {
         if (Stopwatch.GetElapsedTime(lastChange).TotalMilliseconds<(samples>12 ? 840 : 1000)) return;
         if (fps>60) fps=60;
+        else if (video && level<=2 && fps>30) fps=30;
         else if (level>0) level--;
         else if (fps>30) fps=30;
         else if (fps>15) fps=15;

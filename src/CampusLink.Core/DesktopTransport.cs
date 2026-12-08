@@ -26,6 +26,8 @@ public sealed class DesktopTransport
 
     public CancellationToken Closed { get; }
     public bool SupportsTextInput { get; internal set; }
+    public DesktopVideoFormats LocalVideo { get; init; }
+    public DesktopVideoFormats RemoteVideo { get; internal set; }
 
     internal byte[]? LocalFingerprint,RemoteFingerprint;
     internal Guid LocalChallenge { get; }=Guid.NewGuid();

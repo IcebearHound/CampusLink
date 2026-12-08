@@ -4,22 +4,25 @@ using Drawing = System.Drawing;
 
 namespace CampusLink.App;
 
-internal sealed class DesktopStream
+internal sealed class DesktopStream(DesktopVideoFormats formats=DesktopVideoFormats.None)
 {
-    private readonly DesktopPacing pacing=new();
-
+    private readonly DesktopPacing pacing=new(formats!=DesktopVideoFormats.None);
+    private readonly DesktopVideoEncoder video=new(formats);
+    internal void RefuseVideo(DesktopVideoFormats format) => video.Refuse(format);
     internal void Presented(int sequence) => pacing.Presented(sequence);
 
     internal void Run(Drawing.Rectangle area,DesktopTransport wire,Guid id,CancellationToken ct)
     {
         using var clock=new DesktopFrameClock(ct);
         using var gpu=DesktopDuplication.TryOpen(area);
+        using var encoder=video;
+        using var pipeline=formats==DesktopVideoFormats.None ? null : new DesktopVideoPipeline(video,ct);
         pacing.SetCapture(gpu is not null);
-        DesktopCapture? capture = null;
-        var cursor = new byte[5];
-        var priorCursor = new byte[5];
-        int edge=0, next=1;
-        long lastChange=Stopwatch.GetTimestamp();
+        DesktopCapture? capture=null;
+        var cursor=new byte[5];
+        var priorCursor=new byte[5];
+        int edge=0,next=1;
+        long lastChange=Stopwatch.GetTimestamp(),captureAt=0;
         try
         {
             while (!ct.IsCancellationRequested)
@@ -27,8 +30,8 @@ internal sealed class DesktopStream
                 long started=Stopwatch.GetTimestamp();
                 var plan=pacing.Next();
                 if (!DesktopInputTarget.IsInteractiveDesktop()) throw new IOException("Windows 已锁定或切换到安全桌面，共享已停止。");
-                var buffered=wire.BufferedBytes;
-                if (buffered < 96 * 1024)
+                int buffered=wire.BufferedBytes;
+                if (started>=captureAt && buffered<96*1024)
                 {
                     DesktopInputTarget.CursorPosition(area,cursor);
                     if (!cursor.AsSpan().SequenceEqual(priorCursor))
@@ -40,29 +43,42 @@ internal sealed class DesktopStream
                     }
                 }
                 bool credit=pacing.CanCapture(plan,buffered);
-                if (credit)
+                if (credit && pipeline?.Take() is { } output)
                 {
-                    if (capture is null || edge!=plan.Edge)
+                    Send(output.Frame with {Sequence=next},output.Work,true,output.Warmup,true);
+                    credit=pacing.CanCapture(plan,wire.BufferedBytes);
+                }
+                if (started>=captureAt && credit)
+                {
+                    if (edge!=plan.Edge && pipeline is not { Busy:true })
                     {
                         capture?.Dispose();
                         capture=null;
-                        capture=new(area,plan.Edge);
+                        capture=new(area,plan.Edge,formats!=DesktopVideoFormats.None);
                         edge=plan.Edge;
                     }
-                    long beforeCapture=Stopwatch.GetTimestamp();
-                    if (capture.Capture(next,plan.MotionQuality,gpu,plan.Fps>60,out var cost) is { } frame)
+                    if (edge==plan.Edge && capture is not null)
                     {
-                        lastChange=started;
-                        ct.ThrowIfCancellationRequested();
-                        pacing.Sent(next++,frame.Image.Length,Stopwatch.GetElapsedTime(beforeCapture).TotalMilliseconds,cost.Motion,cost.Initial);
-                        frame.Send(wire,id,ct);
+                        long before=Stopwatch.GetTimestamp();
+                        if (capture.Capture(next,plan.MotionQuality,gpu,plan.Fps>60,out var cost,pipeline,plan.Bitrate,plan.PreferAv1) is { } frame)
+                            Send(frame,Stopwatch.GetElapsedTime(before).TotalMilliseconds,cost.Motion,cost.Initial,false);
                     }
+                    double interval=1000d/plan.Fps;
+                    if (Stopwatch.GetElapsedTime(lastChange).TotalSeconds>2)
+                        interval=Math.Max(gpu is null ? 50 : 24,interval);
+                    captureAt=started+(long)(interval*Stopwatch.Frequency/1000d);
                 }
-                double interval=credit ? 1000d/plan.Fps : 7;
-                if (Stopwatch.GetElapsedTime(lastChange).TotalSeconds>2)
-                    interval=Math.Max(gpu is null ? 50 : 24,interval);
-                double left=interval-Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-                clock.Wait(left);
+
+                double left=(captureAt-Stopwatch.GetTimestamp())*1000d/Stopwatch.Frequency;
+                clock.Wait(!credit ? 5 : pipeline is { Busy:true } ? Math.Clamp(left,0,3) : Math.Max(0,left));
+
+                void Send(DesktopFrame frame,double work,bool motion,bool initial,bool temporal)
+                {
+                    lastChange=started;
+                    ct.ThrowIfCancellationRequested();
+                    pacing.Sent(next++,frame.Image.Length,work,motion,initial,temporal);
+                    frame.Send(wire,id,ct);
+                }
             }
         }
         finally { capture?.Dispose(); }

@@ -35,6 +35,7 @@ internal sealed class DesktopViewer : Window
     private readonly TextBlock textHint = new() { TextWrapping=TextWrapping.Wrap };
     private long lastMove, lastFrame, sampleStarted;
     private int sampleCount;
+    private DesktopPixels activeFormat;
     private readonly Action<DesktopInput> send;
     private readonly DispatcherTimer moves,activity;
     private readonly HashSet<int> pressed = [], keys = [];
@@ -43,6 +44,10 @@ internal sealed class DesktopViewer : Window
     private bool control, canSendText, fullscreen, remotePointerVisible;
     private ushort cursorX,cursorY;
     private WindowState prior;
+    private Rect priorBounds;
+    private WindowStyle priorStyle;
+    private ResizeMode priorMode;
+    private Size priorLimit;
     private readonly System.Windows.Shapes.Path arrow;
 
     internal DesktopViewer(Window main, string device, Action<DesktopInput> send, Func<string,bool> sendText, Action stop,
@@ -251,8 +256,9 @@ internal sealed class DesktopViewer : Window
         activity.Start();
     }
 
-    internal void ShowFrame(DesktopRegion region, byte[] pixels)
+    internal void ShowFrame(DesktopRegion region, byte[] pixels,DesktopPixels format=DesktopPixels.Jpeg)
     {
+        if (region.Full) activeFormat=format;
         if (bitmap is null || bitmap.PixelWidth != region.Width || bitmap.PixelHeight != region.Height)
         {
             bitmap = new(region.Width,region.Height,96,96,PixelFormats.Bgr32,null);
@@ -328,6 +334,8 @@ internal sealed class DesktopViewer : Window
         if (bitmap is not null)
         {
             parts.Add($"{bitmap.PixelWidth} × {bitmap.PixelHeight}");
+            if (activeFormat==DesktopPixels.Av1) parts.Add("AV1");
+            else if (activeFormat==DesktopPixels.H264) parts.Add("H.264");
             if (measuredFps is { } fps) parts.Add($"{fps:F0} FPS");
         }
         stats.Text=string.Join("  ·  ",parts);
@@ -501,6 +509,9 @@ internal sealed class DesktopViewer : Window
         if (!fullscreen)
         {
             prior=WindowState;
+            priorStyle=WindowStyle; priorMode=ResizeMode;
+            priorLimit=new(MaxWidth,MaxHeight);
+            priorBounds=prior==WindowState.Normal ? new(Left,Top,ActualWidth,ActualHeight) : RestoreBounds;
             WindowState=WindowState.Normal;
             WindowStyle=WindowStyle.None;
             ResizeMode=ResizeMode.NoResize;
@@ -510,10 +521,15 @@ internal sealed class DesktopViewer : Window
         else
         {
             WindowState=WindowState.Normal;
-            WindowStyle=WindowStyle.SingleBorderWindow;
-            ResizeMode=ResizeMode.CanResize;
-            MaxWidth=Math.Max(530,SystemParameters.WorkArea.Width);
-            MaxHeight=Math.Max(340,SystemParameters.WorkArea.Height);
+            WindowStyle=priorStyle;
+            ResizeMode=priorMode;
+            MaxWidth=priorLimit.Width;
+            MaxHeight=priorLimit.Height;
+            if (!priorBounds.IsEmpty)
+            {
+                Left=priorBounds.Left; Top=priorBounds.Top;
+                Width=priorBounds.Width; Height=priorBounds.Height;
+            }
             WindowState=prior;
         }
         fullscreen=!fullscreen;

@@ -27,10 +27,10 @@ public sealed partial class BrowserRtc : IDisposable
     private int data = -1, disposed;
     public CancellationToken Closed { get; }
 
-    public BrowserRtc(bool host, bool useStun = true, bool desktopEnabled = false)
+    public BrowserRtc(bool host, bool useStun = true, bool desktopEnabled = false, DesktopVideoFormats desktopVideo = DesktopVideoFormats.None)
     {
         offerer=host;
-        if (desktopEnabled) Desktop=new(Native.rtcGetBufferedAmount,SendDesktop);
+        if (desktopEnabled) Desktop=new(Native.rtcGetBufferedAmount,SendDesktop) {LocalVideo=desktopVideo};
         Closed=closed.Token;
         state=(_,value,_) => { if(value is 3 or 4 or 5) SignalClose(); };
         gathering=(_,value,_) => { if(value==2) gathered.TrySetResult(); };

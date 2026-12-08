@@ -20,7 +20,7 @@ using Forms = System.Windows.Forms;
 
 internal static class DesktopMotionProbe
 {
-    internal static async Task RunAsync(CancellationToken ct)
+    internal static async Task RunAsync(CancellationToken ct,DesktopVideoFormats video)
     {
         var display=Forms.Screen.PrimaryScreen?.Bounds ?? throw new IOException("The motion probe requires an active monitor.");
         int rasterWidth=1536,rasterHeight=1024;
@@ -58,11 +58,11 @@ internal static class DesktopMotionProbe
         var temp=Directory.CreateTempSubdirectory("campuslink-motion-");
         try
         {
-            foreach (var (delay,mbps) in new[] {(0,0),(45,0),(45,25)})
+            foreach (var (delay,mbps) in new[] {(0,0),(45,0),(45,25),(45,7)})
             {
                 long starting=Interlocked.Read(ref sourceFrames);
                 var began=Stopwatch.GetTimestamp();
-                var result=await Task.Run(()=>Measure(display,temp.FullName,delay,mbps,ct),ct);
+                var result=await Task.Run(()=>Measure(display,temp.FullName,delay,mbps,video,ct),ct);
                 double source=(Interlocked.Read(ref sourceFrames)-starting)/Stopwatch.GetElapsedTime(began).TotalSeconds;
                 Console.WriteLine($"Full-screen motion | extra ACK {delay} ms | modeled cap {mbps} Mbit/s (0 = off) | source {source:F0} fps | {result}");
             }
@@ -70,10 +70,10 @@ internal static class DesktopMotionProbe
         finally { CompositionTarget.Rendering-=Animate; fixture.Close(); temp.Delete(); }
     }
 
-    private static async Task<string> Measure(Drawing.Rectangle area,string root,int delay,int mbps,CancellationToken token)
+    private static async Task<string> Measure(Drawing.Rectangle area,string root,int delay,int mbps,DesktopVideoFormats video,CancellationToken token)
     {
-        using var local=new BrowserRtc(true,useStun:false,desktopEnabled:true);
-        using var remote=new BrowserRtc(false,useStun:false,desktopEnabled:true);
+        using var local=new BrowserRtc(true,useStun:false,desktopEnabled:true,desktopVideo:video);
+        using var remote=new BrowserRtc(false,useStun:false,desktopEnabled:true,desktopVideo:video);
         using var a=new BrowserTransfers(root);
         using var b=new BrowserTransfers(root);
         remote.RemoteDescription(await local.LocalDescriptionAsync(true,token),true);
@@ -86,7 +86,9 @@ internal static class DesktopMotionProbe
         using var lifetime=CancellationTokenSource.CreateLinkedTokenSource(token);
         lifetime.CancelAfter(TimeSpan.FromSeconds(7.5));
         var ct=lifetime.Token;
-        var stream=new DesktopStream();
+        var stream=new DesktopStream(host.RemoteVideo);
+        using var decoder=new DesktopVideoDecoder();
+        var bounds=new DesktopVideoBounds();
         var id=Guid.NewGuid();
         var painted=Channel.CreateUnbounded<(int Sequence,long Due)>();
         var start=Stopwatch.GetTimestamp();
@@ -106,7 +108,7 @@ internal static class DesktopMotionProbe
                     stream.Presented(System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(msg.AsSpan(DesktopProtocol.HeaderSize)));
         },CancellationToken.None);
         var reader=new DesktopFrameReader();
-        var widths=new Dictionary<int,int>();
+        var widths=new Dictionary<(DesktopPixels Format,int Width),int>();
         var times=new List<long>();
         long bytes=0,transmitUntil=start;
         try
@@ -117,7 +119,8 @@ internal static class DesktopMotionProbe
                 var content=msg.AsMemory(DesktopProtocol.HeaderSize);
                 if (type==DesktopMessage.Frame) reader.Start(content.Span);
                 if (type!=DesktopMessage.Pixels || reader.Read(content.Span) is not { } frame) continue;
-                Decode(frame);
+                if (DesktopVideoEncoder.Flag(frame.Format)!=DesktopVideoFormats.None) bounds.Check(frame);
+                bool drawn=Decode(frame,decoder);
                 var now=Stopwatch.GetTimestamp();
                 long delivered=now;
                 if (mbps>0)
@@ -128,11 +131,12 @@ internal static class DesktopMotionProbe
                 }
                 if (delay==0 && mbps==0) DesktopPresentation.Acknowledge(viewer,id,frame.Sequence);
                 else painted.Writer.TryWrite((frame.Sequence,delivered+delay*Stopwatch.Frequency/1000));
-                if (Stopwatch.GetElapsedTime(start,delivered).TotalSeconds>7.5) continue;
+                if (!drawn || Stopwatch.GetElapsedTime(start,delivered).TotalSeconds>7.5) continue;
                 now=delivered;
                 if (Stopwatch.GetElapsedTime(start,now).TotalSeconds<2.5) continue;
                 times.Add(now);
-                widths[frame.Region.Width]=widths.GetValueOrDefault(frame.Region.Width)+1;
+                var label=(frame.Format,frame.Region.Width);
+                widths[label]=widths.GetValueOrDefault(label)+1;
                 bytes+=frame.Image.Length;
             }
         }
@@ -146,20 +150,25 @@ internal static class DesktopMotionProbe
         if (times.Count<5) throw new IOException("Motion capture produced too few frames.");
         double seconds=Stopwatch.GetElapsedTime(times[0],times.Last()).TotalSeconds;
         var gaps=times.Zip(times.Skip(1),(left,right)=>Stopwatch.GetElapsedTime(left,right).TotalMilliseconds).Order().ToArray();
-        return $"{(times.Count-1)/seconds:F1} delivered fps | p95 interval {gaps[(int)(.95*(gaps.Length-1))]:F1} ms | {8*bytes/seconds/1e6:F1} Mbit/s | width mix {string.Join(", ",widths.OrderByDescending(k=>k.Value).Select(k=>$"{k.Key}:{k.Value}"))}";
+        return $"{(times.Count-1)/seconds:F1} delivered fps | p95 interval {gaps[(int)(.95*(gaps.Length-1))]:F1} ms | {8*bytes/seconds/1e6:F1} Mbit/s | frame mix {string.Join(", ",widths.OrderByDescending(k=>k.Value).Select(k=>$"{k.Key.Format}/{k.Key.Width}:{k.Value}"))}";
     }
 
-    private static void Decode(DesktopFrame frame)
+    private static bool Decode(DesktopFrame frame,DesktopVideoDecoder decoder)
     {
         int len=frame.Region.RegionWidth*frame.Region.RegionHeight*4;
         byte[] output=ArrayPool<byte>.Shared.Rent(len);
         try
         {
-            if (frame.Format==DesktopPixels.LosslessBgr32) { frame.DecodeLossless(output.AsSpan(0,len)); return; }
+            if (frame.Format==DesktopPixels.LosslessBgr32) { frame.DecodeLossless(output.AsSpan(0,len)); return true; }
+            if (DesktopVideoEncoder.Flag(frame.Format)!=DesktopVideoFormats.None)
+            {
+                return decoder.Decode(frame,output.AsSpan(0,len));
+            }
             using var jpeg=new MemoryStream(frame.Image,false);
             var decoded=BitmapDecoder.Create(jpeg,BitmapCreateOptions.PreservePixelFormat,BitmapCacheOption.OnLoad).Frames[0];
             BitmapSource pixels=new FormatConvertedBitmap(decoded,PixelFormats.Bgr32,null,0);
             pixels.CopyPixels(output,frame.Region.RegionWidth*4,0);
+            return true;
         }
         finally { ArrayPool<byte>.Shared.Return(output); }
     }

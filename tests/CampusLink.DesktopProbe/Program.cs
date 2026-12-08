@@ -22,6 +22,7 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        if (args.FirstOrDefault()=="--video-codec") { DesktopVideoProbe.Run(); return 0; }
         if (args.FirstOrDefault()=="--trusted-reconnect") return KnownReconnectProbe.Run(args);
         if (args.FirstOrDefault()=="--nearby-ui") return NearbyUiProbe.Run(args.ElementAtOrDefault(1));
         var app=new Application { ShutdownMode=ShutdownMode.OnExplicitShutdown };
@@ -31,11 +32,15 @@ internal static class Program
         {
             try
             {
-                using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(40));
+                using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(args.FirstOrDefault()=="--motion-bench" ? 65 : 40));
                 if (args.FirstOrDefault()=="--known-settings") await KnownSettingsProbe.RunAsync(args.ElementAtOrDefault(1),limit.Token);
                 else if (args.FirstOrDefault()=="--viewer-preview") ViewerPreview(args.ElementAtOrDefault(1));
                 else if (args.FirstOrDefault()=="--popups") await PopupProbe.RunAsync(args.ElementAtOrDefault(1),limit.Token);
-                else if (args.FirstOrDefault()=="--motion-bench") await DesktopMotionProbe.RunAsync(limit.Token);
+                else if (args.FirstOrDefault()=="--motion-bench") await DesktopMotionProbe.RunAsync(limit.Token,args.ElementAtOrDefault(1) switch
+                {
+                    "--jpeg"=>DesktopVideoFormats.None,"--h264"=>DesktopVideoFormats.H264,"--av1"=>DesktopVideoFormats.Av1,
+                    _=>DesktopVideoCodec.ReceiveFormats
+                });
                 else await TestAsync(args.FirstOrDefault(arg=>arg!="--status-only"),args.Contains("--status-only"),limit.Token);
                 app.Shutdown(0);
             }
@@ -105,7 +110,7 @@ internal static class Program
         var root=Directory.CreateTempSubdirectory("campuslink-desktop-probe-");
         try
         {
-            using var near=new BrowserRtc(true,useStun:false,desktopEnabled:true);
+            using var near=new BrowserRtc(true,useStun:false,desktopEnabled:true,desktopVideo:DesktopVideoCodec.ReceiveFormats);
             using var far=new BrowserRtc(false,useStun:false,desktopEnabled:true);
             using var files=new BrowserTransfers(root.FullName);
             using var other=new BrowserTransfers(root.FullName);
@@ -287,9 +292,33 @@ internal static class Program
                 throw new IOException("First frame restored a window the user had minimized.");
             viewer.WindowState=WindowState.Normal;
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
-            if (viewer.ActualHeight<=120) throw new IOException("Viewer did not expand after the first frame.");
+            if (viewer.ActualHeight<=160) throw new IOException("Viewer did not expand after the first frame.");
             if (!Elements<TextBlock>(viewer).Any(t=>t.Text.Contains("1920 × 1080",StringComparison.Ordinal)))
                 throw new IOException("Viewer did not display the negotiated resolution.");
+            int nextViewerSequence=2;
+            if ((peer.RemoteVideo&DesktopVideoFormats.H264)!=0)
+            {
+                int codedHeight=height&~15;
+                var region=new DesktopRegion(width,codedHeight,0,0,width,codedHeight);
+                var bgr=new byte[width*codedHeight*4];
+                source.CopyPixels(new Int32Rect(0,0,width,codedHeight),bgr,width*4,0);
+                using var avc=new DesktopVideoCodec(width,codedHeight,true);
+                for (int i=0;i<4;i++)
+                {
+                    byte[] payload=avc.Encode(bgr) ?? throw new IOException("Test encoder buffered a frame.");
+                    new DesktopFrame(nextViewerSequence++,region,payload,DesktopPixels.H264).Send(peer,id,token);
+                    while (true)
+                    {
+                        var message=await Next();
+                        if (!DesktopProtocol.TryRead(message,out var m,out var current) || current!=id) continue;
+                        if (m is DesktopMessage.End or DesktopMessage.VideoFallback) throw new IOException("Viewer rejected the H.264 test stream.");
+                        if (m==DesktopMessage.Presented) break;
+                    }
+                }
+                if (!Elements<TextBlock>(viewer).Any(t=>t.Text.Contains("1920 × 1072",StringComparison.Ordinal) && t.Text.Contains("H.264",StringComparison.Ordinal)))
+                    throw new IOException("Viewer did not render negotiated motion video.");
+                Console.WriteLine("PASS actual WPF viewer presented negotiated H.264 and displays the active codec");
+            }
             Click(viewer,"输入文字…");
             const string composed="远程中文输入，𠮷";
             Elements<TextBox>(viewer).Single(t=>t.IsVisible).Text=composed;
@@ -307,9 +336,12 @@ internal static class Program
             }
             if (!statusOnly)
             {
+                double previousWidth=viewer.ActualWidth;
                 Click(viewer,"全屏");
                 if (viewer.WindowStyle!=WindowStyle.None) throw new IOException("Fullscreen toggle did not take effect.");
                 Click(viewer,"退出全屏");
+                await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                if (Math.Abs(viewer.ActualWidth-previousWidth)>2) throw new IOException("Fullscreen changed the normal viewer width.");
             }
             if (preview is not null)
             {
@@ -322,7 +354,7 @@ internal static class Program
                 png.Save(output);
             }
             await MinimizeFromClose(viewer);
-            await Present(2);
+            await Present(nextViewerSequence);
             viewer.WindowState=WindowState.Normal;
             Click(viewer,"结束会话");
             while (true)
@@ -417,8 +449,10 @@ internal static class Program
             var settings=await WaitWindow("远程访问 · CampusLink",token);
             Elements<Expander>(settings).Single(e=>(string)e.Header=="高级 · 手动配置").IsExpanded=true;
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
-            if (!Elements<Button>(settings).Any(b=>(string)b.Content=="Windows 登录") ||
-                !Elements<Button>(settings).Any(b=>(string)b.Content=="唤醒")) throw new IOException("Remote actions are not visible.");
+            var wake=Elements<Button>(settings).Single(b=>Equals(b.Content,"唤醒"));
+            var login=Elements<CheckBox>(settings).Single(b=>Equals(b.Content,"唤醒后进入 Windows 登录"));
+            login.IsChecked=true;
+            if (!Equals(wake.Content,"唤醒并登录")) throw new IOException("Manual wake does not reflect the Windows sign-in option.");
             if (preview is not null)
             {
                 await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
@@ -491,7 +525,9 @@ internal static class Program
     private static async Task CheckCompact(Window window,string? preview)
     {
         await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
-        if (window.ActualWidth>370 || window.ActualHeight>120)
+        // The viewer has the shared popup title bar; the hosting status is intentionally smaller.
+        int maxHeight=window is DesktopViewer ? 160 : 120;
+        if (window.ActualWidth>370 || window.ActualHeight>maxHeight)
             throw new IOException($"Remote status is too large: {window.ActualWidth} × {window.ActualHeight}.");
         if (preview is null || window.Content is not FrameworkElement content) return;
         var img=new RenderTargetBitmap((int)Math.Ceiling(content.ActualWidth),(int)Math.Ceiling(content.ActualHeight),96,96,PixelFormats.Pbgra32);

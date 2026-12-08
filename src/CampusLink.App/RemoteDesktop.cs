@@ -42,6 +42,10 @@ internal sealed partial class RemoteDesktop : IDisposable
         public DesktopInputTarget? Input;
         public DesktopStream? Stream;
         public readonly DesktopFrameReader Frames = new();
+        public readonly DesktopVideoDecoder Video = new();
+        public readonly DesktopVideoBounds VideoBounds = new();
+        public int UndrawnVideo;
+        public DesktopVideoFormats VideoRejected;
         public HwndSource? Source;
         public bool Hotkey, Control;
         public string? VerifiedKey, AutomaticMailbox;
@@ -183,6 +187,9 @@ internal sealed partial class RemoteDesktop : IDisposable
                         s.Stream?.Presented(BinaryPrimitives.ReadInt32LittleEndian(body.Span));
                         Interlocked.Exchange(ref s.LastHeard,Stopwatch.GetTimestamp());
                     }
+                    else if (kind==DesktopMessage.VideoFallback && s.Phase==Phase.Hosting && body.Length==1 &&
+                        body.Span[0] is (byte)DesktopVideoFormats.H264 or (byte)DesktopVideoFormats.Av1)
+                        s.Stream?.RefuseVideo((DesktopVideoFormats)body.Span[0]);
                     else if (kind is DesktopMessage.Frame or DesktopMessage.Pixels)
                     {
                         if (s.Phase!=Phase.Viewing) continue; // no display is decoded before local consent exchange
@@ -234,7 +241,28 @@ internal sealed partial class RemoteDesktop : IDisposable
         var pixels=ArrayPool<byte>.Shared.Rent(length);
         try
         {
-            if (frame.Format==DesktopPixels.LosslessBgr32) frame.DecodeLossless(pixels.AsSpan(0,length));
+            var video=DesktopVideoEncoder.Flag(frame.Format);
+            if (video!=DesktopVideoFormats.None)
+            {
+                if ((s.Peer.Wire.LocalVideo&video)==0) throw new IOException("对方发送了未经协商的视频格式。");
+                s.VideoBounds.Check(frame);
+                bool decoded=false,failed=false;
+                if ((s.VideoRejected&video)==0)
+                    try { decoded=s.Video.Decode(frame,pixels.AsSpan(0,length)); }
+                    catch (Exception ex) when (DesktopVideoCodec.Unavailable(ex)) { failed=true; }
+                if (!decoded)
+                {
+                    if ((s.VideoRejected&video)==0 && (failed || ++s.UndrawnVideo>=3))
+                    {
+                        s.VideoRejected|=video;
+                        DesktopProtocol.Send(s.Peer.Wire,DesktopMessage.VideoFallback,s.Id,[(byte)video]);
+                    }
+                    DesktopPresentation.Acknowledge(s.Peer.Wire,s.Id,frame.Sequence);
+                    return;
+                }
+                s.UndrawnVideo=0;
+            }
+            else if (frame.Format==DesktopPixels.LosslessBgr32) frame.DecodeLossless(pixels.AsSpan(0,length));
             else
             {
                 using var source=new MemoryStream(frame.Image,writable:false);
@@ -247,7 +275,7 @@ internal sealed partial class RemoteDesktop : IDisposable
             bool drawn=await main.Dispatcher.InvokeAsync(() =>
             {
                 if (session!=s || s.Peer.Wire.Closed.IsCancellationRequested || s.Viewer is null) return false;
-                s.Viewer.ShowFrame(region,pixels);
+                s.Viewer.ShowFrame(region,pixels,frame.Format);
                 return true;
             },DispatcherPriority.Input);
             if (drawn) DesktopPresentation.Acknowledge(s.Peer.Wire,s.Id,frame.Sequence);
@@ -426,7 +454,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         window.Content=panel;
         window.Show();  // Remains available from the taskbar, even if the main window is hidden.
 
-        s.Stream=new DesktopStream();
+        s.Stream=new DesktopStream(s.Peer.Wire.RemoteVideo);
         s.Control=allow;
         Interlocked.Exchange(ref s.LastHeard,Stopwatch.GetTimestamp());
         s.Phase=Phase.Hosting;
@@ -555,6 +583,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         session=null;
         if (s.Phase is Phase.Hosting or Phase.Viewing) SetClipboardSession(s, false);
         s.Life.Cancel();
+        s.Video.Dispose();
         s.Input?.Release();
         if (s.Hotkey && s.Source is { IsDisposed:false } source) UnregisterHotKey(source.Handle,StopHotkey);
         if (send) TrySend(s.Peer,s.Id,decline ? DesktopMessage.Decline : DesktopMessage.End);
