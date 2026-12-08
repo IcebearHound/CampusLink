@@ -4,7 +4,6 @@ import { createHash } from "node:crypto";
 import { basename } from "node:path";
 const version = (await readFile(new URL("../Directory.Build.props", import.meta.url), "utf8")).match(/<Version>(\d+\.\d+\.\d+)<\/Version>/)?.[1];
 if (!version) throw new Error("Missing release version in Directory.Build.props");
-const release = "https://github.com/IcebearHound/CampusLink/releases";
 await mkdir("dist", { recursive: true });
 await cp("public", "dist", { recursive: true });
 const { outputFiles } = await build({
@@ -20,9 +19,7 @@ const icons = (await readFile(new URL("../ui/icons.svg", import.meta.url), "utf8
   .replaceAll('id="', 'id="i-');
 const index = (await readFile("public/index.html", "utf8")).replaceAll("__VERSION__", "v" + version)
   .replace("<!-- Shared icons -->", icons.trim())
-  .replace("./app.js", "./" + asset)
-  .replace('id="windows" href="' + release + '"', 'id="windows" href="' + release + '/download/v' + version + '/CampusLink-' + version + '-win-x64-Setup.exe"')
-  .replace('id="windows-portable" href="' + release + '"', 'id="windows-portable" href="' + release + '/download/v' + version + '/CampusLink-' + version + '-win-x64.zip"');
+  .replace("./app.js", "./" + asset);
 await writeFile("dist/index.html", index);
 const files = ["index.html", ...bundles.sort(), "style.css", "theme.js", "campuslink.svg", "icon-180.png", "icon-192.png",
   "icon-512.png", "icon-maskable-512.png", "manifest.webmanifest"];

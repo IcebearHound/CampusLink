@@ -13,7 +13,7 @@ for (const [device, text] of [["iPhone 13","共享 → 添加到主屏幕"],["Pi
       await expect(guide).toContainText(text);
       await expect(guide).toContainText("添加到主屏幕");
       await expect(guide).toBeInViewport();
-      await expect(area.locator("#windows")).toHaveAttribute("href",/\/CampusLink-\d+\.\d+\.\d+-win-x64-Setup\.exe$/);
+      await expect(area.locator("#windows")).toHaveAttribute("href","https://github.com/IcebearHound/CampusLink/releases/latest/download/CampusLink-win-x64-Setup.exe");
       await expect(area.locator("#install-web-app")).toBeHidden();
       expect(await page.evaluate(() => window.dispatchEvent(new Event("beforeinstallprompt",{cancelable:true})))).toBe(true);
       await page.screenshot({path:info.outputPath("download.png")});

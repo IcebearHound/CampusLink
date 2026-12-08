@@ -9,7 +9,7 @@ public partial class App : Application
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
-        if (e.Args.Length != 4)
+        if (e.Args.Length != 6)
         {
             Shutdown(2);
             return;
@@ -51,7 +51,8 @@ public partial class App : Application
             brush.Freeze();
             Resources[pair.Key] = brush;
         }
-        MainWindow = new InstallerWindow(e.Args[0], e.Args[1] == "en", e.Args[2], string.IsNullOrEmpty(e.Args[3]) ? null : e.Args[3]);
+        MainWindow = new InstallerWindow(e.Args[0], e.Args[1] == "en", e.Args[2], string.IsNullOrEmpty(e.Args[3]) ? null : e.Args[3],
+            Version.TryParse(e.Args[4], out var installed) ? installed : null, e.Args[5] == "machine");
         MainWindow.Show();
     }
 

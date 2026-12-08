@@ -14,21 +14,27 @@ namespace CampusLink.Setup;
 internal partial class InstallerWindow : Window
 {
     private enum Stage { Location, Installing, Ready }
-    private enum Failure { None, Occupied, Permissions, Unwritable, AlreadyInstalled, Running, Install, Launch, AutoStart, UacCancelled, Browse }
+    private enum Failure { None, Occupied, Permissions, Unwritable, AlreadyInstalled, VersionBlocked, ScopeMismatch, InstallChanged, UnsafeUpgrade, PendingUpdate, Running, Install, Launch, AutoStart, UacCancelled, Browse }
     private static readonly Version SetupVersion = typeof(InstallerWindow).Assembly.GetName().Version!;
     private readonly string engine;
     private readonly string? existing;
+    private readonly Version? installedVersion;
+    private readonly bool machineInstall;
+    private bool Upgrading => existing is not null && installedVersion is not null && installedVersion < SetupVersion;
+    private bool Blocked => existing is not null && !Upgrading;
     private bool english;
     private bool requestingAdmin;
     private Stage stage;
     private Failure failure;
     private string? destination, log;
 
-    internal InstallerWindow(string engine, bool english, string defaultParent, string? existing)
+    internal InstallerWindow(string engine, bool english, string defaultParent, string? existing, Version? installedVersion, bool machineInstall)
     {
         this.engine = engine;
         this.english = english;
         this.existing = existing;
+        this.installedVersion = installedVersion is { Build: >= 0 } ? installedVersion : null;
+        this.machineInstall = machineInstall;
         InitializeComponent();
         MaxWidth = Math.Max(1, SystemParameters.WorkArea.Width - 24);
         MaxHeight = Math.Max(1, SystemParameters.WorkArea.Height - 24);
@@ -50,13 +56,13 @@ internal partial class InstallerWindow : Window
 
     private void Render()
     {
-        Title = L("安装 CampusLink", "Install CampusLink");
+        Title = Upgrading ? L("更新 CampusLink", "Update CampusLink") : L("安装 CampusLink", "Install CampusLink");
         LanguageButton.Content = L("English", "中文");
         CloseButton.ToolTip = L("关闭", "Close");
-        SidebarLabel.Text = L("安装向导", "SETUP");
+        SidebarLabel.Text = Upgrading ? L("更新向导", "UPDATE") : L("安装向导", "SETUP");
         BuildLabel.Text = $"Windows x64  ·  {SetupVersion.ToString(3)}";
         LocationStep.Text = L("01    安装位置", "01    Destination");
-        CopyStep.Text = L("02    安装文件", "02    Installation");
+        CopyStep.Text = Upgrading ? L("02    更新文件", "02    Update") : L("02    安装文件", "02    Installation");
         ReadyStep.Text = L("03    开始使用", "03    Get started");
         MarkStep(LocationStep, Stage.Location);
         MarkStep(CopyStep, Stage.Installing);
@@ -70,17 +76,24 @@ internal partial class InstallerWindow : Window
         Heading.Text = stage switch
         {
             Stage.Installing when requestingAdmin => L("等待管理员授权", "Waiting for administrator approval"),
-            Stage.Installing => L("正在安装 CampusLink", "Installing CampusLink"),
-            Stage.Ready => L("安装完成", "Ready to go"),
+            Stage.Installing => Upgrading ? L("正在更新 CampusLink", "Updating CampusLink") : L("正在安装 CampusLink", "Installing CampusLink"),
+            Stage.Ready => Upgrading ? L("更新完成", "Update complete") : L("安装完成", "Ready to go"),
+            _ when Upgrading => L("更新 CampusLink", "Update CampusLink"),
             _ when existing is not null => L("已安装 CampusLink", "CampusLink is already installed"),
             _ => L("选择安装位置", "Choose where to install")
         };
         Description.Text = stage switch
         {
+            Stage.Installing when requestingAdmin && Upgrading => L("此安装供所有用户使用。请授权更新原安装。", "This installation is for all users. Approve the Windows prompt to update it."),
             Stage.Installing when requestingAdmin => L("当前位置需要管理员权限。授权后将为这台电脑安装 CampusLink。", "This location needs administrator access. Approve the Windows prompt to install CampusLink for this PC."),
+            Stage.Installing when Upgrading => L("正在替换程序文件，请稍候。", "Replacing program files."),
             Stage.Installing => L("正在写入程序文件和快捷方式，请稍候。", "Copying program files and creating shortcuts."),
             Stage.Ready => L("启动 CampusLink，即可配对设备，发送文件和剪贴板。", "Launch CampusLink to pair a device and share files or clipboard text."),
-            _ when existing is not null => L("请在 CampusLink 内打开「设置 → 软件更新」。若需手动重装，请先卸载。", "Open Settings → Software update in CampusLink. To reinstall manually, uninstall first."),
+            _ when Upgrading => L($"将从 {installedVersion!.ToString(3)} 更新至 {SetupVersion.ToString(3)}，保留原位置和设置。",
+                $"Update from {installedVersion!.ToString(3)} to {SetupVersion.ToString(3)}, keeping your current location and settings."),
+            _ when installedVersion is not null => L($"当前版本为 {installedVersion.ToString(3)}，此安装包不会覆盖同版或新版。",
+                $"Version {installedVersion.ToString(3)} is installed. This package will not replace the same or a newer version."),
+            _ when Blocked => L("无法读取已有安装的版本。请检查原目录中的 CampusLink.exe。", "Setup could not read the installed version. Check CampusLink.exe in the existing folder."),
             _ => L("选择上级目录。安装程序会自动创建 CampusLink 子文件夹。", "Choose a parent folder. Setup adds a CampusLink subfolder automatically.")
         };
         PathCard.Visibility = Show(stage == Stage.Location);
@@ -101,13 +114,14 @@ internal partial class InstallerWindow : Window
         LaunchApp.Content = L("启动 CampusLink", "Launch CampusLink");
         LogButton.Content = L("查看安装日志", "View setup log");
         CancelButton.Content = L("取消", "Cancel");
-        CancelButton.Visibility = Show(stage != Stage.Ready && existing is null);
+        CancelButton.Visibility = Show(stage != Stage.Ready && !Blocked);
         CloseButton.IsEnabled = CancelButton.IsEnabled = stage != Stage.Installing;
         ContinueButton.Content = stage switch
         {
             Stage.Ready => L("完成", "Finish"),
-            Stage.Installing => L("正在安装…", "Installing…"),
-            _ when existing is not null => L("关闭", "Close"),
+            Stage.Installing => Upgrading ? L("正在更新…", "Updating…") : L("正在安装…", "Installing…"),
+            _ when Blocked => L("关闭", "Close"),
+            _ when Upgrading => L("更新", "Update"),
             _ => L("安装", "Install")
         };
         FooterNote.Text = L("设置和接收的文件单独保存，不会被覆盖。", "Settings and received files are kept separately.");
@@ -166,7 +180,7 @@ internal partial class InstallerWindow : Window
     private async void ContinueClick(object sender, RoutedEventArgs args)
     {
         if (!ContinueButton.IsEnabled || destination is not { } path) return;
-        if (existing is not null) { Close(); return; }
+        if (Blocked) { Close(); return; }
         if (stage == Stage.Ready)
         {
             if (LaunchApp.IsChecked != true) { Close(); return; }
@@ -181,16 +195,16 @@ internal partial class InstallerWindow : Window
             return;
         }
 
-        var createDesktopShortcut = DesktopShortcut.IsChecked == true;
-        var startAtLogin = StartAtLogin.IsChecked == true;
+        var createDesktopShortcut = !Upgrading && DesktopShortcut.IsChecked == true;
+        var startAtLogin = !Upgrading && StartAtLogin.IsChecked == true;
         failure = Failure.None;
         log = null;
         stage = Stage.Installing;
         Render();
         try
         {
-            failure = await RunBackendAsync(path, createDesktopShortcut, elevated: false);
-            if (failure == Failure.Permissions)
+            if (!machineInstall) failure = await RunBackendAsync(path, createDesktopShortcut, elevated: false);
+            if (machineInstall || (failure == Failure.Permissions && !Upgrading))
             {
                 requestingAdmin = true;
                 failure = Failure.None;
@@ -233,6 +247,7 @@ internal partial class InstallerWindow : Window
     {
         var options = new List<string> { "/VERYSILENT", "/NORESTART", "/CLINTERACTIVE=yes", english ? "/LANG=en" : "/LANG=zh",
             Quote($"/DIR={path}"), desktop ? "/TASKS=desktopicon" : "/MERGETASKS=!desktopicon" };
+        if (Upgrading) options.Add("/CLUPGRADE=yes");
         var start = new ProcessStartInfo(engine) { UseShellExecute = elevated, CreateNoWindow = !elevated };
         DirectoryInfo? job = null;
         string? logPath = null;
@@ -262,7 +277,7 @@ internal partial class InstallerWindow : Window
             if (job is not null) DiscardLog(job);
             return Failure.None;
         }
-        if (logPath is null || !File.Exists(logPath)) return elevated ? Failure.Permissions : Failure.Install;
+        if (logPath is null || !File.Exists(logPath)) return Failure.Install;
         const string prefix = "CampusLink setup preflight: ";
         var line = File.ReadLines(logPath).LastOrDefault(entry => entry.IndexOf(prefix, StringComparison.Ordinal) >= 0);
         if (line is null) return Failure.Install;
@@ -285,11 +300,16 @@ internal partial class InstallerWindow : Window
     private string FailureText() => failure switch
     {
         Failure.Occupied => L("目标目录非空或包含链接。请选择新目录或空目录。", "The destination is not empty or contains a link. Choose a new or empty folder."),
+        Failure.Permissions when Upgrading => L("无法写入原安装目录。请检查该目录的权限后重试。", "Setup cannot write to the original installation folder. Check its permissions and try again."),
         Failure.Permissions => L("管理员安装未完成。请检查所选位置，或换一个可写的目录。", "Administrator installation did not complete. Check the location or choose a writable folder."),
         Failure.Unwritable => L("无法写入所选目录。请确认磁盘可写并检查安装路径。", "The selected location cannot be written to. Check the drive and installation path."),
+        Failure.UacCancelled when Upgrading => L("已取消管理员授权，仍保留原版本。可重新尝试更新。", "Administrator approval was cancelled. The original version is unchanged. You can retry."),
         Failure.UacCancelled => L("已取消管理员授权，程序文件没有写入。可重试，或选择个人可写的目录。", "Administrator approval was cancelled. No program files were written. Try again or choose a folder you can write to."),
         Failure.Browse => L("未能打开文件夹选择器。可直接输入上级目录。", "Could not open the folder picker. Enter the parent folder directly."),
-        Failure.AlreadyInstalled => L("已安装 CampusLink。请在应用内更新，手动重装前请先卸载。", "CampusLink is already installed. Update in the app or uninstall before reinstalling."),
+        Failure.AlreadyInstalled or Failure.InstallChanged or Failure.ScopeMismatch => L("已有安装的状态已变化。请关闭安装程序，再打开一次。", "The existing installation has changed. Close and reopen Setup."),
+        Failure.VersionBlocked => L("当前版本不低于此安装包，或无法读取。请使用更新的安装包。", "The installed version is not older than this package, or could not be read. Use a newer package."),
+        Failure.UnsafeUpgrade => L("程序文件包含链接，或安装清单不可读。更新已停止。", "Setup stopped because a managed path is linked elsewhere or its inventory could not be read."),
+        Failure.PendingUpdate => L("另一次更新尚未完成。请先打开 CampusLink 让它完成，再重试。", "Open CampusLink and let the other update finish, then try again."),
         Failure.Running => L("请从系统托盘退出正在运行的 CampusLink，然后重试。", "Quit CampusLink from the system tray, then try again."),
         Failure.Launch => L("安装已完成。若无法自动启动，请从开始菜单打开 CampusLink。", "CampusLink is installed. Open it from Start if it does not launch automatically."),
         Failure.AutoStart => L("已安装。Windows 未允许设置登录启动，可稍后在 CampusLink 设置中开启。", "Installed. Windows did not allow startup registration. You can enable it later in CampusLink Settings."),

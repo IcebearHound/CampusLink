@@ -38,8 +38,8 @@ test("Cloud pair, two-way verified transfers, clipboard, folder, mobile layout",
     await b.goto("./");
     await expect(b.locator("h1")).toContainText("直接传");
     expect(await b.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
-    await expect(a.locator("#windows")).toHaveAttribute("href",/\/CampusLink-\d+\.\d+\.\d+-win-x64-Setup\.exe$/);
-    await expect(a.locator("#windows-portable")).toHaveAttribute("href",/\/CampusLink-\d+\.\d+\.\d+-win-x64\.zip$/);
+    await expect(a.locator("#windows")).toHaveAttribute("href","https://github.com/IcebearHound/CampusLink/releases/latest/download/CampusLink-win-x64-Setup.exe");
+    await expect(a.locator("#windows-portable")).toHaveAttribute("href","https://github.com/IcebearHound/CampusLink/releases/latest/download/CampusLink-win-x64.zip");
     await a.screenshot({path:info.outputPath("desktop.png"),fullPage:true});
     await b.screenshot({path:info.outputPath("mobile.png"),fullPage:true});
     await a.locator("#name").fill("发送设备");

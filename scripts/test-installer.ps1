@@ -1,8 +1,13 @@
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Installer, [switch]$AllUsers, [switch]$Maintenance)
+param([Parameter(Mandatory)][string]$Installer, [string]$PreviousInstaller, [string]$LegacyInstaller,
+    [switch]$AllUsers, [switch]$Maintenance)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $exe = (Get-Item -LiteralPath $Installer).FullName
+$previousExe = if ($PreviousInstaller) { (Get-Item -LiteralPath $PreviousInstaller).FullName }
+$legacyExe = if ($LegacyInstaller) { (Get-Item -LiteralPath $LegacyInstaller).FullName }
+$info = [Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
+$version = @($info.FileMajorPart, $info.FileMinorPart, $info.FileBuildPart) -join '.'
 $receiptKey = '\Software\Microsoft\Windows\CurrentVersion\Uninstall\{867FCA6B-31DF-45E5-A079-6A612FE8DD1B}_is1'
 $personalReceipt = "HKCU:$receiptKey"
 $sharedReceipt = "HKLM:$receiptKey"
@@ -43,13 +48,15 @@ $appExe = Join-Path $app 'CampusLink.exe'
 $userFile = Join-Path $app 'personal-note.txt'
 $own = $null
 
-function InvokeTestSetup([string]$Destination, [string]$Log, [switch]$UiWorker, [switch]$OmitExtras) {
+function InvokeTestSetup([string]$Destination, [string]$Log, [switch]$UiWorker, [switch]$OmitExtras,
+    [switch]$Upgrade, [string]$Package = $exe) {
     $args = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-','/LANG=zh',
         ('/DIR="' + $Destination + '"'), ('/LOG="' + $Log + '"'))
     if ($UiWorker) { $args += '/CLINTERACTIVE=yes' }
+    if ($Upgrade) { $args += '/CLUPGRADE=yes' }
     if ($AllUsers) { $args += '/ALLUSERS' }
     if ($OmitExtras) { $args += '/MERGETASKS=!desktopicon,!startup' }
-    return Start-Process -FilePath $exe -ArgumentList $args -WindowStyle Hidden -PassThru -Wait
+    return Start-Process -FilePath $Package -ArgumentList $args -WindowStyle Hidden -PassThru -Wait
 }
 
 function AssertRejected([string]$Destination, [string]$Reason, [switch]$UiWorker) {
@@ -94,7 +101,7 @@ try {
         throw 'The rejected installer changed an occupied directory or registered an install.'
     }
     $log=Join-Path $test 'setup.log'
-    $p = InvokeTestSetup $app $log
+    $p = if ($previousExe) { InvokeTestSetup $app $log -Package $previousExe } else { InvokeTestSetup $app $log }
     if ($p.ExitCode -ne 0) { throw "Installation failed ($($p.ExitCode)). Setup log: $log" }
     if ((Get-ItemPropertyValue -LiteralPath $receipt -Name InstallLocation).TrimEnd('\') -ne $app -or
         !(Test-Path -LiteralPath $startShortcut) -or !(Test-Path -LiteralPath $desktopShortcut) -or
@@ -110,7 +117,41 @@ try {
     $second = Join-Path $parent 'Second'
     AssertRejected $second 'AlreadyInstalled' -UiWorker
     if (Test-Path -LiteralPath $second) { throw 'A second installation directory was created.' }
-    Write-Host 'PASS occupied directories and duplicate installs are rejected without changes'
+    if ($previousExe) {
+        $startBefore = StartupCommand
+        $desktopBefore = (Get-Item -LiteralPath $desktopShortcut).LastWriteTimeUtc
+        $sidecar = Split-Path -Parent $uninstaller
+        $journal = Join-Path $parent '.CampusLink.campuslink\pending.json'
+        [IO.Directory]::CreateDirectory((Split-Path -Parent $journal)) > $null
+        [IO.File]::WriteAllText($journal, 'test pending update')
+        try { AssertRejected $app 'PendingUpdate' -UiWorker }
+        finally {
+            Remove-Item -LiteralPath $journal
+            [IO.Directory]::Delete((Split-Path -Parent $journal))
+        }
+        $obsolete = Join-Path $app 'old-payload.txt'
+        [IO.File]::WriteAllText($obsolete, 'removed in the new release')
+        Add-Content -LiteralPath (Join-Path $app '.campuslink-files.txt') -Value 'old-payload.txt'
+        [IO.File]::WriteAllText($userFile, 'keep during upgrade')
+        $upLog = Join-Path $test 'upgrade.log'
+        $p = InvokeTestSetup $app $upLog -UiWorker -Upgrade -OmitExtras
+        if ($p.ExitCode -ne 0) { throw "In-place upgrade failed ($scope). Setup log: $upLog" }
+
+        $updated = Get-Content -Raw -LiteralPath (Join-Path $app '.campuslink-install.json') | ConvertFrom-Json
+        if ($updated.version -ne $version -or (Get-ItemPropertyValue -LiteralPath $receipt -Name DisplayVersion) -ne $updated.version -or
+            !(Test-Path -LiteralPath $uninstaller) -or (Test-Path -LiteralPath $obsolete) -or
+            (Get-Content -Raw -LiteralPath $userFile) -ne 'keep during upgrade' -or !(Test-Path -LiteralPath $workspaceFile) -or
+            (StartupCommand) -cne $startBefore -or (Get-Item -LiteralPath $desktopShortcut).LastWriteTimeUtc -ne $desktopBefore) {
+            throw 'In-place upgrade did not keep its scope, data, settings, or shortcuts.'
+        }
+        if ($AllUsers -and (Get-Content -Raw -LiteralPath (Join-Path $sidecar 'maintenance\.campuslink-install.json') | ConvertFrom-Json).version -ne $version) {
+            throw 'The protected maintenance helper was not updated.'
+        }
+        Remove-Item -LiteralPath $userFile
+        Write-Host "PASS Setup upgraded the previous installer in place ($scope), preserving data and Windows integration"
+    }
+    AssertRejected $app 'VersionBlocked' -UiWorker
+    Write-Host 'PASS occupied directories, duplicate installs, and matching versions are rejected'
     $manifest = Get-Content -Raw -LiteralPath (Join-Path $app '.campuslink-install.json') | ConvertFrom-Json
     $expected = @($manifest.files) + '.campuslink-install.json'
     $actual = @(Get-ChildItem -LiteralPath $app -File -Recurse -Force | ForEach-Object {
@@ -145,7 +186,11 @@ try {
     Write-Host 'PASS uninstall removes the application and shortcuts, not the profile or unlisted files'
     if (!$AllUsers) {
         Remove-Item -LiteralPath $userFile
-        $p = InvokeTestSetup $app (Join-Path $test 'opt-out.log') -OmitExtras
+        $p = if ($previousExe) { InvokeTestSetup $app (Join-Path $test 'opt-out.log') -OmitExtras -Package $previousExe }
+             else { InvokeTestSetup $app (Join-Path $test 'opt-out.log') -OmitExtras }
+        if ($previousExe -and $p.ExitCode -eq 0) {
+            $p = InvokeTestSetup $app (Join-Path $test 'opt-out-upgrade.log') -UiWorker -Upgrade
+        }
         if ($p.ExitCode -ne 0 -or !(Test-Path -LiteralPath $startShortcut) -or
             (Test-Path -LiteralPath $desktopShortcut) -or ($null -ne (StartupCommand))) {
             throw 'Opting out of desktop and startup changed the Start menu or still added an unwanted entry.'
@@ -156,4 +201,39 @@ try {
 } finally {
     if ($own -and !$own.HasExited -and $own.Path -eq $appExe) { Stop-Process -Id $own.Id; $own.WaitForExit() }
     if (Test-Path -LiteralPath $receipt) { RemoveTestInstall }
+}
+
+
+if ($legacyExe -and !$AllUsers) {
+    $legacyRoot = Join-Path $test 'Legacy'
+    $app = Join-Path $legacyRoot 'App'
+    $uninstaller = Join-Path $legacyRoot '.App.setup\unins000.exe'
+    $oldUninstaller = Join-Path $legacyRoot 'Uninstall.exe'
+    $oldShortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'CampusLink\CampusLink.lnk'
+    if (Test-Path -LiteralPath $oldShortcut) { throw 'An existing legacy shortcut is not a test fixture.' }
+    try {
+        $p = Start-Process -FilePath $legacyExe -ArgumentList "/S /D=$legacyRoot" -WindowStyle Hidden -PassThru -Wait
+        if ($p.ExitCode -ne 0 -or !(Test-Path -LiteralPath $legacyReceipt) -or !(Test-Path -LiteralPath $oldUninstaller)) {
+            throw 'Could not install the real legacy Setup package.'
+        }
+        $note = Join-Path $legacyRoot 'personal-note.txt'
+        [IO.File]::WriteAllText($note, 'keep after migration')
+        $p = InvokeTestSetup $app (Join-Path $test 'legacy-upgrade.log') -UiWorker -Upgrade -OmitExtras
+        if ($p.ExitCode -ne 0 -or (Test-Path -LiteralPath $legacyReceipt) -or (Test-Path -LiteralPath $oldUninstaller) -or
+            (Test-Path -LiteralPath $oldShortcut) -or !(Test-Path -LiteralPath $startShortcut) -or
+            (Get-ItemPropertyValue -LiteralPath $personalReceipt -Name DisplayVersion) -ne $version -or
+            (Get-Content -Raw -LiteralPath $note) -ne 'keep after migration') {
+            throw 'Migration did not replace the legacy receipt and shortcut while preserving the original App location and unlisted data.'
+        }
+        RemoveTestInstall
+        if ((Test-Path -LiteralPath (Join-Path $app 'CampusLink.exe')) -or (Test-Path -LiteralPath $startShortcut) -or
+            !(Test-Path -LiteralPath $note)) { throw 'Uninstall after legacy migration did not preserve user data.' }
+        Write-Host 'PASS original NSIS Setup migrates in place and remains uninstallable'
+    } finally {
+        if (Test-Path -LiteralPath $personalReceipt) { RemoveTestInstall }
+        if ((Test-Path -LiteralPath $oldUninstaller) -and (Test-Path -LiteralPath $legacyReceipt) -and
+            (Get-ItemPropertyValue -LiteralPath $legacyReceipt -Name InstallLocation) -eq $legacyRoot) {
+            Start-Process -FilePath $oldUninstaller -ArgumentList '/S' -WindowStyle Hidden -Wait
+        }
+    }
 }

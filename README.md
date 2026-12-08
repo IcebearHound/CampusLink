@@ -2,7 +2,7 @@
 
 **在手机和电脑之间，直接传文件和剪贴板。** 两台 Windows 电脑也能发起远程协助。 网页端和 Windows App 使用同一套配对方式，通过加密的 WebRTC 直连。
 
-[打开网页端](https://icebearhound.github.io/CampusLink/) · [下载 Windows x64 安装版或便携版](https://github.com/IcebearHound/CampusLink/releases) · [网页版用法](docs/WEB.md) · [安装与发布](docs/INSTALL.md)
+[打开网页端](https://icebearhound.github.io/CampusLink/) · [下载 Windows x64 安装版或便携版](https://github.com/IcebearHound/CampusLink/releases/latest) · [网页版用法](docs/WEB.md) · [安装与发布](docs/INSTALL.md)
 
 ## 创建或加入配对
 

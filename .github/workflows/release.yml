@@ -6,7 +6,7 @@ on:
 
 concurrency:
   group: campuslink-release
-  cancel-in-progress: false
+  queue: max
 
 permissions:
   contents: read
@@ -57,7 +57,9 @@ jobs:
   windows:
     runs-on: windows-latest
     needs: web
-    timeout-minutes: 20
+    outputs:
+      deploy_pages: ${{ steps.release.outputs.deploy_pages }}
+    timeout-minutes: 25
     permissions:
       contents: write
     steps:
@@ -97,14 +99,25 @@ jobs:
           npm run build --prefix web
           npm run test:browser --prefix web -- native-interop
       - name: Build and exercise Windows ZIP and Setup
+        env:
+          GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           ./scripts/package.ps1
           $version = ([xml](Get-Content -Raw Directory.Build.props)).Project.PropertyGroup.Version
-          ./scripts/test-installer.ps1 -Installer "artifacts/CampusLink-$version-win-x64-Setup.exe"
-          ./scripts/test-installer.ps1 -Installer "artifacts/CampusLink-$version-win-x64-Setup.exe" -AllUsers -Maintenance
-      - name: Publish both Windows artifacts before switching Pages
+          $fixture = 'artifacts/upgrade-fixtures'
+          gh release download v1.3.1 --repo "$env:GITHUB_REPOSITORY" --pattern 'CampusLink-1.3.1-win-x64-Setup.exe' --dir $fixture
+          if ($LASTEXITCODE -ne 0) { throw 'Could not download the previous Inno Setup fixture.' }
+          gh release download v0.2.0 --repo "$env:GITHUB_REPOSITORY" --pattern 'CampusLink-0.2.0-win-x64-Setup.exe' --dir $fixture
+          if ($LASTEXITCODE -ne 0) { throw 'Could not download the legacy NSIS fixture.' }
+          $setup = "artifacts/CampusLink-$version-win-x64-Setup.exe"
+          $previous = "$fixture/CampusLink-1.3.1-win-x64-Setup.exe"
+          ./scripts/test-installer.ps1 -Installer $setup
+          ./scripts/test-installer.ps1 -Installer $setup -PreviousInstaller $previous -LegacyInstaller "$fixture/CampusLink-0.2.0-win-x64-Setup.exe"
+          ./scripts/test-installer.ps1 -Installer $setup -PreviousInstaller $previous -AllUsers -Maintenance
+      - name: Publish Windows downloads before switching Pages
+        id: release
         if: github.event_name == 'push' && github.ref_type == 'tag'
         shell: pwsh
         env:
@@ -113,7 +126,7 @@ jobs:
         run: ./scripts/publish-release.ps1 -Tag $env:RELEASE_TAG
 
   pages:
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    if: needs.windows.outputs.deploy_pages == 'true'
     needs: [web, windows]
     runs-on: ubuntu-latest
     timeout-minutes: 12
@@ -126,21 +139,23 @@ jobs:
     steps:
       - id: deploy
         uses: actions/deploy-pages@v5
-      - name: Verify live page and both versioned download links
+      - name: Verify live page and both latest downloads
         env:
           PAGE: ${{ steps.deploy.outputs.page_url }}
           TAG: ${{ github.ref_name }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          version=${TAG#v}
-          base="https://github.com/$REPO/releases/download/$TAG/CampusLink-$version-win-x64"
+          base="https://github.com/$REPO/releases/latest/download/CampusLink-win-x64"
           for attempt in {1..18}; do
             if curl -fsSL "$PAGE?release=$TAG" -o "$RUNNER_TEMP/campuslink.html" &&
                grep -Fq "$base-Setup.exe" "$RUNNER_TEMP/campuslink.html" &&
                grep -Fq "$base.zip" "$RUNNER_TEMP/campuslink.html"; then
-              curl -fsSLI --retry 3 "$base-Setup.exe" -o /dev/null
-              curl -fsSLI --retry 3 "$base.zip" -o /dev/null
+              for suffix in -Setup.exe .zip; do
+                redirect=$(curl -fsSI --retry 3 "$base$suffix" | tr -d '\r' | grep -i '^location:')
+                [[ "$redirect" == *"/releases/download/$TAG/CampusLink-win-x64$suffix" ]]
+                curl -fsSLI --retry 3 "$base$suffix" -o /dev/null
+              done
               exit 0
             fi
             sleep 10
