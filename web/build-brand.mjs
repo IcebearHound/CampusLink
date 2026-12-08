@@ -8,11 +8,13 @@ const mark = await readFile(fromHere("public/campuslink.svg"), "utf8");
 const folderSource = await readFile(fromHere("../ui/WorkspaceFolder.svg"), "utf8");
 const defs = mark.match(/<defs>[\s\S]*?<\/defs>/)[0];
 const folder = folderSource.replace("<path", defs + "\n  <path").replace("../web/public/campuslink.svg#relay", "#relay");
-const maskable = mark.replace('x="1" y="1" width="62" height="62" rx="16"', 'width="64" height="64"');
+// Only system-masked assets carry a full-bleed plate; the app and web use the bare letters.
+const maskable = mark.replace(/<use id="brand-mark"[^>]*\/>/,
+  '<rect width="64" height="64" fill="#10234D"/>\n  <use href="#relay" fill="#F3F7FF" transform="translate(6.4 6.4) scale(.8)"/>');
 
 const browser = await chromium.launch({ channel: "chromium" });
 try {
-  const page = await browser.newPage();
+  const page = await browser.newPage({ colorScheme: "light" });
   const render = (svg, size) => page.evaluate(async ({ svg, size }) => {
     const image = new Image();
     image.src = "data:image/svg+xml," + encodeURIComponent(svg);
@@ -44,9 +46,10 @@ try {
     await writeFile(fromHere("../src/CampusLink.App/Assets/" + name + ".ico"), Buffer.concat([table, ...frames]));
   }
 
-  for (const size of [180, 192, 512]) {
+  for (const size of [192, 512]) {
     await writeFile(fromHere("public/icon-" + size + ".png"), await render(mark, size));
   }
+  await writeFile(fromHere("public/icon-180.png"), await render(maskable, 180));
   await writeFile(fromHere("public/icon-maskable-512.png"), await render(maskable, 512));
   await ico(mark, "CampusLink");
   await ico(folder, "WorkspaceFolder");

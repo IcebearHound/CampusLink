@@ -2,5 +2,5 @@
   <title>CampusLink 共享工作区</title>
   <path d="M3 18a7 7 0 0 1 7-7h13l7 7h24a7 7 0 0 1 7 7v25a6 6 0 0 1-6 6H9a6 6 0 0 1-6-6z" fill="#8CB8FF" stroke="#2356BE" stroke-width="2"/>
   <path d="M10 24h44a7 7 0 0 1 7 7v19a6 6 0 0 1-6 6H9a6 6 0 0 1-6-6V31a7 7 0 0 1 7-7z" fill="#205AD1" stroke="#1846A8" stroke-width="2"/>
-  <use href="../web/public/campuslink.svg#relay" transform="translate(10.88 18.88) scale(.66)"/>
+  <use href="../web/public/campuslink.svg#relay" transform="translate(14.72 22.72) scale(.54)" fill="#F3F7FF"/>
 </svg>

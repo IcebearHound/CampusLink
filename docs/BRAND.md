@@ -1,6 +1,6 @@
 # CampusLink 标志与配色
 
-**折纸桥**由两条反向折叠的纸带组成，中间留出的通道代表设备之间的双向直传。网页直接使用[矢量标志](../web/public/campuslink.svg)；PWA、Windows App、小组件、任务栏和安装器使用同一设计。资源管理器的[共享文件夹图标](../ui/WorkspaceFolder.svg)将折纸桥嵌入文件夹轮廓。
+**CL 字标**把 CampusLink 的首字母做成一组错位笔画：宽弧的 C 让出斜向切口，L 从切口接续。网页、Windows App、小组件、任务栏和安装器使用无底板的[矢量字标](../web/public/campuslink.svg)或其渲染图；需要系统裁切的主屏幕图标使用纯色底。资源管理器的[共享文件夹图标](../ui/WorkspaceFolder.svg)将字标嵌入文件夹轮廓。
 
 - 浅色：冰蓝白背景 `#F4F7FC`，钴蓝操作色 `#2359D6`。
 - 深色：深海军蓝背景 `#0B1425`，晴蓝操作色 `#8AB8FF`。
