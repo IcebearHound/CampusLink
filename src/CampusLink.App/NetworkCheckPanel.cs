@@ -41,8 +41,8 @@ internal sealed class NetworkCheckPanel : StackPanel
         adapter.SelectionChanged += (_, _) => renew!.IsEnabled = !repairing && scan is null && adapter.SelectedItem is Ipv6Adapter;
         AutomationProperties.SetName(adapter, "选择需要续租的网卡");
         repair.Children.Add(adapter);
-        renew = Button(repair, "续租 DHCPv6", "history", Renew);
-        renew.ToolTip = "需要 Windows 授权；只续租选中的网卡，不释放地址、不重置网络。";
+        renew = Button(repair, "修复 DHCPv6", "history", Renew);
+        renew.ToolTip = "先续租；仍无可用公网地址时，释放所选网卡的旧租约并重新申请。";
         feedback = Copy("", 12, "Accent");
         feedback.Margin = new(0, 4, 0, 4);
         feedback.Visibility = Visibility.Collapsed;
@@ -140,7 +140,7 @@ internal sealed class NetworkCheckPanel : StackPanel
         cloudDetail.Text = result.CloudReachable ? "配对服务响应正常，可扫码或使用配对码。" :
             "在线配对可能不可用。配置代理后重查，或直接交换离线邀请与应答链接。";
         proxy.Visibility = result.CloudReachable ? Visibility.Collapsed : Visibility.Visible;
-        var candidates = result.Adapters.Where(x => x.CanRenew).ToArray();
+        var candidates = result.Adapters.Where(x => x.CanRenew && !x.Addresses.Any(a => a.Global && a.Preferred)).ToArray();
         adapter.ItemsSource = candidates;
         // One known DHCPv6 adapter is a sensible default; otherwise let the user identify the active network.
         var dhcp = candidates.Where(x => x.Addresses.Any(a => a.Global && a.Dhcp)).ToArray();
@@ -169,12 +169,12 @@ internal sealed class NetworkCheckPanel : StackPanel
             ShowFeedback("请先结束配对或断开设备，再续租，以免连接中断。");
             return;
         }
-        if (MessageBox.Show(Window.GetWindow(this), $"向「{chosen.Name}」重新请求 DHCPv6 地址？\nWindows 将请求授权，当前网络连接可能短暂中断。",
-            "续租 DHCPv6", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
+        if (MessageBox.Show(Window.GetWindow(this), $"修复「{chosen.Name}」的 DHCPv6？\n\n先尝试续租；若仍无可用公网 IPv6，会释放此网卡的旧租约并重新申请，最多申请三次。Windows 将请求授权，连接可能短暂中断。",
+            "修复 DHCPv6", MessageBoxButton.OKCancel, MessageBoxImage.Question, MessageBoxResult.Cancel) != MessageBoxResult.OK) return;
         repairing = true;
         Result = null;
         Busy(true);
-        ShowFeedback("正在请求 Windows 续租…");
+        ShowFeedback("正在修复所选网卡并等待新的 IPv6 地址…");
         Changed?.Invoke();
         var message = await diagnostics.RenewAsync(chosen);
         repairing = false;

@@ -32,6 +32,7 @@ try
     await BrowserSmoke.TestCodeRoutingAsync(ct);
     await BrowserSmoke.TestServiceHealthAsync(ct);
     NetworkSmoke.Run();
+    await NetworkSmoke.TestRepairAsync();
     if (OperatingSystem.IsWindows()) await BrowserSmoke.RunNativeAsync(sandbox,ct);
     TestPairingInputs();
 }

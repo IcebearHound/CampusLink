@@ -4,6 +4,40 @@ using Dad = System.Net.NetworkInformation.DuplicateAddressDetectionState;
 
 internal static class NetworkSmoke
 {
+    internal static async Task TestRepairAsync()
+    {
+        static async Task Scenario(string name, Dhcpv6AdapterStatus[] snapshots, Dhcpv6RepairResult expected,
+            Dhcpv6Command[] expectedCommands, int[] expectedDelays, Dhcpv6Command? timeoutOn = null)
+        {
+            var states = new Queue<Dhcpv6AdapterStatus>(snapshots);
+            var commands = new List<Dhcpv6Command>();
+            var waits = new List<int>();
+            var result = await Dhcpv6Recovery.RunAsync(states.Dequeue, command =>
+            {
+                commands.Add(command);
+                return Task.FromResult(command != timeoutOn);
+            }, delay =>
+            {
+                waits.Add((int)delay.TotalSeconds);
+                return Task.CompletedTask;
+            });
+            if (result != expected || states.Count != 0 || !commands.SequenceEqual(expectedCommands) || !waits.SequenceEqual(expectedDelays))
+                throw new InvalidOperationException("Unexpected DHCPv6 recovery sequence: " + name);
+        }
+
+        const Dhcpv6AdapterStatus needs = Dhcpv6AdapterStatus.NeedsAddress, ok = Dhcpv6AdapterStatus.HasAddress,
+            unavailable = Dhcpv6AdapterStatus.Unavailable;
+        const Dhcpv6Command renew = Dhcpv6Command.Renew, release = Dhcpv6Command.Release;
+        await Scenario("already healthy", [ok], Dhcpv6RepairResult.AddressReady, [], []);
+        await Scenario("straight renewal", [needs, ok], Dhcpv6RepairResult.AddressReady, [renew], [3]);
+        await Scenario("stale lease", [needs, needs, needs, ok], Dhcpv6RepairResult.AddressReady, [renew, release, renew], [3, 1, 3]);
+        await Scenario("retry budget", [needs, needs, needs, needs, needs, needs],
+            Dhcpv6RepairResult.NoAddress, [renew, release, renew, renew], [3, 1, 3, 3]);
+        await Scenario("disconnect before release", [needs, unavailable], Dhcpv6RepairResult.AdapterUnavailable, [renew], [3]);
+        await Scenario("timeout before release", [needs], Dhcpv6RepairResult.CommandTimedOut, [renew], [], timeoutOn: renew);
+        Console.WriteLine("PASS DHCPv6 repair only releases a stale lease, waits for a preferred address and bounds retries");
+    }
+
     internal static void Run()
     {
         var preferred = new Ipv6AddressState(IPAddress.Parse("2001:db8::12"), Dad.Preferred, true, 45, 60);

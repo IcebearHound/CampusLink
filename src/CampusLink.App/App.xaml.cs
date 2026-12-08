@@ -22,6 +22,13 @@ public partial class App : Application
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        if (e.Args.FirstOrDefault() == "--repair-dhcpv6")
+        {
+            if (e.Args is ["--repair-dhcpv6", var nic] && Guid.TryParseExact(nic, "D", out var adapter))
+                _ = RunNetworkRepairAsync(adapter);
+            else Shutdown((int)Dhcpv6RepairResult.AdapterUnavailable);
+            return;
+        }
         if (e.Args is ["--maintenance-supervise", var supervisedVersion, var supervisedOperation, var parentId, var born, var userProfile] &&
             ProtectedMaintenance.Valid(supervisedVersion, supervisedOperation, out var supervisedTarget) &&
             int.TryParse(parentId, out var originalPid) && long.TryParse(born, out var originalStart))
@@ -103,6 +110,12 @@ public partial class App : Application
     {
         try { await Maintenance.RunHelperAsync(install, id); }
         finally { Shutdown(); }
+    }
+
+    private async Task RunNetworkRepairAsync(Guid adapter)
+    {
+        var result = await Task.Run(() => NetworkDiagnostics.RepairAdapterAsync(adapter));
+        Shutdown((int)result);
     }
 
     private async Task RunProtectedHelperAsync(Func<Task> role, bool supervisor)
