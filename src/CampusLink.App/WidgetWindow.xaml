@@ -3,6 +3,7 @@
  Title="CampusLink 小组件" Icon="Assets/CampusLink.ico" Width="347" Height="406" WindowStyle="None" ResizeMode="NoResize"
  AllowsTransparency="True" Background="Transparent" Foreground="{DynamicResource Ink}" ShowInTaskbar="False" Topmost="{Binding WidgetPinned, Mode=OneWay}"
  WindowStartupLocation="Manual" FontFamily="{StaticResource BodyFont}" UseLayoutRounding="True"
+ AllowDrop="True" PreviewDragEnter="Over" PreviewDragOver="Over" PreviewDragLeave="Leave" PreviewDrop="DropIncoming"
  PreviewMouseMove="FileMove" PreviewMouseLeftButtonUp="FileUp">
  <Border CornerRadius="17" Background="{DynamicResource Bg}" BorderBrush="{DynamicResource Line}" BorderThickness="1">
   <Grid Margin="15,11,15,13">
@@ -12,7 +13,7 @@
      <StackPanel Orientation="Horizontal" VerticalAlignment="Center" IsHitTestVisible="False">
       <Image Source="Assets/CampusLink.png" Width="26" Height="26" Margin="0,0,8,0"/>
       <StackPanel><TextBlock Text="CampusLink" FontSize="15" FontWeight="SemiBold"/>
-       <TextBlock Text="{Binding Status}" Style="{StaticResource Low}" FontSize="11"/></StackPanel>
+       <TextBlock x:Name="WidgetStatus" Style="{StaticResource Low}" FontSize="11"/></StackPanel>
      </StackPanel>
      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
       <CheckBox Content="置顶" IsChecked="{Binding WidgetPinned}" FontSize="12" ToolTip="将小组件保持在其他窗口上方" Margin="0,0,4,0"/>
@@ -20,11 +21,11 @@
      </StackPanel>
     </Grid>
    </Border>
-   <Border Grid.Row="1" Margin="0,11,0,12" CornerRadius="11" Background="{DynamicResource Tint}" BorderBrush="{DynamicResource Line}"
-    BorderThickness="1" Padding="10" AllowDrop="True" DragOver="Over" DragLeave="Leave" Drop="DropIncoming">
+   <Border x:Name="SendCard" Grid.Row="1" Margin="0,11,0,12" CornerRadius="11" Background="{DynamicResource Tint}"
+    BorderBrush="{DynamicResource Line}" BorderThickness="1" Padding="10">
     <DockPanel>
      <Button DockPanel.Dock="Right" Style="{StaticResource Primary}" Content="选择" Click="Pick" Padding="11,4" MinHeight="29"/>
-     <StackPanel VerticalAlignment="Center"><TextBlock Text="拖入文件发送" FontWeight="SemiBold" Foreground="{DynamicResource Accent}"/>
+     <StackPanel VerticalAlignment="Center"><TextBlock x:Name="SendLabel" Text="拖入文件或文件夹" FontWeight="SemiBold" Foreground="{DynamicResource Accent}"/>
       <TextBlock x:Name="WidgetPeer" Style="{StaticResource Low}" FontSize="11" TextTrimming="CharacterEllipsis" Margin="0,3,7,0"/></StackPanel>
     </DockPanel>
    </Border>

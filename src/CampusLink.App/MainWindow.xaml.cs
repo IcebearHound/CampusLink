@@ -22,6 +22,8 @@ public partial class MainWindow : Window
     private Button? rejoinKnown;
     internal bool WebSessionBusy => browser.SessionBusy;
     internal bool LegacyIdle => state.CanStart;
+    internal bool DeviceConnected => browser.Connected || state.Connected;
+    internal string DeviceConnectionStatus => DeviceConnected ? "已连接" : browser.Pairing ? "正在配对" : state.Status;
     internal string DeviceDisplayName => browser.Connected ? browser.PeerName : state.PeerName;
     internal event Action? ConnectionViewChanged;
     private App Program => (App)Application.Current;
@@ -92,8 +94,8 @@ public partial class MainWindow : Window
 
     internal void RefreshConnectionView()
     {
-        bool active = browser.Connected || state.Connected;
-        ConnectionStatus.Text = active ? "已连接" : browser.Pairing ? "正在配对" : state.Status;
+        bool active = DeviceConnected;
+        ConnectionStatus.Text = DeviceConnectionStatus;
         ConnectionDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty,active ? "Accent" : "Soft");
         ConnectionAction.Content = active || browser.Pairing ? "连接详情" : "配对设备";
         ConnectionPeer.Text = DeviceDisplayName;
@@ -158,7 +160,7 @@ public partial class MainWindow : Window
 
     internal async Task PickAsync(bool folder, Window owner)
     {
-        if (!state.Connected && !browser.Connected) { Program.ShowMain(); Switch("Connect"); state.Say("连接设备后即可发送文件。"); return; }
+        if (!DeviceConnected) { Program.ShowMain(); Switch("Connect"); state.Say("连接设备后即可发送文件。"); return; }
         if (folder)
         {
             var dialog = new OpenFolderDialog { Title = "选择要发送的文件夹", Multiselect = true };
@@ -173,7 +175,7 @@ public partial class MainWindow : Window
 
     internal Task SendSelectedPathsAsync(string[] paths,bool revealWorkspace = false)
     {
-        if (!state.Connected && !browser.Connected)
+        if (!DeviceConnected)
         {
             Program.ShowMain();
             Switch("Connect");
@@ -186,7 +188,7 @@ public partial class MainWindow : Window
 
     private void OverFiles(object sender, DragEventArgs e)
     {
-        e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop, false) && !e.Data.GetDataPresent("CampusLink.WidgetDrag", false) ? DragDropEffects.Copy : DragDropEffects.None;
+        e.Effects = FileDrop.CanAccept(e) ? DragDropEffects.Copy : DragDropEffects.None;
         if (e.Effects != DragDropEffects.None) DropArea.SetResourceReference(Border.BorderBrushProperty, "Accent");
         e.Handled = true;
     }
@@ -195,7 +197,9 @@ public partial class MainWindow : Window
     {
         LeaveFiles(sender, e);
         e.Handled = true;
-        if (!e.Data.GetDataPresent("CampusLink.WidgetDrag", false) && e.Data.GetData(DataFormats.FileDrop) is string[] paths)
+        var paths = FileDrop.Paths(e);
+        e.Effects = paths is null ? DragDropEffects.None : DragDropEffects.Copy;
+        if (paths is not null)
         {
             await SendSelectedPathsAsync(paths);
         }

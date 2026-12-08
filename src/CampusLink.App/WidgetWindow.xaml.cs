@@ -4,22 +4,22 @@ namespace CampusLink.App;
 
 public partial class WidgetWindow : Window
 {
-    private readonly RelayState state;
     private readonly MainWindow main;
     private readonly DispatcherTimer hintClock = new() { Interval = TimeSpan.FromSeconds(4) };
+    private bool fileOver;
     private Point start;
     private HistoryEntry? candidate;
     private FrameworkElement? dragSource;
 
     public WidgetWindow(RelayState state, MainWindow main)
     {
-        this.state = state; this.main = main;
+        this.main = main;
         InitializeComponent();
         DataContext = state;
-        void RefreshPeer() => WidgetPeer.Text = main.DeviceDisplayName;
-        main.ConnectionViewChanged += RefreshPeer;
-        Closed += (_, _) => main.ConnectionViewChanged -= RefreshPeer;
-        RefreshPeer();
+        main.ConnectionViewChanged += RefreshDropCard;
+        Closed += (_, _) => main.ConnectionViewChanged -= RefreshDropCard;
+        IsVisibleChanged += (_, _) => { if (!IsVisible) SetFileOver(false); };
+        RefreshDropCard();
         Left = Math.Max(SystemParameters.WorkArea.Left, SystemParameters.WorkArea.Right - Width - 22);
         Top = Math.Max(SystemParameters.WorkArea.Top, SystemParameters.WorkArea.Bottom - Height - 22);
         hintClock.Tick += (_, _) => { Hint.Text = "拖出保留原文件"; hintClock.Stop(); };
@@ -30,20 +30,39 @@ public partial class WidgetWindow : Window
     private void OpenMain(object sender, RoutedEventArgs e) => ((App)Application.Current).ShowMain();
     private void HideWidget(object sender, RoutedEventArgs e) => ((App)Application.Current).HideWidget();
     private async void Pick(object sender, RoutedEventArgs e) => await main.PickAsync(false, this);
+
+    private void RefreshDropCard()
+    {
+        WidgetStatus.Text = main.DeviceConnectionStatus;
+        WidgetPeer.Text = main.DeviceConnected ? main.DeviceDisplayName : "配对设备后可发送";
+        SendLabel.Text = !fileOver ? "拖入文件或文件夹" : main.DeviceConnected ? "松开发送" : "松开前往配对";
+    }
+
+    private void SetFileOver(bool value)
+    {
+        if (fileOver == value) return;
+        fileOver = value;
+        SendCard.SetResourceReference(Border.BorderBrushProperty, value ? "Accent" : "Line");
+        RefreshDropCard();
+    }
+
     private void Over(object sender, DragEventArgs e)
     {
-        e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop, false) && !e.Data.GetDataPresent("CampusLink.WidgetDrag", false)
-            ? DragDropEffects.Copy : DragDropEffects.None;
-        if (sender is Border border && e.Effects != DragDropEffects.None) border.SetResourceReference(Border.BorderBrushProperty, "Accent");
+        bool accept = FileDrop.CanAccept(e);
+        e.Effects = accept ? DragDropEffects.Copy : DragDropEffects.None;
+        SetFileOver(accept);
         e.Handled = true;
     }
-    private void Leave(object sender, DragEventArgs e) { if (sender is Border border) border.SetResourceReference(Border.BorderBrushProperty, "Line"); }
+    private void Leave(object sender, DragEventArgs e) => SetFileOver(false);
     private async void DropIncoming(object sender, DragEventArgs e)
     {
-        Leave(sender, e);
+        SetFileOver(false);
         e.Handled = true;
-        if (!e.Data.GetDataPresent("CampusLink.WidgetDrag", false) && e.Data.GetData(DataFormats.FileDrop) is string[] paths)
-            await main.SendSelectedPathsAsync(paths);
+        var paths = FileDrop.Paths(e);
+        e.Effects = paths is null ? DragDropEffects.None : DragDropEffects.Copy;
+        if (paths is null) return;
+        if (!main.DeviceConnected) Notice("请先配对，再拖入文件。");
+        await main.SendSelectedPathsAsync(paths);
     }
 
     private void FileDown(object sender, MouseButtonEventArgs e)
@@ -66,7 +85,7 @@ public partial class WidgetWindow : Window
         ClearDrag();
         if (!File.Exists(file.Local)) { Notice("文件已移动或删除。"); return; }
         var native = new DataObject(DataFormats.FileDrop, new[] { file.Local });
-        native.SetData("CampusLink.WidgetDrag", "copy");
+        native.SetData(FileDrop.WidgetDragFormat, "copy");
         // CF_HDROP delivers a real local path. Copy deliberately leaves the received file in place.
         DragDrop.DoDragDrop(element, native, DragDropEffects.Copy);
     }
