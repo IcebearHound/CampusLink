@@ -7,13 +7,14 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Input;
 using System.Windows.Interop;
+using Microsoft.Win32;
 
 namespace CampusLink.Setup;
 
 internal partial class InstallerWindow : Window
 {
     private enum Stage { Location, Installing, Ready }
-    private enum Failure { None, Occupied, Permissions, Unwritable, AlreadyInstalled, Running, Install, Launch, UacCancelled, Browse }
+    private enum Failure { None, Occupied, Permissions, Unwritable, AlreadyInstalled, Running, Install, Launch, AutoStart, UacCancelled, Browse }
     private static readonly Version SetupVersion = typeof(InstallerWindow).Assembly.GetName().Version!;
     private readonly string engine;
     private readonly string? existing;
@@ -85,6 +86,8 @@ internal partial class InstallerWindow : Window
         PathCard.Visibility = Show(stage == Stage.Location);
         DesktopShortcut.Visibility = Show(stage == Stage.Location && existing is null);
         DesktopShortcut.Content = L("创建桌面快捷方式", "Create a desktop shortcut");
+        StartAtLogin.Visibility = DesktopShortcut.Visibility;
+        StartAtLogin.Content = L("登录 Windows 时在托盘启动", "Start in the tray when I sign in to Windows");
         ProgressCard.Visibility = Show(stage == Stage.Installing);
         ReadyCard.Visibility = Show(stage == Stage.Ready);
         InstallProgress.IsIndeterminate = stage == Stage.Installing;
@@ -179,6 +182,7 @@ internal partial class InstallerWindow : Window
         }
 
         var createDesktopShortcut = DesktopShortcut.IsChecked == true;
+        var startAtLogin = StartAtLogin.IsChecked == true;
         failure = Failure.None;
         log = null;
         stage = Stage.Installing;
@@ -195,7 +199,23 @@ internal partial class InstallerWindow : Window
                 await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
                 failure = await RunBackendAsync(path, createDesktopShortcut, elevated: true);
             }
-            if (failure == Failure.None) stage = Stage.Ready;
+            if (failure == Failure.None)
+            {
+                stage = Stage.Ready;
+                if (startAtLogin)
+                {
+                    // This frontend is still running under the original user's
+                    // account even if the worker used different UAC credentials.
+                    try
+                    {
+                        using var key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
+                        if (key.GetValue("CampusLink") is null)
+                            key.SetValue("CampusLink", Quote(Path.Combine(path, "CampusLink.exe")) + " --tray", RegistryValueKind.String);
+                    }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+                    { failure = Failure.AutoStart; }
+                }
+            }
         }
         catch (Win32Exception error) when (requestingAdmin && error.NativeErrorCode == 1223)
         { failure = Failure.UacCancelled; }
@@ -272,6 +292,7 @@ internal partial class InstallerWindow : Window
         Failure.AlreadyInstalled => L("已安装 CampusLink。请在应用内更新，手动重装前请先卸载。", "CampusLink is already installed. Update in the app or uninstall before reinstalling."),
         Failure.Running => L("请从系统托盘退出正在运行的 CampusLink，然后重试。", "Quit CampusLink from the system tray, then try again."),
         Failure.Launch => L("安装已完成。若无法自动启动，请从开始菜单打开 CampusLink。", "CampusLink is installed. Open it from Start if it does not launch automatically."),
+        Failure.AutoStart => L("已安装。Windows 未允许设置登录启动，可稍后在 CampusLink 设置中开启。", "Installed. Windows did not allow startup registration. You can enable it later in CampusLink Settings."),
         _ => L("安装未完成。请检查目录权限和剩余磁盘空间，或查看安装日志。", "Setup did not finish. Check write access and free space, or view the setup log.")
     };
 

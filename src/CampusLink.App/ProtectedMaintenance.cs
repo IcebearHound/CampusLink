@@ -338,7 +338,7 @@ internal static class ProtectedMaintenance
     internal static bool Valid(string raw, string operation, out Version version)
     {
         version = null!;
-        if (!Version.TryParse(raw, out var parsed) || raw != parsed.ToString(3) || parsed.Build < 0 || parsed.Revision >= 0 ||
+        if (!Version.TryParse(raw, out var parsed) || parsed.Build < 0 || parsed.Revision >= 0 || raw != parsed.ToString(3) ||
             operation is not ("update" or "rollback")) return false;
         version = parsed;
         return true;

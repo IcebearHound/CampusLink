@@ -59,6 +59,8 @@ zh.Unwritable=无法写入所选目录。请确认磁盘可写并检查安装路
 en.Unwritable=The selected location cannot be written to. Check the drive and installation path.
 zh.DesktopIcon=创建桌面快捷方式
 en.DesktopIcon=Create a desktop shortcut
+zh.StartAtLogin=登录 Windows 时在托盘启动
+en.StartAtLogin=Start in the tray at Windows sign-in
 zh.Running=请从系统托盘退出正在运行的 CampusLink，然后重试。
 en.Running=Quit CampusLink from the system tray, then try again.
 zh.NoUninstall=请先从系统托盘退出 CampusLink，等待更新结束后再卸载。
@@ -80,6 +82,7 @@ Name: "{autodesktop}\CampusLink"; Filename: "{app}\CampusLink.exe"; WorkingDir: 
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:DesktopIcon}"
+Name: "startup"; Description: "{cm:StartAtLogin}"
 
 [Code]
 const
@@ -101,6 +104,21 @@ function CreateSetupMutex(Attributes: NativeInt; InitialOwner: Integer; Name: St
 function DesktopShortcutAvailable: Boolean;
 begin
   Result := not FileExists(ExpandConstant('{autodesktop}\CampusLink.lnk'));
+end;
+
+function InteractiveBackend: Boolean;
+begin
+  Result := ExpandConstant('{param:CLINTERACTIVE|}') = 'yes';
+end;
+
+procedure CurStepChanged(Step: TSetupStep);
+begin
+  { Interactive Setup registers startup in its original-user frontend. Never
+    write to the administrator account used for an elevated install. }
+  if (Step = ssPostInstall) and not IsAdminInstallMode and not InteractiveBackend and WizardIsTaskSelected('startup') then
+    if not RegValueExists(HKCU, StartupRun, Product) then
+      if not RegWriteStringValue(HKCU, StartupRun, Product, '"' + ExpandConstant('{app}\CampusLink.exe') + '" --tray') then
+        Log('Could not register CampusLink at Windows sign-in for this user.');
 end;
 
 function DefaultParent: String;
@@ -150,7 +168,7 @@ var Args, TempDir: String; ExitCode: Integer;
 begin
   Result := False;
   { The frontend holds Entry while the separate silent worker holds Install. }
-  if not (WizardSilent and (ExpandConstant('{param:CLINTERACTIVE|}') = 'yes')) then
+  if not (WizardSilent and InteractiveBackend) then
     if not ReserveSetup('Entry') then Exit;
   if WizardSilent then
   begin
@@ -356,7 +374,7 @@ begin
       DeleteFile(AddBackslash(Work) + 'update.lock');
       RemoveDir(Work);
     end;
-  if not IsAdminInstallMode and RegQueryStringValue(HKCU, StartupRun, Product, Command) and
+  if RegQueryStringValue(HKCU, StartupRun, Product, Command) and
     (CompareText(Command, '"' + AddBackslash(AppDir) + 'CampusLink.exe" --tray') = 0) then
     RegDeleteValue(HKCU, StartupRun, Product);
 end;

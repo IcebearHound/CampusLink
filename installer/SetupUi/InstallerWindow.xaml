@@ -59,6 +59,7 @@
        </StackPanel>
       </Border>
       <CheckBox x:Name="DesktopShortcut" IsChecked="True" Margin="1,14,0,0"/>
+      <CheckBox x:Name="StartAtLogin" IsChecked="True" Margin="1,10,0,0"/>
       <Border x:Name="ProgressCard" Style="{StaticResource InstallerCard}" Visibility="Collapsed">
        <StackPanel>
         <TextBlock x:Name="InstallingPath" TextWrapping="Wrap" FontSize="13" FontWeight="SemiBold"/>

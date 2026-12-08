@@ -8,9 +8,12 @@ $personalReceipt = "HKCU:$receiptKey"
 $sharedReceipt = "HKLM:$receiptKey"
 $receipt = if ($AllUsers) { $sharedReceipt } else { $personalReceipt }
 $legacyReceipt = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\CampusLink'
+$startupKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+function StartupCommand { (Get-ItemProperty -LiteralPath $startupKey -Name CampusLink -ErrorAction SilentlyContinue).CampusLink }
 if ((Test-Path -LiteralPath $personalReceipt) -or (Test-Path -LiteralPath $sharedReceipt) -or (Test-Path -LiteralPath $legacyReceipt)) {
     throw 'Run this smoke test in an account without an existing CampusLink installation.'
 }
+if ($null -ne (StartupCommand)) { throw 'An existing CampusLink startup entry is not a test fixture.' }
 $scope = if ($AllUsers) { 'all users' } else { 'current user' }
 $programs = if ($AllUsers) { 'CommonPrograms' } else { 'Programs' }
 $desktop = if ($AllUsers) { 'CommonDesktopDirectory' } else { 'DesktopDirectory' }
@@ -40,12 +43,12 @@ $appExe = Join-Path $app 'CampusLink.exe'
 $userFile = Join-Path $app 'personal-note.txt'
 $own = $null
 
-function InvokeTestSetup([string]$Destination, [string]$Log, [switch]$UiWorker, [switch]$OmitDesktop) {
+function InvokeTestSetup([string]$Destination, [string]$Log, [switch]$UiWorker, [switch]$OmitExtras) {
     $args = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-','/LANG=zh',
         ('/DIR="' + $Destination + '"'), ('/LOG="' + $Log + '"'))
     if ($UiWorker) { $args += '/CLINTERACTIVE=yes' }
     if ($AllUsers) { $args += '/ALLUSERS' }
-    if ($OmitDesktop) { $args += '/MERGETASKS=!desktopicon' }
+    if ($OmitExtras) { $args += '/MERGETASKS=!desktopicon,!startup' }
     return Start-Process -FilePath $exe -ArgumentList $args -WindowStyle Hidden -PassThru -Wait
 }
 
@@ -91,13 +94,19 @@ try {
         throw 'The rejected installer changed an occupied directory or registered an install.'
     }
     $log=Join-Path $test 'setup.log'
-    $p = InvokeTestSetup $app $log -UiWorker
+    $p = InvokeTestSetup $app $log
     if ($p.ExitCode -ne 0) { throw "Installation failed ($($p.ExitCode)). Setup log: $log" }
     if ((Get-ItemPropertyValue -LiteralPath $receipt -Name InstallLocation).TrimEnd('\') -ne $app -or
         !(Test-Path -LiteralPath $startShortcut) -or !(Test-Path -LiteralPath $desktopShortcut) -or
         !(Test-Path -LiteralPath $uninstaller)) { throw "Windows integration is incomplete ($scope)." }
     $shell = New-Object -ComObject WScript.Shell
     if ($shell.CreateShortcut($desktopShortcut).TargetPath -ne $appExe) { throw 'The desktop shortcut points to the wrong target.' }
+    if ($AllUsers) {
+        if ($null -ne (StartupCommand)) { throw 'A machine worker changed its administrator account startup.' }
+    } else {
+        if ((StartupCommand) -cne ('"' + $appExe + '" --tray')) { throw 'Current-user Setup did not enable tray startup.' }
+        Write-Host 'PASS fresh current-user installation defaults to tray startup at sign-in'
+    }
     $second = Join-Path $parent 'Second'
     AssertRejected $second 'AlreadyInstalled' -UiWorker
     if (Test-Path -LiteralPath $second) { throw 'A second installation directory was created.' }
@@ -131,17 +140,18 @@ try {
     [IO.File]::WriteAllText($userFile, 'retained user file')
     RemoveTestInstall
     if ((Test-Path -LiteralPath $appExe) -or (Test-Path -LiteralPath $startShortcut) -or (Test-Path -LiteralPath $desktopShortcut) -or
-        (Test-Path -LiteralPath $uninstaller) -or !(Test-Path -LiteralPath $settings) -or
+        (Test-Path -LiteralPath $uninstaller) -or ($null -ne (StartupCommand)) -or !(Test-Path -LiteralPath $settings) -or
         (Get-Content -Raw -LiteralPath $userFile) -ne 'retained user file') { throw 'Uninstall cleanup or data preservation failed.' }
     Write-Host 'PASS uninstall removes the application and shortcuts, not the profile or unlisted files'
     if (!$AllUsers) {
         Remove-Item -LiteralPath $userFile
-        $p = InvokeTestSetup $app (Join-Path $test 'opt-out.log') -UiWorker -OmitDesktop
-        if ($p.ExitCode -ne 0 -or !(Test-Path -LiteralPath $startShortcut) -or (Test-Path -LiteralPath $desktopShortcut)) {
-            throw 'Disabling the desktop shortcut also affected Start or failed to skip the desktop.'
+        $p = InvokeTestSetup $app (Join-Path $test 'opt-out.log') -OmitExtras
+        if ($p.ExitCode -ne 0 -or !(Test-Path -LiteralPath $startShortcut) -or
+            (Test-Path -LiteralPath $desktopShortcut) -or ($null -ne (StartupCommand))) {
+            throw 'Opting out of desktop and startup changed the Start menu or still added an unwanted entry.'
         }
         RemoveTestInstall
-        Write-Host 'PASS desktop icon can be disabled without losing the Start menu shortcut'
+        Write-Host 'PASS desktop icon and sign-in startup can be disabled without losing the Start menu shortcut'
     }
 } finally {
     if ($own -and !$own.HasExited -and $own.Path -eq $appExe) { Stop-Process -Id $own.Id; $own.WaitForExit() }
