@@ -6,12 +6,13 @@ const bytes = n => n < 1024 ? n + " B" : n < 1048576 ? (n/1024).toFixed(1)+" KiB
 export { bytes };
 
 export class Transfers {
-  constructor(update, ready, store = receiveStore, clipboard = null, commitFile = null) {
+  constructor(update, ready, store = receiveStore, clipboard = null, commitFile = null, autoAccept = true) {
     this.update = update;
     this.ready = ready;
     this.store = store;
     this.clipboard = clipboard;
     this.commitFile = commitFile;
+    this.autoAccept = autoAccept;
     this.session = crypto.randomUUID();
     this.rows = new Map();
     this.inbox = Promise.resolve();
@@ -238,7 +239,7 @@ export class Transfers {
         this.rows.set(row.id,row);
       }
       link.in = row;
-      if (row.store || row.kind === "file" && this.commitFile) {
+      if (row.store || row.kind === "file" && this.commitFile && this.autoAccept) {
         row.status = "waiting";
         await this.accept(row);
       } else this.set(row,"waiting");

@@ -142,12 +142,13 @@ public partial class WidgetWindow : Window
     private void RefreshDropCard()
     {
         WidgetStatus.Text = main.DeviceConnectionStatus;
-        WidgetPeer.Text = main.DeviceConnected
+        WidgetPeer.Text = main.InMeshRoom ? "房间内可选择接收设备" : main.DeviceConnected
             ? (string.IsNullOrWhiteSpace(main.DeviceDisplayName) ? "与当前设备共享新文件" : $"与 {main.DeviceDisplayName} 共享新文件")
             : "未连接 · 添加后保存在本机";
         SendLabel.Text = dropState switch
         {
-            DropState.Ready => main.DeviceConnected ? "松开添加并共享" : "松开添加到本机",
+            DropState.Ready => main.InMeshRoom && main.DeviceConnected ? "松开后选择接收设备" :
+                main.DeviceConnected ? "松开添加并共享" : "松开添加到本机",
             DropState.Busy => "工作区忙，请稍候",
             DropState.CopyUnavailable => "请按住 Ctrl 拖入副本",
             _ => "拖入文件或文件夹"
@@ -180,7 +181,7 @@ public partial class WidgetWindow : Window
         e.Effects = paths is null ? DragDropEffects.None : DragDropEffects.Copy;
         if (paths is null) return;
         ((App)Application.Current).KeepWidgetAfterDrop();
-        await main.SendSelectedPathsAsync(paths);
+        await main.SendSelectedPathsAsync(paths,sendOwner:this);
         RefreshWorkspace();
     }
 
@@ -292,7 +293,7 @@ public partial class WidgetWindow : Window
     {
         var selected = SelectedRows();
         if (selected.Length > 0 && main.DeviceConnected)
-            await main.SendSelectedPathsAsync(selected.Select(x => x.Local).ToArray());
+            await main.SendSelectedPathsAsync(selected.Select(x => x.Local).ToArray(),sendOwner:this);
     }
 
     private async void RemoveSelected(object sender, RoutedEventArgs e)

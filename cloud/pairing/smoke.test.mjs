@@ -2,6 +2,42 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { setTimeout as wait } from "node:timers/promises";
 
+test("WebRTC mesh gates admission and routes SDP only to the selected device", async () => {
+  const web=(route,data,expected)=>call("web/mesh"+route,data,expected);
+  const host=await web("create",{name:"房主"}), tickets=[host];
+  try {
+    const b=await web("join",{code:host.code,name:"设备 B"}), c=await web("join",{code:host.code,name:"设备 C"});
+    tickets.push(b,c);
+    const chunks=["v=0","m=application 9 UDP/DTLS/SCTP webrtc-datachannel",
+      "a=candidate:1 1 udp 2122260223 192.0.2.1 50000 typ host",
+      "a=candidate:2 1 udp 2122260223 2001:db8::1 50001 typ host",
+      "a=candidate:3 1 udp 123 2001:db8::2 50002 typ relay",""];
+    const sdp=chunks.join("\r\n");
+    const [x,y]=[b,c].sort((l,r)=>l.id.localeCompare(r.id));
+    const offer={...x,peer:y.id,type:"offer",sdp};
+    await web("signal",offer,403);
+    assert.equal((await web("status",b)).peers.length,0);
+    assert.equal((await web("status",host)).pending.length,2);
+    await web("decide",{...b,peer:c.id,allow:true},409);
+    for (const p of [b,c]) await web("decide",{...host,peer:p.id,allow:true});
+    await web("signal",offer);
+    const {offer:filtered}= (await web("status",y)).peers.find(p=>p.id===x.id);
+    const ipv4=Number(filtered.match(/a=candidate:1 1 udp (\d+)/)[1]);
+    const ipv6=Number(filtered.match(/a=candidate:2 1 udp (\d+)/)[1]);
+    assert.ok(ipv6>ipv4);
+    assert.doesNotMatch(filtered,/typ relay/);
+    assert.ok((await web("status",host)).peers.every(p=>!p.offer && !p.answer && !p.key));
+    await web("status",{...x,key:y.key},404);
+    await web("signal",{...y,peer:x.id,type:"answer",sdp});
+    await web("leave",host);
+    const {peers,inviting}=await web("status",x);
+    assert.equal(inviting,false);
+    assert.equal(peers.length,1);
+    assert.equal(peers[0].id,y.id);
+    assert.ok(peers[0].answer);
+  } finally { for (const t of tickets.reverse()) await web("leave",t).catch(()=>{}); }
+});
+
 const root = new URL(process.env.CAMPUSLINK_TEST_ORIGIN || "http://127.0.0.1:43137");
 async function call(route, data, expected = 200, type = "application/json") {
   const r = await fetch(new URL("/api/" + route, root), {

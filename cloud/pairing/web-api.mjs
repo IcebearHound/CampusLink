@@ -1,3 +1,5 @@
+import { handleMesh } from "./mesh-api.mjs";
+
 const ttl = 5 * 60_000;
 const alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const hex = n => Array.from(crypto.getRandomValues(new Uint8Array(n)), b => b.toString(16).padStart(2, "0")).join("");
@@ -7,7 +9,7 @@ const codeOk = s => typeof s === "string" && /^[0-9A-HJKMNP-TV-Z]{8}$/.test(s);
 const nameOk = s => typeof s === "string" && s.trim() === s && s.length > 0 && s.length <= 48 && !/[\p{Cc}\p{Cf}]/u.test(s);
 const sdpOk = s => typeof s === "string" && s.length <= 12000 && /^v=0\r?\n/.test(s) && s.includes("m=application ") && !/^m=(?!application )/m.test(s);
 export const webOrigin = "https://icebearhound.github.io";
-const browserRoutes = /^\/api\/web\/(?:create|join|status|decide|answer|candidates|cancel)$/;
+const browserRoutes = /^\/api\/web\/(?:create|join|status|decide|answer|candidates|cancel|mesh(?:create|join|status|decide|signal|leave))$/;
 const candidateOk = c => c && typeof c.candidate === "string" && c.candidate.length <= 512 &&
   /^candidate:[ -~]+$/.test(c.candidate) &&
   (typeof c.sdpMid === "string" ? /^[\w-]{1,32}$/.test(c.sdpMid) : c.sdpMLineIndex === 0);
@@ -43,6 +45,8 @@ export async function webApi(req, env, readJson) {
 }
 
 export async function handleWebRoom(lobby, path, data, now) {
+  if (path.startsWith("/api/web/mesh")) return handleMesh(lobby,path.slice(9),data,now,
+    {response,fail,hex,shortCode,codeOk,keyOk,nameOk,sdpOk});
   const sql = lobby.sql;
   const read = () => codeOk(data.code) ? lobby.get(data.code, "code") : null;
   const bad = () => fail(400, "请求格式无效。");
@@ -61,7 +65,7 @@ export async function handleWebRoom(lobby, path, data, now) {
     return lobby.ensureCleanup(room.expires).then(() => ticket(room, room.host.key));
   }
   const room = read();
-  if (!room) return expired();
+  if (!room || room.mesh) return expired();
   if (path === "/api/web/join") {
     if (!nameOk(data.name)) return bad();
     if (room.phase !== "waiting") return conflict();

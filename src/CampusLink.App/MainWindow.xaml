@@ -80,7 +80,7 @@
           </Border>
           <TextBlock x:Name="WorkspaceLocation" Style="{StaticResource Low}" Foreground="{DynamicResource Accent}" FontWeight="SemiBold" Margin="0,0,0,5"/>
           <TextBlock Text="共享工作区" FontSize="24" FontWeight="SemiBold" Margin="0,0,0,4"/>
-          <TextBlock Text="拖入文件或文件夹。连接时自动共享，断开时保留在本机。" Style="{StaticResource Low}" TextWrapping="Wrap" Margin="0,0,0,14"/>
+          <TextBlock x:Name="WorkspaceImportHint" Text="拖入文件或文件夹。连接时自动共享，断开时保留在本机。" Style="{StaticResource Low}" TextWrapping="Wrap" Margin="0,0,0,14"/>
           <WrapPanel>
            <Button x:Name="ChooseFilesButton" Style="{StaticResource Primary}" ui:Glyph.Icon="file" Content="选择文件" Click="PickFiles" Margin="0,0,8,4" ToolTip="选择文件 · Ctrl+O"/>
            <Button x:Name="ChooseFolderButton" ui:Glyph.Icon="folder" Content="选择文件夹" Click="PickFolder" BorderBrush="{DynamicResource HeroLine}" Margin="0,0,8,4"/>

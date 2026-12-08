@@ -66,21 +66,24 @@ export class Lobby extends DurableObject {
     this.wake(room.id);
   }
   wake(id) {
-    this.waiters.get(id + ":host")?.();
-    this.waiters.get(id + ":join")?.();
+    for (const resume of this.waiters.get(id)?.values() ?? []) resume();
   }
   waitForChange(room, host) {
-    const slot = room.id + (host ? ":host" : ":join");
-    // At most one held status request per authenticated side.
-    this.waiters.get(slot)?.();
+    return this.waitForSlot(room,host ? "host" : "join");
+  }
+  waitForSlot(room,slot) {
+    this.waiters.get(room.id)?.get(slot)?.();
+    if (!this.waiters.has(room.id)) this.waiters.set(room.id,new Map());
+    const slots = this.waiters.get(room.id);
     return new Promise(resolve => {
       const done = () => {
         clearTimeout(timer);
-        this.waiters.delete(slot);
+        slots.delete(slot);
+        if (!slots.size) this.waiters.delete(room.id);
         resolve();
       };
       const timer = setTimeout(done, Math.max(0, Math.min(7000, room.expires - Date.now())));
-      this.waiters.set(slot, done);
+      slots.set(slot,done);
     });
   }
   async ensureCleanup(expires) {
@@ -90,7 +93,7 @@ export class Lobby extends DurableObject {
   rate(path, ip, now) {
     const bucket = Math.floor(now / 60_000);
     if (this.bucket !== bucket) { this.bucket = bucket; this.rates.clear(); }
-    const polling = path === "/api/web/status" || path === "/api/web/candidates";
+    const polling = ["/api/web/status","/api/web/candidates","/api/web/meshstatus","/api/web/meshsignal"].includes(path);
     const key = (polling ? "status:" : "change:") + ip;
     if (this.rates.size >= 3000 && !this.rates.has(key)) return false;
     const next = (this.rates.get(key) ?? 0) + 1;

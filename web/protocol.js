@@ -24,7 +24,7 @@ export function scannedPairingTarget(value, base) {
   let url;
   try { url = new URL(value.trim()); }
   catch { throw new Error("这不是 CampusLink 配对二维码。"); }
-  if (!/^#(?:code|invite)=/.test(url.hash) || url.href.length > 46000)
+  if (!/^#(?:code|invite|room)=/.test(url.hash) || url.href.length > 46000)
     throw new Error("这不是 CampusLink 配对二维码。");
   const target = readPairingLink(url,base);
   if (target.invite?.type === "answer")
@@ -38,6 +38,7 @@ function readPairingLink(url, base) {
   if (!(official || url.origin === here.origin && url.pathname === here.pathname) || url.username || url.password || url.search)
     throw new Error("请使用 CampusLink 的配对链接。");
   if (url.hash.startsWith("#code=") && codePattern.test(url.hash.slice(6))) return { code:url.hash.slice(6) };
+  if (url.hash.startsWith("#room=") && codePattern.test(url.hash.slice(6))) return { room:url.hash.slice(6) };
   const invite = parseInvite(url.href);
   if (!invite) throw new Error("邀请无效或已过期，请让对方重新发送。");
   return { invite, link:url.href };

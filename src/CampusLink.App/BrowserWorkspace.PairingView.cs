@@ -60,6 +60,7 @@ internal sealed partial class BrowserWorkspace
         var offline = DialogButton(footer,"离线配对","link",async () => await ManualOffer());
         offline.SetResourceReference(FrameworkElement.StyleProperty,"Quiet");
 
+        AddRoomControls(choices,pair);
         pair.Children.Add(currentPair);
         var online = new DockPanel { LastChildFill = true };
         currentPair.Children.Add(online);

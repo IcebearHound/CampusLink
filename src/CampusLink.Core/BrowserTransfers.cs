@@ -24,7 +24,7 @@ public sealed class BrowserIncoming(Guid id, Guid peer, string kind, string name
 }
 
 /// <summary>Web workspace v1 protocol. One file in each direction; receiver credits bound queued bytes.</summary>
-public sealed class BrowserTransfers(string directory, Func<string, string>? cachePayload = null, WorkspaceFiles? workspace = null) : IDisposable
+public sealed class BrowserTransfers(string directory, Func<string, string>? cachePayload = null, WorkspaceFiles? workspace = null, bool autoAccept = true, bool clipboardEnabled = true) : IDisposable
 {
     public const int Chunk = 16384, WindowBytes = 16 * Chunk;
     public const long MaxFile = 1L << 30, MaxText = 1L << 20, MaxImage = 12L << 20;
@@ -68,7 +68,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
         _ = ReceiveAsync(link);
         try
         {
-            Send(link,new {type="hello",version=1,session,clipboard=1,paths=workspace is not null});
+            Send(link,new {type="hello",version=1,session,clipboard=clipboardEnabled ? 1 : 0,paths=workspace is not null});
             await link.Hello.Task.WaitAsync(TimeSpan.FromSeconds(8),token).ConfigureAwait(false);
         }
         catch { rtc.Dispose(); throw; }
@@ -239,7 +239,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
                 other == Guid.Empty || other == session) throw new IOException("对方协议不兼容。");
             link.Paths = obj.TryGetProperty("paths",out var paths) && paths.ValueKind == JsonValueKind.True;
             link.Peer = other;
-            if (Number(obj,"clipboard") == 1)
+            if (clipboardEnabled && Number(obj,"clipboard") == 1)
                 link.Clipboard = new(session, other, message => Send(link,message), bytes => link.Rtc.Send(bytes));
             link.Hello.TrySetResult(other);
             return;
@@ -288,7 +288,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
                 { TrySend(link,new {type="skip",id}); return; }
                 link.Receiving = old;
                 if (old.Completed) { TrySend(link,new {type="ready",id,count=size}); return; }
-                if (old.Accepted || workspace is not null && old.Kind == "file") AcceptAutomatically(link,old);
+                if (old.Accepted || autoAccept && workspace is not null && old.Kind == "file") AcceptAutomatically(link,old);
                 else Change(old,"waiting");
                 return;
             }
@@ -308,7 +308,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
             }
             incoming[id] = item;
             link.Receiving = item;
-            if (workspace is not null && kind == "file") AcceptAutomatically(link,item);
+            if (autoAccept && workspace is not null && kind == "file") AcceptAutomatically(link,item);
             else Change(item,"waiting");
             return;
         }

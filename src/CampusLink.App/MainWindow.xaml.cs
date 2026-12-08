@@ -29,6 +29,7 @@ public partial class MainWindow : Window
     internal bool ChangingWorkspace => importing || removingWorkspaceItems;
     internal WorkspaceFiles SharedFiles => state.Workspace;
     private object? FileConnection => browser.FileConnection;
+    internal bool InMeshRoom => browser.InRoom;
     internal bool WebSessionBusy => browser.SessionBusy;
     internal bool DeviceConnected => browser.Connected;
     internal string DeviceConnectionStatus => DeviceConnected ? "已连接" : browser.Pairing ? "正在配对" : "未连接";
@@ -120,6 +121,7 @@ public partial class MainWindow : Window
         ConnectionChannel.Text = active ? browser.Channel : "";
         ConnectionDetail.Text = browser.Detail;
         ConnectionDetail.ToolTip = ConnectionDetail.Text;
+        WorkspaceImportHint.Text = InMeshRoom ? "拖入文件或文件夹，加入工作区后可选择接收设备。" : "拖入文件或文件夹。连接时自动共享，断开时保留在本机。";
         RefreshClipboardBinding();
         diskWatch?.SetPeer(state.Options.ShareFolderWrites ? FileConnection : null);
         foreach (var button in workspaceSendButtons) button.IsEnabled = active;
@@ -178,19 +180,20 @@ public partial class MainWindow : Window
         if (folder)
         {
             var dialog = new OpenFolderDialog { Title = "添加文件夹到共享工作区", Multiselect = true, InitialDirectory = SharedFiles.Root };
-            if (dialog.ShowDialog(owner) == true) await SendSelectedPathsAsync(dialog.FolderNames, revealWorkspace:true);
+            if (dialog.ShowDialog(owner) == true) await SendSelectedPathsAsync(dialog.FolderNames, revealWorkspace:true, sendOwner:owner);
         }
         else
         {
             var dialog = new OpenFileDialog { Title = "添加文件到共享工作区", Multiselect = true, InitialDirectory = SharedFiles.Root };
-            if (dialog.ShowDialog(owner) == true) await SendSelectedPathsAsync(dialog.FileNames, revealWorkspace:true);
+            if (dialog.ShowDialog(owner) == true) await SendSelectedPathsAsync(dialog.FileNames, revealWorkspace:true, sendOwner:owner);
         }
     }
 
-    internal async Task SendSelectedPathsAsync(string[] paths,bool revealWorkspace = false)
+    internal async Task SendSelectedPathsAsync(string[] paths,bool revealWorkspace = false,Window? sendOwner = null)
     {
         if (ChangingWorkspace) { state.Say("共享工作区正在处理文件，请稍候。"); return; }
         var target = FileConnection;
+        var roomTarget = browser.RoomIdentity;
         if (revealWorkspace) Switch("Workspace");
         importing = true;
         ChooseFilesButton.IsEnabled = ChooseFolderButton.IsEnabled = false;
@@ -223,6 +226,8 @@ public partial class MainWindow : Window
         bool sharing = target is not null && ReferenceEquals(target,FileConnection);
         ShowImport("check","已存入共享工作区",$"{items.Count} 项 · " + (sharing ? "发送进度见传输活动" : "保留在本机"));
         if (sharing) await ShareFilesAsync(target!,items);
+        else if (roomTarget is not null && ReferenceEquals(roomTarget,browser.RoomIdentity) && browser.Connected)
+            await browser.SendToRoom(items,sendOwner);
     }
 
     private void ShowImport(string icon,string title,string detail)

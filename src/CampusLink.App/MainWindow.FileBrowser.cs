@@ -176,12 +176,13 @@ public partial class MainWindow
     private async void UseBrowsedFile(WorkspaceEntry entry, bool send = false)
     {
         var peer = FileConnection;
-        if (send && peer is null) return;
+        if (send && peer is null && !browser.InRoom) return;
         try
         {
             var file = await Task.Run(() => SharedFiles.BrowseFile(entry.Relative));
             if (workspaceBrowseClosed) return;
-            if (send) await ShareFilesAsync(peer!, [file]);
+            if (send && browser.InRoom) await browser.SendToRoom([file]);
+            else if (send) await ShareFilesAsync(peer!, [file]);
             else Locate(file.Local);
         }
         catch (FileNotFoundException)

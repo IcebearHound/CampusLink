@@ -1,3 +1,24 @@
+.room-section { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.room-heading,.room-invite,.room-join { display:flex; align-items:center; gap:8px; }
+.room-heading { justify-content:space-between; }
+.room-heading h3,.room-section p { margin:0; }
+.room-join { margin-top:6px; }
+.room-join input { min-width:0; flex:1; }
+.room-join button { flex-shrink:0; }
+.room-invite { margin-top:12px; flex-wrap:wrap; }
+.room-invite img { padding:4px; background:white; border-radius:8px; }
+.room-invite span,.room-invite strong,.room-recipient select { display:block; }
+.room-invite strong { font:600 1.25rem ui-monospace,monospace; }
+#room-roster { padding:0; list-style:none; }
+#room-roster li { padding:6px 0; overflow-wrap:anywhere; }
+#room-roster li+li { border-top: 1px solid var(--line); }
+#room-send { width:min(26rem, calc(100% - 2rem)); padding:1.25rem; }
+#room-send p { overflow-wrap:anywhere; }
+.room-recipient select {
+  font:inherit; margin-top:6px; width:100%; min-height:44px; padding:6px 10px;
+  color:var(--ink); background:var(--inset); border:1px solid var(--line-input); border-radius:9px;
+}
+#workspace-tools[data-room] .workspace-column { display:contents; }
 :root {
   color-scheme: light;
   --bg: #f4f7fc;

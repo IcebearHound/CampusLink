@@ -9,7 +9,7 @@ test.skip(!dll, "Requires the Windows .NET smoke binary and the native RTC libra
 
 function nativeProbe(mode) {
   const process = spawn(processEnv("CAMPUSLINK_DOTNET","dotnet"),
-    [resolve(dll),"--browser-probe",...(mode.startsWith("cloud")?["--cloud"]:[]),...(mode.endsWith("join")?["--join"]:[])],
+    [resolve(dll),mode==="mesh" ? "--mesh-probe" : "--browser-probe",...(mode.startsWith("cloud")?["--cloud"]:[]),...(mode.endsWith("join")?["--join"]:[])],
     {windowsHide:true,stdio:["pipe","pipe","pipe"],env:{...globalThis.process.env,
       CAMPUSLINK_TEST_ORIGIN: processEnv("CAMPUSLINK_NATIVE_SIGNALING","http://127.0.0.1:" + processEnv("CAMPUSLINK_TEST_PAIR_PORT","43137"))}});
   const output=[], waiters=new Set();
@@ -38,6 +38,36 @@ function nativeProbe(mode) {
   };
 }
 function processEnv(key,fallback) { return process.env[key] || fallback; }
+
+test("Windows native room sends directly to two browsers and receives a reply",async ({browser,baseURL})=>{
+  const native=nativeProbe("mesh");
+  const contexts=await Promise.all([browser.newContext(),browser.newContext()]);
+  try {
+    const code=await native.wait("CODE ");
+    const [a,b]=await Promise.all(contexts.map(async (ctx,i)=>{
+      const page=await ctx.newPage();
+      await page.goto(new URL("#room="+code,baseURL).href);
+      await expect(page.locator("#room-input")).toHaveValue(code);
+      await page.locator("#name").fill("网页"+i);
+      await page.getByRole("button",{name:"加入房间",exact:true}).click();
+      return page;
+    }));
+    await native.wait("READY");
+    for (const p of [a,b]) {
+      const row=p.locator("#transfers li").filter({hasText:"Windows群发.txt"});
+      await row.getByRole("button",{name:"接收",exact:true}).click();
+      await expect(row).toContainText("已完成");
+    }
+    await native.wait("SENT");
+    await a.locator("#files").setInputFiles({name:"网页回传.txt",mimeType:"text/plain",buffer:Buffer.from("Web replies directly")});
+    await a.getByRole("button",{name:"发送刚添加的文件…"}).click();
+    const d=a.getByRole("dialog",{name:"发送文件"});
+    await d.getByLabel("发送给").selectOption({label:"Windows 房主"});
+    await d.getByRole("button",{name:"发送",exact:true}).click();
+    expect(await native.wait("RECEIVED ")).toBe("Web replies directly");
+    await expect(b.locator("#transfers")).not.toContainText("网页回传.txt");
+  } finally { native.stop(); await Promise.all(contexts.map(ctx=>ctx.close())); }
+});
 
 for (const mode of ["cloud","cloud-join","manual","join"]) test("Windows native WebRTC with Chromium: "+mode,async ({page,baseURL})=>{
   const native=nativeProbe(mode);

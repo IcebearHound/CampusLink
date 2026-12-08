@@ -23,14 +23,14 @@ internal sealed partial class BrowserWorkspace : IDisposable
     private readonly Border emptyActivity = new();
     private readonly ProgressBar sendMeter = new() { Margin = new(0,6,0,0), Visibility = Visibility.Collapsed };
     private readonly StackPanel incomingList = new();
-    private readonly Dictionary<Guid,(Border Container, TextBlock Status, ProgressBar Meter, WrapPanel Actions)> incoming = [];
+    private readonly Dictionary<BrowserIncoming,(Border Container, TextBlock Status, ProgressBar Meter, WrapPanel Actions)> incoming = [];
     private readonly Button cancel, retry;
     private readonly MainWindow main;
     private Attempt? attempt;
     private CancellationTokenSource? sending;
     private BrowserOutgoing? retryItem;
     private bool closed;
-    public bool CacheInUse => sending is not null || saving;
+    public bool CacheInUse => sending is not null || saving || room is not null || roomSending;
     private bool saving;
     private string peerName = "", channel = "", detail = "";
     public FrameworkElement PairingPanel { get; }
@@ -38,11 +38,11 @@ internal sealed partial class BrowserWorkspace : IDisposable
     internal BrowserClipboard? ClipboardBinding => transfers.Clipboard;
     public bool HasActivity => incoming.Count != 0 || sent.Text.Length != 0;
     public object? FileConnection => transfers.Connection;
-    public bool Connected => transfers.Peer is not null;
-    public bool Pairing => attempt is not null;
-    public string PeerName => peerName;
-    public string Channel => channel;
-    public string Detail => detail;
+    public bool Connected => transfers.Peer is not null || RoomConnected;
+    public bool Pairing => attempt is not null || room is not null && !RoomConnected;
+    public string PeerName => room is null ? peerName : "多设备房间";
+    public string Channel => room is null ? channel : "WebRTC · " + ReadyRoomPeers.Count() + " 台已直连";
+    public string Detail => room is null ? detail : roomNotice.Text;
 
     private sealed class Attempt(bool host)
     {
@@ -55,7 +55,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
         public BrowserPairTicket? Ticket;
         public bool OwnsTicket, Attached, Canceled, Offline, SwitchOffline;
     }
-    public bool SessionBusy => attempt is not null || transfers.Peer is not null || sending is not null;
+    public bool SessionBusy => attempt is not null || transfers.Peer is not null || sending is not null || room is not null || roomSending;
 
     public BrowserWorkspace(MainWindow main, CacheLocations cache)
     {
@@ -87,7 +87,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
         ActivityPanel=activity;
         var files=Card(activity,"传输活动","history");
         var row=Actions(files);
-        cancel=Button(row,"取消发送",() => sending?.Cancel(),"close");
+        cancel=Button(row,"取消发送",() => { sending?.Cancel(); roomSendCancellation?.Cancel(); },"close");
         retry=Button(row,"继续 / 重试",async () => {
             if(retryItem is { } item) await RunSending(async token => await SendItem(item,true,token));
         },"history");
@@ -142,12 +142,13 @@ internal sealed partial class BrowserWorkspace : IDisposable
     internal void Refresh(bool notify = true)
     {
         var peer=transfers.Peer;
-        Show(choices,peer is null);
+        Show(choices,peer is null && room is null);
+        Show(roomPanel,room is not null);
         choices.IsEnabled=attempt is null && sending is null;
         Show(currentPair,peer is not null);
         currentPeer.Text=peerName;
         disconnectButton.IsEnabled=attempt is null;
-        Show(cancel,sending is not null);
+        Show(cancel,sending is not null || roomSending);
         Show(retry,sending is null && peer is not null && retryItem?.Peer==peer);
         Show(emptyActivity,!HasActivity);
         if (notify) main.RefreshConnectionView();
@@ -497,6 +498,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
 
     internal void Stop()
     {
+        if(room is not null) { LeaveRoom(); return; }
         if(attempt is { } current)
         {
             current.Canceled=true;
@@ -587,13 +589,13 @@ internal sealed partial class BrowserWorkspace : IDisposable
     {
         if(row.Status=="expired")
         {
-            if(incoming.Remove(row.Id,out var expired))
+            if(incoming.Remove(row,out var expired))
             {
                 incomingList.Children.Remove(expired.Container);
             }
             return;
         }
-        if(!incoming.TryGetValue(row.Id,out var ui))
+        if(!incoming.TryGetValue(row,out var ui))
         {
             var label=new TextBlock { TextWrapping=TextWrapping.Wrap, FontWeight=FontWeights.SemiBold };
             var detail=new TextBlock { TextWrapping=TextWrapping.Wrap };
@@ -607,12 +609,12 @@ internal sealed partial class BrowserWorkspace : IDisposable
             incomingList.Children.Add(container);
             ui=(container,detail,meter,Actions(body));
             label.Text=row.Relative ?? row.Name;
-            incoming[row.Id]=ui;
+            incoming[row]=ui;
             if (row.Status=="waiting") main.ToastMessage($"收到文件邀请：{row.Name}");
         }
         var stage=row.Status switch { "waiting"=>"等待接收","receiving"=>"接收中","checking"=>"正在校验","done"=>"已完成",
             "interrupted"=>"已中断","canceled"=>"已取消",_=>"失败" };
-        ui.Status.Text=$"{stage} · {FileSize.Format(row.Count)} / {FileSize.Format(row.Size)}";
+        ui.Status.Text=(roomOffers.TryGetValue(row,out var source) ? source.Name+" · " : "")+$"{stage} · {FileSize.Format(row.Count)} / {FileSize.Format(row.Size)}";
         ui.Status.SetResourceReference(TextBlock.ForegroundProperty,row.Status switch { "done"=>"Success", "failed"=>"Warn", _=>"Soft" });
         ui.Meter.IsIndeterminate=row.Status=="checking";
         ui.Meter.Maximum=Math.Max(1,row.Size);
@@ -631,7 +633,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
         {
             if (row.Kind == "file")
             {
-                main.RecordReceived(row.Id,row.Path,row.Size,notify:true);
+                main.RecordReceived(roomOffers.ContainsKey(row) ? Guid.NewGuid() : row.Id,row.Path,row.Size,notify:true);
                 Button(ui.Actions,"显示文件",() => main.Locate(row.Path),"folder");
             }
             Button(ui.Actions,"另存为",() => Save(row),"download");
@@ -641,7 +643,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
     }
     private async Task Decide(BrowserIncoming row,bool accept)
     {
-        try { await transfers.DecideAsync(row,accept); }
+        try { await (roomOffers.TryGetValue(row,out var source) ? source.Engine : transfers).DecideAsync(row,accept); }
         catch(Exception ex) when(Expected(ex)) { main.ToastMessage(Message(ex)); }
     }
     private void Save(BrowserIncoming row)
@@ -699,7 +701,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
 
     public void Dispose()
     {
-        closed=true; DismissDialog(); sending?.Cancel(); attempt?.Lifetime.Cancel();
+        closed=true; LeaveRoom(); DismissDialog(); sending?.Cancel(); attempt?.Lifetime.Cancel();
         transfers.Dispose();
     }
 

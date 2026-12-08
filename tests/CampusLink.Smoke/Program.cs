@@ -27,6 +27,11 @@ try
         await OfflineAnswerSmoke.RunAsync(ct);
         return;
     }
+    if (args.Contains("--mesh-probe"))
+    {
+        await MeshSmoke.RunProbeAsync(sandbox,ct);
+        return;
+    }
     if (args.Contains("--browser-probe"))
     {
         await BrowserSmoke.RunProbeAsync(sandbox,args.Contains("--cloud"),args.Contains("--join"),ct);
