@@ -40,6 +40,7 @@ internal static class ProtectedMaintenance
         var start = Command(executable, "--maintenance-supervise", target.ToString(), rollback ? "rollback" : "update",
             parent.Id.ToString(), parent.StartTime.ToUniversalTime().Ticks.ToString(), profile ?? "");
         start.RedirectStandardInput = start.RedirectStandardOutput = true;
+        start.StandardOutputEncoding = Utf8;
         var process = Process.Start(start) ?? throw new IOException("无法启动独立更新助手。");
         var session = new Session(process);
         try

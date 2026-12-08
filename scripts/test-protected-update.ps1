@@ -37,6 +37,7 @@ function Request([Diagnostics.Process]$Source, [string]$Version, [string]$Action
     $start.UseShellExecute = $false
     $start.WorkingDirectory = Split-Path -Parent $broker
     $start.RedirectStandardOutput = $true
+    $start.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
     $start.RedirectStandardInput = $true
     foreach ($arg in @('--maintenance-supervise',$Version,$Action,$Source.Id.ToString(),
         $Source.StartTime.ToUniversalTime().Ticks.ToString(),$Profile)) { $start.ArgumentList.Add($arg) }

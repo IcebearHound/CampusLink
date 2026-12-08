@@ -95,6 +95,8 @@ public partial class App : Application
 
     private async Task RunProtectedHelperAsync(Func<Task> role, bool supervisor)
     {
+        if (supervisor)
+            Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new System.Text.UTF8Encoding(false)) { AutoFlush = true });
         try { await role(); }
         catch (Exception ex) when (Maintenance.Expected(ex) || ex is ArgumentException or System.Security.SecurityException)
         {
