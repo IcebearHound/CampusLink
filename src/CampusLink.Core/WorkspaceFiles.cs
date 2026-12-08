@@ -4,6 +4,7 @@ namespace CampusLink.Core;
 public sealed class WorkspaceFiles(string root)
 {
     public string Root { get; } = Path.GetFullPath(root);
+    public string RemovedRoot => Root + "-removed";
     internal string StagingRoot => Root + "-parts";
     private readonly object gate = new();
     private readonly Dictionary<string, (long Length, DateTime Written)> observed = new(StringComparer.OrdinalIgnoreCase);
@@ -29,9 +30,14 @@ public sealed class WorkspaceFiles(string root)
             var relative = folder.Length == 0 ? item.Name : folder + "/" + item.Name;
             try { ReceivePaths.Validate(relative); }
             catch (IOException) { continue; }
-            entries.Add(item is FileInfo file
-                ? new(item.Name, relative, file.Length)
-                : new(item.Name, relative, null));
+            try
+            {
+                entries.Add(item is FileInfo file
+                    ? new(item.Name, relative, file.Length)
+                    : new(item.Name, relative, null));
+            }
+            catch (FileNotFoundException) { } // Renamed or deleted during enumeration.
+            catch (DirectoryNotFoundException) { }
         }
         return entries.OrderBy(e => e.Size.HasValue).ThenBy(e => e.Name, StringComparer.CurrentCultureIgnoreCase).ToArray();
     }
@@ -41,6 +47,24 @@ public sealed class WorkspaceFiles(string root)
         var path = ReceivePaths.Resolve(Root, relative);
         if (!File.Exists(path)) throw new FileNotFoundException();
         return new(path, relative);
+    }
+
+    public string MoveToRemoved(string relative)
+    {
+        lock (gate)
+        {
+            var path = ReceivePaths.Resolve(Root, relative);
+            var attributes = File.GetAttributes(path);
+            if ((attributes & FileAttributes.ReparsePoint) != 0) throw new IOException("无法移除重解析点。");
+            bool isFolder = (attributes & FileAttributes.Directory) != 0;
+            var destination = ReceivePaths.Resolve(RemovedRoot, Path.GetFileName(path));
+            Directory.CreateDirectory(RemovedRoot);
+            var target = Path.Exists(destination) ? ReceivePaths.Unique(destination) : destination;
+            ReceivePaths.CheckChain(RemovedRoot);
+            if (isFolder) Directory.Move(path, target);
+            else File.Move(path, target);
+            return target;
+        }
     }
 
     public string NewPart()

@@ -25,7 +25,8 @@ public partial class MainWindow : Window
     private ClipboardBridge? clipboardBridge;
     private readonly WorkspaceShellFolder workspaceFolder;
     private WorkspaceWatch? diskWatch;
-    private bool importing;
+    private bool importing, removingWorkspaceItems;
+    internal bool ChangingWorkspace => importing || removingWorkspaceItems;
     internal WorkspaceFiles SharedFiles => state.Workspace;
     private object? FileConnection => browser.FileConnection;
     internal bool WebSessionBusy => browser.SessionBusy;
@@ -35,6 +36,7 @@ public partial class MainWindow : Window
     internal bool CacheCleaning { get; private set; }
     internal string ReceiveDirectory => state.ReceiveDirectory;
     internal event Action? ConnectionViewChanged;
+    internal event Action? WorkspaceContentsChanged;
     private App Program => (App)Application.Current;
 
     public MainWindow(RelayState state)
@@ -172,7 +174,7 @@ public partial class MainWindow : Window
 
     internal async Task PickAsync(bool folder, Window owner)
     {
-        if (importing) { state.Say("正在存入工作区，请稍候。"); return; }
+        if (ChangingWorkspace) { state.Say("共享工作区正在处理文件，请稍候。"); return; }
         if (folder)
         {
             var dialog = new OpenFolderDialog { Title = "添加文件夹到共享工作区", Multiselect = true, InitialDirectory = SharedFiles.Root };
@@ -187,7 +189,7 @@ public partial class MainWindow : Window
 
     internal async Task SendSelectedPathsAsync(string[] paths,bool revealWorkspace = false)
     {
-        if (importing) { state.Say("正在存入工作区，请稍候。"); return; }
+        if (ChangingWorkspace) { state.Say("共享工作区正在处理文件，请稍候。"); return; }
         var target = FileConnection;
         if (revealWorkspace) Switch("Workspace");
         importing = true;
@@ -245,7 +247,7 @@ public partial class MainWindow : Window
         try
         {
             SharedFiles.Open();
-            diskWatch ??= new(SharedFiles, Dispatcher, ShareFilesAsync, state.Say, RefreshVisibleFiles);
+            diskWatch ??= new(SharedFiles, Dispatcher, ShareFilesAsync, state.Say, UpdateWorkspaceViews);
             diskWatch.SetPeer(state.Options.ShareFolderWrites ? FileConnection : null);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
@@ -261,11 +263,48 @@ public partial class MainWindow : Window
         { WorkspaceLocation.Text = "系统入口暂不可用 · 可直接打开文件夹"; }
     }
 
-    private void OpenWorkspaceFolder(object sender, RoutedEventArgs e) => OpenDir(SharedFiles.Root);
+    internal void OpenWorkspaceFolder() => OpenDir(SharedFiles.Root);
+    internal void OpenRemovedWorkspaceFolder()
+    {
+        try { ReceivePaths.CheckChain(SharedFiles.RemovedRoot); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        { state.Say("无法打开已移除文件夹。"); return; }
+        OpenDir(SharedFiles.RemovedRoot);
+    }
+    private void OpenWorkspaceFolder(object sender, RoutedEventArgs e) => OpenWorkspaceFolder();
+    private void UpdateWorkspaceViews()
+    {
+        RefreshVisibleFiles();
+        WorkspaceContentsChanged?.Invoke();
+    }
+
+    internal async Task<(int Removed, int Failed)?> RemoveWorkspaceItemsAsync(string[] relatives)
+    {
+        if (ChangingWorkspace || browser.CacheInUse || Program.Quitting) return null;
+        removingWorkspaceItems = true;
+        try
+        {
+            return await Task.Run(() =>
+            {
+                int removed = 0;
+                foreach (string relative in relatives)
+                {
+                    try { SharedFiles.MoveToRemoved(relative); removed++; }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+                }
+                return (removed, relatives.Length - removed);
+            });
+        }
+        finally
+        {
+            removingWorkspaceItems = false;
+            UpdateWorkspaceViews();
+        }
+    }
 
     private void OverFiles(object sender, DragEventArgs e)
     {
-        e.Effects = !importing && FileDrop.CanAccept(e) ? DragDropEffects.Copy : DragDropEffects.None;
+        e.Effects = !ChangingWorkspace && FileDrop.CanAccept(e) ? DragDropEffects.Copy : DragDropEffects.None;
         if (e.Effects != DragDropEffects.None) DropArea.SetResourceReference(Border.BorderBrushProperty, "Accent");
         e.Handled = true;
     }
@@ -274,7 +313,7 @@ public partial class MainWindow : Window
     {
         LeaveFiles(sender, e);
         e.Handled = true;
-        var paths = FileDrop.Paths(e);
+        var paths = ChangingWorkspace ? null : FileDrop.Paths(e);
         e.Effects = paths is null ? DragDropEffects.None : DragDropEffects.Copy;
         if (paths is not null)
         {
@@ -284,14 +323,24 @@ public partial class MainWindow : Window
 
     internal void Locate(string path)
     {
-        if (!File.Exists(path)) { state.Say("文件已移动或删除。"); return; }
+        if (!Path.Exists(path)) { state.Say("文件或文件夹已移动或删除。"); return; }
         try { Process.Start("explorer.exe", $"/select,\"{path}\""); }
         catch (Win32Exception) { state.Say("无法打开资源管理器。"); }
     }
 
-    private void OpenDir(string directory)
+    internal void RevealWorkspaceEntry(string path, bool isFolder)
     {
-        try { Directory.CreateDirectory(directory); Process.Start(new ProcessStartInfo(directory) { UseShellExecute = true }); }
+        if (isFolder && Directory.Exists(path)) OpenDir(path, create: false);
+        else Locate(path);
+    }
+
+    private void OpenDir(string directory, bool create = true)
+    {
+        try
+        {
+            if (create) Directory.CreateDirectory(directory);
+            Process.Start(new ProcessStartInfo(directory) { UseShellExecute = true });
+        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception) { state.Say("无法打开该文件夹。"); }
     }
 
@@ -340,6 +389,7 @@ public partial class MainWindow : Window
         receive.Children.Add(share);
         var workspaceActions = Actions(receive);
         Action(workspaceActions, "打开共享文件夹", () => OpenDir(SharedFiles.Root), icon: "external");
+        Action(workspaceActions, "已移除文件", OpenRemovedWorkspaceFolder, icon: "folder");
         Action(workspaceActions, "打开旧接收目录", () => OpenDir(state.ReceiveDirectory), icon: "external");
         Action(workspaceActions, "更改另存为位置", () =>
         {
@@ -384,10 +434,10 @@ public partial class MainWindow : Window
         return box;
     }
 
-    internal int Prompt(string title, string detail, (string Text, int Code)[] choices, CancellationToken ct = default)
+    internal int Prompt(string title, string detail, (string Text, int Code)[] choices, CancellationToken ct = default, Window? owner = null)
     {
         if (ct.IsCancellationRequested || Program.Quitting) return 0;
-        Window owner = Program.PromptOwner();
+        owner ??= Program.PromptOwner();
         var window = new Window
         {
             Title = title, Icon = Icon, Owner = owner, ShowInTaskbar = false,

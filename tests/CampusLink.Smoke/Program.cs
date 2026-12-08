@@ -29,6 +29,7 @@ try
     }
     await TestWorkspaceBrowsing(sandbox);
     await TestUpdatesAsync(sandbox, ct);
+    await TestWorkspaceEntriesAsync(sandbox, ct);
     await BrowserSmoke.TestCodeRoutingAsync(ct);
     await BrowserSmoke.TestServiceHealthAsync(ct);
     NetworkSmoke.Run();
@@ -60,6 +61,34 @@ static async Task TestWorkspaceBrowsing(string sandbox)
     Check(workspace.Browse("材料/初稿").Single().Name == "终稿.txt", "a fresh browse sees Explorer renames");
     await Fail<IOException>(() => Task.FromResult(workspace.Browse("../")));
     await Fail<IOException>(() => Task.FromResult(workspace.BrowseFile("../received.txt")));
+}
+
+static async Task TestWorkspaceEntriesAsync(string sandbox, CancellationToken ct)
+{
+    var workspace = new WorkspaceFiles(Path.Combine(sandbox, "shared-widget"));
+    workspace.Open();
+    var external = Path.Combine(sandbox, "本机添加.txt");
+    await File.WriteAllTextAsync(external, "local", ct);
+    await workspace.ImportAsync([external]);
+    var part = workspace.NewPart();
+    await File.WriteAllTextAsync(part, "in progress", ct);
+    Check(workspace.Browse("").Single() is { Name: "本机添加.txt", Size: 5 } &&
+        File.Exists(external), "widget lists local copies without moving originals or showing incomplete transfers");
+
+    workspace.Publish(part, "对端文档/收到.txt");
+    var entries = workspace.Browse("");
+    Check(entries.Count == 2 && entries.Any(x => x is { Name: "对端文档", Size: null }) &&
+        File.Exists(Path.Combine(workspace.Root, "对端文档", "收到.txt")), "widget lists a received folder without flattening its files");
+    var removedFile = workspace.MoveToRemoved("本机添加.txt");
+    var removedFolder = workspace.MoveToRemoved("对端文档");
+    Check(workspace.Browse("").Count == 0 && File.ReadAllText(removedFile) == "local" &&
+        await File.ReadAllTextAsync(Path.Combine(removedFolder, "收到.txt"), ct) == "in progress" &&
+        File.ReadAllText(external) == "local", "removing shared items preserves recoverable files, folders and originals");
+    await workspace.ImportAsync([external]);
+    var second = workspace.MoveToRemoved("本机添加.txt");
+    Check(removedFile != second && File.Exists(removedFile) && File.Exists(second),
+        "removing a same-named item again preserves both recoverable copies");
+    await Fail<IOException>(() => Task.FromResult(workspace.MoveToRemoved("../" + Path.GetFileName(external))));
 }
 
 static void TestPairingInputs()
