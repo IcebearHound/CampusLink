@@ -2,6 +2,8 @@ import { addressFamily, cleanName, codePattern, description, inviteUrl, parseInv
 
 const production = "https://campuslink-pairing.campuslink-pairing.workers.dev";
 const origin = location.hostname === "localhost" || location.hostname === "127.0.0.1" ? location.origin : production;
+const cloudNetworkHint = "在线配对需要访问 Cloudflare。请使用中国大陆以外的网络，或在中国大陆开启代理。仅配对阶段可能需要代理，设备直连和文件传输无需代理。没有代理时推荐离线配对。";
+const cloudFailure = reason => reason + "请开启代理或切换到中国大陆以外的网络后重试。没有代理时推荐「离线配对（复制链接）」。";
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const pageUrl = () => new URL("./", location.href);
 
@@ -12,9 +14,9 @@ async function api(action, body, signal) {
       method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body), signal,
       credentials:"omit", referrerPolicy:"no-referrer"
     });
-  } catch { throw new Error("配对服务未响应。可改为手动交换邀请。"); }
+  } catch { throw new Error(cloudFailure("无法访问 Cloudflare 配对服务。")); }
   const result = await response.json().catch(() => null);
-  if (!response.ok || !result) throw new Error(result?.error || "配对服务未响应。可改为手动交换邀请。");
+  if (!response.ok || !result) throw new Error(result?.error || cloudFailure("Cloudflare 配对服务不可用。"));
   return result;
 }
 
@@ -31,12 +33,12 @@ async function gather(pc, type) {
 
 export class Pairing {
   constructor(views, onChannel) { this.ui = views; this.onChannel = onChannel; }
-  begin(mode, name) {
+  begin(mode, name, cloud = false) {
     if (this.active) throw new Error("请先结束当前连接。");
     if (!window.RTCPeerConnection || !crypto.randomUUID) throw new Error("请使用支持 WebRTC 的新版浏览器打开 HTTPS 页面。");
     const p = { mode, name: cleanName(name) || "我的设备", controller: new AbortController() };
     this.active = p;
-    this.ui.live("准备连接…");
+    this.ui.live(cloud ? cloudNetworkHint : "准备连接…", cloud);
     return p;
   }
   finish(p, message = "", connected = false) {
@@ -113,13 +115,13 @@ export class Pairing {
     p.timeout = setTimeout(() => this.finish(p, "连接超时，请检查网络，再创建配对码。"), 30000);
   }
   async request(p, route, fields) {
-    const timeout = setTimeout(() => this.finish(p, "配对服务响应超时。可手动交换邀请。"), 12000);
+    const timeout = setTimeout(() => this.finish(p, cloudFailure("Cloudflare 配对服务响应超时。")), 12000);
     try { return await api(route, { ...p.ticket, ...fields }, p.controller.signal); }
     finally { clearTimeout(timeout); }
   }
   async cloud(mode, name, code) {
     if (mode === "join" && !codePattern.test(code)) throw new Error("请输入 8 位配对码。");
-    const p = this.begin(mode, name);
+    const p = this.begin(mode, name, true);
     try {
       const local = mode === "host" ? await gather(this.setup(p, true), "offer") : null;
       if (this.active !== p) return;

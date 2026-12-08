@@ -58,11 +58,11 @@
           <div class="join-field"><label>对方的配对码或链接<input id="code" placeholder="输入 8 位码，或粘贴链接" maxlength="46000" spellcheck="false" autocomplete="off" autocapitalize="off"></label><button type="button" class="primary" id="join">加入 <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></button></div>
           <p id="target-hint" class="notice" role="status" hidden></p>
           <div class="pair-actions">
-            <div class="actions"><button id="create">创建配对</button><button class="flat" id="manual-open">生成离线链接</button></div>
+            <div class="actions"><button id="create">创建配对</button><button class="flat" id="manual-open">离线配对（复制链接）</button></div>
           </div>
         </div>
         <div id="pair-live" hidden>
-          <p id="pair-message"></p>
+          <p id="pair-message" role="status"></p>
           <div id="ticket" hidden>
             <img id="qr" alt="打开 CampusLink 配对链接的二维码" width="128" height="128">
             <div><strong id="ticket-code"></strong><p>让对方扫码，或在网页或 App 里输入配对码。</p><div class="actions"><button id="copy-ticket">复制配对链接</button></div></div>
@@ -74,7 +74,10 @@
             <div class="actions"><button id="copy-manual">复制链接</button></div>
             <form id="manual-form"><label><span id="manual-input-label">对方的邀请链接</span><textarea id="manual-input" rows="2" spellcheck="false"></textarea></label><button type="submit" id="manual-apply">接收邀请</button></form>
           </section>
-          <button id="stop" class="flat">取消配对</button>
+          <div class="actions">
+            <button id="cloud-offline" hidden>离线配对（复制链接）</button>
+            <button id="stop" class="flat">取消配对</button>
+          </div>
         </div>
         <p id="pair-error" class="error" role="alert" hidden></p>
         <div id="incoming-alert" aria-live="polite"><a id="incoming-link" href="#activity-title" hidden>有等待接收的传输</a></div>

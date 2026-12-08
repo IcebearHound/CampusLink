@@ -44,7 +44,7 @@ internal sealed class BrowserWorkspace : IDisposable
     public string Channel => channel;
     public string Detail => status.Text;
 
-    private sealed class Attempt(bool host)
+    private sealed class Attempt(bool host, bool cloud)
     {
         private BrowserRtc? rtc;
         public BrowserRtc Rtc => rtc ??= new BrowserRtc(host);
@@ -52,6 +52,8 @@ internal sealed class BrowserWorkspace : IDisposable
         public CancellationTokenSource Lifetime { get; } = new(TimeSpan.FromMinutes(5));
         public BrowserInvitation? Manual;
         public BrowserPairTicket? Ticket;
+        public bool CanSwitchOffline => cloud && Ticket is null && !Lifetime.IsCancellationRequested;
+        public bool SwitchOffline;
         public bool OwnsTicket, Attached;
     }
     public bool SessionBusy => attempt is not null || transfers.Peer is not null || sending is not null;
@@ -88,8 +90,8 @@ internal sealed class BrowserWorkspace : IDisposable
         var row=Actions(pair);
         create=Button(row,"创建配对",() => Cloud(true));
         create.SetResourceReference(FrameworkElement.StyleProperty,"Primary");
-        offline=Button(row,"生成离线链接",ManualOffer);
-        offline.ToolTip="配对服务不可用时，交换邀请和应答。";
+        offline=Button(row,"离线配对（复制链接）",ChooseOffline);
+        offline.ToolTip="无代理时推荐：复制邀请链接发给对方，再交换应答。";
         Caption(pair,"对方的配对码或链接");
         AutomationProperties.SetName(target,"对方的配对码或链接");
         pair.Children.Add(target);
@@ -160,7 +162,8 @@ internal sealed class BrowserWorkspace : IDisposable
     internal void Refresh(bool notify = true)
     {
         var peer=transfers.Peer;
-        create.IsEnabled=offline.IsEnabled=!SessionBusy && main.LegacyIdle;
+        create.IsEnabled=!SessionBusy && main.LegacyIdle;
+        offline.IsEnabled=create.IsEnabled || attempt?.CanSwitchOffline == true;
         target.IsEnabled=paste.IsEnabled=create.IsEnabled || attempt?.Manual is not null;
         join.IsEnabled=CanJoin;
         Show(allow,approval is not null);
@@ -230,12 +233,17 @@ internal sealed class BrowserWorkspace : IDisposable
         Refresh();
     }
 
-    private Attempt Begin(bool host)
+    private const string CloudNetworkHint = "在线配对需要访问 Cloudflare。请使用中国大陆以外的网络，或在中国大陆开启代理。\n仅配对阶段可能需要代理，设备直连和文件传输无需代理。没有代理时推荐离线配对。";
+
+    private static string CloudFailure(string reason) =>
+        reason + "请开启代理或切换到中国大陆以外的网络后重试。没有代理时推荐「离线配对（复制链接）」。";
+
+    private Attempt Begin(bool host, bool cloud = false)
     {
         if(SessionBusy || !main.LegacyIdle) throw new InvalidOperationException("请先结束当前配对或连接。");
-        var current=new Attempt(host);
+        var current=new Attempt(host, cloud);
         attempt=current;
-        Status("正在准备配对…");
+        Status(cloud ? CloudNetworkHint : "正在准备配对…");
         Refresh();
         return current;
     }
@@ -245,7 +253,7 @@ internal sealed class BrowserWorkspace : IDisposable
         Attempt? current=null;
         try
         {
-            current=Begin(host);
+            current=Begin(host, cloud:true);
             var ct=current.Lifetime.Token;
             string name=BrowserInvitation.NameFor(device.Text);
             if(host)
@@ -256,6 +264,7 @@ internal sealed class BrowserWorkspace : IDisposable
                     probeLegacy ? token => main.ResolveLegacyCodeAsync(shortCode!,Status,token) : null,ct);
                 if (match.Legacy is { } legacy)
                 {
+                    ct.ThrowIfCancellationRequested();
                     await Finish(current);
                     current=null;
                     if (closed) return;
@@ -266,6 +275,7 @@ internal sealed class BrowserWorkspace : IDisposable
                 current.Ticket=match.Ticket ?? throw new IOException("配对服务未返回有效邀请。");
             }
             current.OwnsTicket=true;
+            ct.ThrowIfCancellationRequested();
             if(host) OfferLink(WebInvitationLink.Workspace+"#code="+current.Ticket.Code,true);
             Status(host ? $"等待对方加入 · {current.Ticket.Code}（5 分钟内有效）" : "等待对方允许连接…");
             bool decided=false;
@@ -308,8 +318,34 @@ internal sealed class BrowserWorkspace : IDisposable
             }
             Status("配对已过期，请重新创建。");
         }
-        catch(Exception ex) when(Expected(ex)) { if (!closed) Status(Message(ex)); }
-        finally { if(current is not null) await Finish(current); }
+        catch(Exception ex) when(Expected(ex))
+        {
+            if (!closed && current?.SwitchOffline != true) Status(ex switch
+            {
+                HttpRequestException => CloudFailure("无法访问 Cloudflare 配对服务。"),
+                OperationCanceledException { InnerException: TimeoutException } when current?.Lifetime.IsCancellationRequested == false =>
+                    CloudFailure("Cloudflare 配对服务响应超时。"),
+                _ => Message(ex)
+            });
+        }
+        finally
+        {
+            if (current is not null)
+            {
+                await Finish(current);
+                if(current.SwitchOffline && !closed && !SessionBusy && main.LegacyIdle) await ManualOffer();
+            }
+        }
+    }
+
+    private Task ChooseOffline()
+    {
+        if(attempt is not { CanSwitchOffline:true } current) return ManualOffer();
+        current.SwitchOffline=true;
+        Status("正在切换到离线配对…");
+        current.Lifetime.Cancel();
+        if(attempt==current) Refresh();
+        return Task.CompletedTask;
     }
 
     private async Task ManualOffer()

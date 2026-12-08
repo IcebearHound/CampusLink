@@ -23,7 +23,7 @@ const workState = () => {
   $("choose-folder").disabled = !connected || folderBusy || !("webkitdirectory" in $("folders"));
   clipboard.changed();
 };
-const pairLive = message => {
+const pairLive = (message, canSwitchOffline = false) => {
   tellDesktop("active");
   error("");
   status("配对中");
@@ -31,6 +31,7 @@ const pairLive = message => {
   hidden("manual",true); hidden("ticket",true); hidden("ticket-link-field",true); hidden("approval",true);
   $("ticket-link").value = "";
   text("pair-message",message);
+  hidden("cloud-offline",!canSwitchOffline);
   text("stop","取消配对");
 };
 
@@ -223,6 +224,7 @@ handle("approve",() => pairing.decide(true));
 handle("deny",() => pairing.decide(false));
 handle("stop",() => pairing.stop());
 handle("manual-open",() => pairing.manual(deviceName()));
+handle("cloud-offline",() => { pairing.stop(); return pairing.manual(deviceName()); });
 handle("manual-form",e => { e.preventDefault(); return pairing.apply(deviceName(),$("manual-input").value); },"submit");
 handle("copy-ticket",() => copy(ticketLink,$("ticket-link")), "click", note);
 handle("copy-manual",() => copy($("manual-output").value,$("manual-output")), "click", note);

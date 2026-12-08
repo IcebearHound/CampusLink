@@ -8,7 +8,7 @@
 
 1. Android、iOS、macOS、Linux 和 Windows 可以打开[网页端](https://icebearhound.github.io/CampusLink/)。Windows App 从顶部进入 **配对设备**。
 2. 一端点 **创建配对**，把链接或 8 位码发给对方，也可以让对方扫码。另一端把码或链接放进同一个输入框，再点 **加入**。创建方核对设备名称并允许。
-3. 连接后在工作台传文件。Windows App 沿用原生界面和小组件，不会打开网页或 WebView2。云配对不可用时，点 **生成离线链接**，交换邀请和应答。
+3. 连接后在工作台传文件。Windows App 沿用原生界面和小组件，不会打开网页或 WebView2。无法访问 Cloudflare 时，推荐 **离线配对（复制链接）**，交换邀请和应答。
 
 Windows App 也能从同一输入框接收旧版配对码、`campuslink://` 邀请和 CL1 口令。要主动邀请只能接收旧格式的客户端，用 **设备 → 旧版兼容与网络排查**；原来的 TCP 48620 和[网络排查](docs/NETWORK_SETUP.md)仍适用。扫码或输入通用邀请，不用选择传输模式。
 
