@@ -220,9 +220,9 @@ internal static class ProtectedMaintenance
                     if (ws.AvailableRollback() != target) throw new IOException("上一版本已改变，未执行回撤。");
                     return;
                 }
-                var offer = await UpdateFeed.FindAsync(target, stage.Token);
+                var offer = await UpdateFeed.FindForMachineAsync(target, stage.Token);
                 string zip = Path.Combine(job, "update.zip");
-                await UpdateFeed.DownloadAsync(offer, zip, null, stage.Token);
+                await UpdateFeed.DownloadAsync(offer, zip, null, stage.Token, machineTrust: true);
                 await PortableInstall.ExtractAsync(zip, Path.Combine(job, "next"), target, stage.Token);
                 File.Delete(zip);
             }
