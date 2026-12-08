@@ -4,6 +4,32 @@ import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { addressFamily, description, fileName, hashBlob, inviteUrl, pairingTarget, parseInvite, windowBytes } from "../protocol.js";
 import { Transfers } from "../transfers.js";
+import { ClipboardLink } from "../clipboard-link.js";
+
+test("simultaneous clipboard updates converge; old consent cannot write after unbinding", () => {
+  const aId = "11000000-0000-4000-8000-000000000000";
+  const bId = "aa000000-0000-4000-8000-000000000000";
+  const messages = [], receivedA = [], receivedB = [];
+  const read = (link,m) => m instanceof ArrayBuffer ? link.frame(m) : link.control(m);
+  const flush = () => { while (messages.length) messages.shift()(); };
+  const a = new ClipboardLink(aId,bId,m => messages.push(() => read(b,m)),() => {},r => receivedA.push(r));
+  const b = new ClipboardLink(bId,aId,m => messages.push(() => read(a,m)),() => {},r => receivedB.push(r));
+  a.enable(true);
+  a.publish("text",Uint8Array.of(1));
+  flush();
+  assert.equal(a.active,false);
+  b.enable(true);
+  flush();
+  a.publish("text",Uint8Array.of(2));
+  b.publish("text",Uint8Array.of(3));
+  flush();
+  assert.deepEqual(receivedA.map(r => [...r.bytes]),[[3]]);
+  assert.deepEqual(receivedB,[]);
+  a.enable(false);
+  flush();
+  assert.equal(a.canApply(receivedA[0].rev),false);
+  assert.equal(b.active,false);
+});
 
 const sdp = "v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n";
 test("one field distinguishes codes, universal links and unsupported Windows-only invites", () => {

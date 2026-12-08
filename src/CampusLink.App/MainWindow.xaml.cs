@@ -53,7 +53,8 @@ public partial class MainWindow : Window
         SourceInitialized += (_, _) =>
         {
             if (HwndSource.FromHwnd(new WindowInteropHelper(this).Handle) is { } source)
-                state.Bridge = new(source, state.Access, state.SendClipAsync, s => state.ClipboardNote = s);
+                state.Bridge = new(source, state.Access, state.SendClipAsync, ClipboardFeedback,
+                    () => browser.ClipboardBinding, RecordBoundClipboard);
         };
         state.PairPrompt = (device, ct) => Task.FromResult(Prompt("允许此设备配对？",
             $"{device.Name} · {device.Address}\n\n请在对端确认以下指纹一致，再允许配对。\n{device.Pin}",
@@ -109,7 +110,7 @@ public partial class MainWindow : Window
         if (knownDevices is not null) knownDevices.Visibility = state.Devices.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         if (rejoinKnown is not null) rejoinKnown.IsEnabled = state.CanStart && state.SelectedDevice is not null;
         if (legacyClipboard is not null) legacyClipboard.Visibility = browser.Connected ? Visibility.Collapsed : Visibility.Visible;
-        browser.ClipboardPanel.Visibility = browser.Connected ? Visibility.Visible : Visibility.Collapsed;
+        RefreshClipboardBinding();
         ConnectionViewChanged?.Invoke();
     }
 
@@ -307,10 +308,12 @@ public partial class MainWindow : Window
     private FrameworkElement ClipboardPage()
     {
         var page = new StackPanel();
-        page.Children.Add(browser.ClipboardPanel);
+        AddClipboardBinding(page);
         var outer = new StackPanel();
-        legacyClipboard = outer;
-        page.Children.Add(outer);
+        var legacy = new Expander { Header = "旧版 Windows 剪贴板同步", Content = outer };
+        legacy.SetResourceReference(Control.ForegroundProperty,"Soft");
+        legacyClipboard = legacy;
+        page.Children.Add(legacy);
         var card = Card(outer, "共享剪贴板", "通过当前可信连接同步新的复制操作。每次启动默认关闭。");
         Toggle(card, "开启剪贴板同步", nameof(state.ClipOn));
         On(Toggle(card, "暂停同步", nameof(state.ClipPaused)), nameof(state.ClipOn));

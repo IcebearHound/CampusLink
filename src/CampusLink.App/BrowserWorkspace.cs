@@ -2,7 +2,6 @@ using System.Buffers.Binary;
 using System.IO.Compression;
 using System.Net.Http;
 using System.Runtime.InteropServices;
-using System.Text;
 using System.Text.Json;
 using System.Windows.Automation;
 using System.Windows.Media.Imaging;
@@ -26,7 +25,7 @@ internal sealed class BrowserWorkspace : IDisposable
     private readonly Image qr = new() { Width=132, Height=132, HorizontalAlignment=HorizontalAlignment.Left };
     private readonly StackPanel incomingList = new();
     private readonly Dictionary<Guid,(TextBlock Status, WrapPanel Actions)> incoming = [];
-    private readonly Button create, join, paste, offline, copy, allow, deny, stop, cancel, retry, sendClipboard;
+    private readonly Button create, join, paste, offline, copy, allow, deny, stop, cancel, retry;
     private readonly MainWindow main;
     private Attempt? attempt;
     private TaskCompletionSource<bool>? approval;
@@ -37,7 +36,7 @@ internal sealed class BrowserWorkspace : IDisposable
     private string peerName = "", channel = "";
     public FrameworkElement PairingPanel { get; }
     public FrameworkElement ActivityPanel { get; }
-    public FrameworkElement ClipboardPanel { get; }
+    internal BrowserClipboard? ClipboardBinding => transfers.Clipboard;
     public bool HasActivity => incoming.Count != 0 || sent.Text.Length != 0;
     public bool Connected => transfers.Peer is not null;
     public bool Pairing => attempt is not null;
@@ -123,11 +122,6 @@ internal sealed class BrowserWorkspace : IDisposable
         files.Children.Add(sent);
         files.Children.Add(emptyActivity);
         files.Children.Add(incomingList);
-        var clipboard=new StackPanel();
-        ClipboardPanel=clipboard;
-        var clip=Card(clipboard,"发送剪贴板");
-        Caption(clip,"复制文本、图片或文件后，点击发送。收到的内容到工作台查看。");
-        sendClipboard=Button(Actions(clip),"发送剪贴板",SendClipboard);
         Status("从配对码或链接开始。");
         Refresh(notify:false);
     }
@@ -169,7 +163,6 @@ internal sealed class BrowserWorkspace : IDisposable
         create.IsEnabled=offline.IsEnabled=!SessionBusy && main.LegacyIdle;
         target.IsEnabled=paste.IsEnabled=create.IsEnabled || attempt?.Manual is not null;
         join.IsEnabled=CanJoin;
-        sendClipboard.IsEnabled=peer is not null && sending is null;
         Show(allow,approval is not null);
         Show(deny,approval is not null);
         Show(stop,SessionBusy || !main.LegacyIdle);
@@ -385,6 +378,13 @@ internal sealed class BrowserWorkspace : IDisposable
         current.Attached=true;
         string? family=current.Rtc.AddressFamilyLabel();
         peerName = string.IsNullOrWhiteSpace(name) ? "对方设备" : name;
+        if (ClipboardBinding is { } live)
+        {
+            string source = peerName;
+            live.Changed += () => main.Dispatcher.InvokeAsync(main.RefreshClipboardBinding);
+            live.Received += (revision,kind,bytes) => main.Dispatcher.InvokeAsync(
+                () => main.ApplyBoundClipboard(live,revision,kind,bytes,source));
+        }
         channel = family is null ? "WebRTC · 加密直连" : family + " · WebRTC 加密直连";
         target.Clear();
         Status($"已与「{peerName}」建立加密直连。");
@@ -447,43 +447,6 @@ internal sealed class BrowserWorkspace : IDisposable
         }
     }
 
-    private async Task SendClipboard()
-    {
-        await RunSending(async token =>
-        {
-            if(Clipboard.GetFileDropList() is { Count:>0 } list)
-            {
-                foreach(string? path in list)
-                {
-                    if(path is null || Directory.Exists(path)) throw new IOException("剪贴板中的文件夹请用「选择文件夹」发送。");
-                    if(File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint)) throw new IOException("不会发送指向其他位置的文件链接。");
-                    await SendItem(await transfers.PrepareAsync(path,"file",Path.GetFileName(path),token),false,token);
-                }
-                return;
-            }
-            byte[] bytes;
-            string kind,name;
-            if(Clipboard.ContainsText())
-            {
-                var text=Clipboard.GetText();
-                if(InvitationLink.MayContainInvite(text)) throw new IOException("配对邀请请用「复制配对链接」通过可信渠道发给对方。");
-                bytes=Encoding.UTF8.GetBytes(text); kind="text"; name="剪贴板文本";
-            }
-            else if(Clipboard.GetImage() is { } image)
-            {
-                if((long)image.PixelWidth*image.PixelHeight>16_000_000) throw new IOException("剪贴板图片超过 1600 万像素。");
-                using var stream=new MemoryStream();
-                var png=new PngBitmapEncoder(); png.Frames.Add(BitmapFrame.Create(image)); png.Save(stream);
-                bytes=stream.ToArray(); kind="image"; name="剪贴板.png";
-            }
-            else throw new IOException("剪贴板没有可发送的内容。");
-            if(bytes.LongLength>BrowserTransfers.Limit(kind)) throw new IOException("剪贴板内容太大。");
-            Directory.CreateDirectory(directory);
-            var staged=Path.Combine(directory,Guid.NewGuid().ToString("N")+".clip");
-            await File.WriteAllBytesAsync(staged,bytes,token);
-            await SendItem(await transfers.PrepareAsync(staged,kind,name,token),false,token);
-        });
-    }
     private async Task RunSending(Func<CancellationToken,Task> sendWork)
     {
         if(sending is not null || transfers.Peer is null) return;

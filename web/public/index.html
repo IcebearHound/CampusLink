@@ -90,8 +90,16 @@
         <input type="file" id="folders" webkitdirectory multiple hidden>
       </section>
       <section class="card tool clipboard" aria-labelledby="clip-title">
-        <div class="card-title tool-title"><span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-clipboard"/></svg></span><div><h2 id="clip-title">剪贴板</h2><p>粘贴文本、图片或文件，再发送给对方。</p></div></div>
-        <form id="clipboard-form"><label class="sr" for="clipboard">要发送的剪贴板内容</label><textarea id="clipboard" rows="2" placeholder="在这里粘贴"></textarea><p id="clipboard-stage" hidden></p><div class="actions"><button id="send-clip" disabled>发送剪贴板</button><button id="clear-clip" class="flat" type="button" hidden>清空</button></div></form>
+        <div class="card-title tool-title"><span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-clipboard"/></svg></span><div><h2 id="clip-title">绑定剪贴板</h2><p>两端开启后，同步新复制的文本和图片。</p></div></div>
+        <div class="actions"><button id="clip-toggle" type="button" disabled>开启绑定</button><button id="clip-apply" class="flat" type="button" hidden>复制最新内容</button></div>
+        <p id="clip-status" role="status">先配对设备。</p>
+        <textarea id="clip-input" rows="2" aria-label="粘贴新内容到已绑定剪贴板" placeholder="在这里粘贴即可同步" hidden></textarea>
+        <div class="clip-history">
+          <div class="actions"><h3>剪贴板记录</h3><button id="clip-clear" class="flat" type="button" disabled>清空记录</button></div>
+          <p>仅保存在当前页面，刷新或关闭页面后清空。</p>
+          <p id="clip-empty">还没有记录。</p>
+          <ul id="clip-records" aria-label="剪贴板记录"></ul>
+        </div>
       </section>
     </div>
 
@@ -121,7 +129,7 @@
       <div>
         <p>推荐用新版 Safari、Chrome、Edge 或 Firefox。连不上时，先让两台设备接入同一个 Wi-Fi，再试一次。没有云配对服务时，可以交换离线邀请。</p>
         <p>文件和剪贴板通过 WebRTC 加密直传，浏览器会选择可达的 IPv6 或 IPv4 路径。若能识别地址类型，连接状态会显示 IPv6 或 IPv4。配对服务只协商连接，不中继文件。传输时请保持页面打开，手机不要锁屏。</p>
-        <p>网页剪贴板需要手动粘贴与复制。网页端不能接入旧版 Windows 专用邀请，请从 App 的「设备 → 创建配对」获取通用邀请。</p>
+        <p>浏览器允许读取时，网页在前台可自动同步剪贴板。权限受限时，可以在绑定区粘贴新内容或复制最新内容。网页端不能接入旧版 Windows 专用邀请。</p>
         <p class="windows-help">Windows 安装包只为当前用户安装。使用便携 ZIP 时，完整解压后再运行 CampusLink.exe。其他设备也可用浏览器的「安装」或「添加到主屏幕」。</p>
       </div>
     </details>

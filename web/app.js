@@ -2,6 +2,7 @@ import qrcode from "qrcode-generator";
 import { Pairing } from "./pairing.js";
 import { cleanName, codePattern, packFolder, pairingTarget, parseInvite } from "./protocol.js";
 import { bytes, Transfers } from "./transfers.js";
+import { clipboardPanel } from "./clipboard-panel.js";
 
 const $ = id => document.getElementById(id);
 const hidden = (id, value) => { $(id).hidden = value; };
@@ -9,21 +10,16 @@ const text = (id, value) => { $(id).textContent = value; };
 const desktop = window.chrome?.webview;
 const tellDesktop = message => desktop?.postMessage("campuslink:" + message);
 if (desktop) document.documentElement.dataset.embedded = "true";
-let connected = false, ticketLink = "", clipboardFiles = [], folderBusy = false;
+let connected = false, ticketLink = "", folderBusy = false, clipboardPeer = "", transfers;
 const status = (value, on = false) => { text("connection",value); $("connection").dataset.on = on; };
 const error = message => { text("pair-error",message); hidden("pair-error",!message); };
 const targetHint = message => { text("target-hint",message); hidden("target-hint",!message); };
 const note = message => text("notice",message);
-const clipboardState = () => {
-  $("send-clip").disabled = !connected || !(clipboardFiles.length || $("clipboard").value.length);
-  hidden("clipboard-stage", !clipboardFiles.length);
-  hidden("clear-clip", !clipboardFiles.length && !$("clipboard").value.length);
-  text("clipboard-stage", clipboardFiles.map(f => f.name || "剪贴板图片").join("、"));
-};
+const clipboard = clipboardPanel(() => connected ? transfers?.link?.clipboard : null,() => clipboardPeer);
 const workState = () => {
   $("choose-files").disabled = !connected;
   $("choose-folder").disabled = !connected || folderBusy || !("webkitdirectory" in $("folders"));
-  clipboardState();
+  clipboard.changed();
 };
 const pairLive = message => {
   tellDesktop("active");
@@ -41,6 +37,7 @@ const pairing = new Pairing({
   reset(message, wasConnected) {
     tellDesktop("idle");
     connected = false;
+    clipboardPeer = "";
     status("未连接");
     hidden("pair-form",false); hidden("pair-live",true);
     $("manual-output").value = $("manual-input").value = "";
@@ -76,6 +73,7 @@ const pairing = new Pairing({
   },
   connected(name) {
     connected = true;
+    clipboardPeer = name || "";
     status("已直连",true);
     hidden("approval",true); hidden("ticket",true); hidden("ticket-link-field",true); hidden("manual",true);
     $("ticket-link").value = "";
@@ -92,7 +90,7 @@ const pairing = new Pairing({
   }
 }, channel => transfers.attach(channel));
 
-const transfers = new Transfers(paint, () => pairing.markConnected());
+transfers = new Transfers(paint, () => pairing.markConnected(), undefined, clipboard);
 const rows = new Map();
 const names = {
   queued:"排队中",hashing:"正在校验源文件",offered:"等待对方接收",waiting:"等待你接收",opening:"准备接收",
@@ -266,27 +264,6 @@ handle("drop",e => {
 window.addEventListener("dragover",e => { if (e.dataTransfer.types.includes("Files")) e.preventDefault(); });
 window.addEventListener("drop",e => { if (e.dataTransfer.types.includes("Files")) e.preventDefault(); });
 
-$("clipboard").addEventListener("paste",e => {
-  const files = [...(e.clipboardData?.files ?? [])];
-  if (!files.length) return;
-  e.preventDefault();
-  clipboardFiles = files;
-  $("clipboard").value = "";
-  clipboardState();
-});
-$("clipboard").addEventListener("input",() => { clipboardFiles = []; clipboardState(); });
-const clearClip = () => { clipboardFiles = []; $("clipboard").value = ""; clipboardState(); };
-handle("clear-clip",clearClip);
-handle("clipboard-form",e => {
-  e.preventDefault();
-  if (clipboardFiles.length) {
-    transfers.queue(clipboardFiles.map(blob => ({
-      blob, kind:blob.type === "image/png" ? "image" : "file", name:blob.name || "剪贴板.png"
-    })));
-  } else if ($("clipboard").value) transfers.queue([{blob:new Blob([$("clipboard").value]),name:"剪贴板文本",kind:"text"}]);
-  clearClip();
-  note("");
-},"submit",note);
 handle("clear-history",() => transfers.clear());
 
 function receiveInvite(url) {

@@ -11,7 +11,7 @@ function nativeProbe(mode) {
   const process = spawn(processEnv("CAMPUSLINK_DOTNET","dotnet"),
     [resolve(dll),"--browser-probe",...(mode==="cloud"?["--cloud"]:mode==="join"?["--join"]:[])],
     {windowsHide:true,stdio:["pipe","pipe","pipe"],env:{...globalThis.process.env,
-      CAMPUSLINK_TEST_ORIGIN: processEnv("CAMPUSLINK_NATIVE_SIGNALING","http://127.0.0.1:43137")}});
+      CAMPUSLINK_TEST_ORIGIN: processEnv("CAMPUSLINK_NATIVE_SIGNALING","http://127.0.0.1:" + processEnv("CAMPUSLINK_TEST_PAIR_PORT","43137"))}});
   const output=[], waiters=new Set();
   let stderr="", exited=false;
   process.stderr.setEncoding("utf8").on("data",chunk=>{stderr+=chunk;});
@@ -42,6 +42,14 @@ function processEnv(key,fallback) { return process.env[key] || fallback; }
 for (const mode of ["cloud","manual","join"]) test("Windows native WebRTC with Chromium: "+mode,async ({page,baseURL})=>{
   const native=nativeProbe(mode);
   try {
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator.permissions,"query",{value:async () => ({state:"granted"})});
+      Object.defineProperty(document,"hasFocus",{value:() => true});
+      window.testClipboard = "绑定前的内容";
+      Object.defineProperty(navigator,"clipboard",{value:{
+        readText:async () => window.testClipboard, writeText:async value => { window.testClipboard = value; }
+      }});
+    });
     if(mode==="cloud") {
       const code=await native.wait("CODE ");
       await page.goto(new URL("#code="+code,baseURL).href);
@@ -73,8 +81,12 @@ for (const mode of ["cloud","manual","join"]) test("Windows native WebRTC with C
     const saved=page.waitForEvent("download");
     await received.getByRole("link",{name:"保存文件"}).click();
     expect(await readFile(await (await saved).path())).toEqual(Buffer.alloc(708001,37));
-    await page.locator("#clipboard").fill("来自浏览器的文本");
-    await page.locator("#send-clip").click();
+    await page.locator("#clip-toggle").click();
+    await expect(page.locator("#clip-status")).toContainText("前台时自动同步");
+    await page.evaluate(() => { window.testClipboard = "来自浏览器的文本"; });
+    await expect.poll(() => page.evaluate(() => window.testClipboard)).toBe("来自 Windows 的自动同步");
+    await expect(page.locator("#clip-records")).toContainText("对方 · Windows 原生测试");
+    native.answer("DONE");
     await native.wait("DONE");
   } finally { native.stop(); }
 });

@@ -1,0 +1,211 @@
+import { clipValid } from "./clipboard-link.js";
+
+const same = (a,b) => a === b || !!(a && b && a.kind === b.kind && a.bytes.length === b.bytes.length &&
+  a.bytes.every((byte,i) => byte === b.bytes[i]));
+const encoder = new TextEncoder();
+const decoder = new TextDecoder("utf-8",{fatal:true});
+const privateText = value => /campuslink:\/\/|CL1\||\/pair\/#|#(?:code|invite)=/i.test(value) ||
+  /^(?=.*[0-9]|[A-Z-]+$)[a-zA-Z0-9]{4}-?[a-zA-Z0-9]{4}$/.test(value.trim());
+const date = new Intl.DateTimeFormat("zh-CN",{year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit"});
+const element = (tag, value) => Object.assign(document.createElement(tag),{textContent:value});
+const clipboardImage = bytes => new Blob([bytes],{type:"image/png"});
+
+function validate(row) {
+  if (!clipValid(row.kind,row.bytes.length)) return false;
+  if (row.kind === "text") {
+    try { return !privateText(decoder.decode(row.bytes)); } catch { return false; }
+  }
+  if (row.bytes.length < 24 || [137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82].some((v,i) => row.bytes[i] !== v)) return false;
+  const view = new DataView(row.bytes.buffer,row.bytes.byteOffset,row.bytes.byteLength);
+  const pixels = view.getUint32(16) * view.getUint32(20);
+  return pixels > 0 && pixels <= 16_000_000;
+}
+
+export function clipboardPanel(link, peerName) {
+  const $ = id => document.getElementById(id);
+  let active, last, pending, initialized = false, canRead = false, reading = false, writing = false;
+  let warning = "", generation = 0, writeVersion = 0;
+  const rows = [], urls = [];
+  const focused = () => document.visibilityState === "visible" && document.hasFocus();
+
+  const update = () => {
+    const live = link();
+    if (active !== (live?.active ? live : null)) {
+      active = live?.active ? live : null;
+      generation++;
+      pending = last = null;
+      initialized = false;
+      warning = "";
+    }
+    $("clip-toggle").disabled = !live;
+    $("clip-toggle").textContent = live?.enabled ? "解除绑定" : "开启绑定";
+    $("clip-status").textContent = warning || (!live ? "配对支持绑定的设备后即可开启。"
+      : !live.enabled ? "未开启 · 不读取剪贴板"
+      : !active ? "等待对方开启绑定。暂未共享剪贴板。"
+      : canRead && initialized ? "已绑定 · 页面在前台时自动同步"
+      : canRead ? "已绑定 · 正在准备浏览器剪贴板"
+      : "已绑定 · 浏览器未开放自动读取，可在下面粘贴新内容。");
+    $("clip-input").hidden = !active || canRead;
+    $("clip-apply").hidden = !pending || !active?.canApply(pending.rev);
+  };
+
+  const paint = () => {
+    const list = $("clip-records");
+    list.replaceChildren();
+    urls.splice(0).forEach(url => URL.revokeObjectURL(url));
+    $("clip-clear").disabled = rows.length === 0;
+    $("clip-empty").hidden = rows.length !== 0;
+    for (const row of rows) {
+      const entry = document.createElement("li"), details = document.createElement("details");
+      const summary = element("summary",row.kind === "text" ? decoder.decode(row.bytes).slice(0,160) : "PNG 图片");
+      const time = element("time",date.format(row.at));
+      time.dateTime = new Date(row.at).toISOString();
+      const meta = element("p",row.source + " · ");
+      meta.append(time);
+      meta.className = "clip-meta";
+      const copy = element("button","复制"), remove = element("button","删除");
+      copy.className = remove.className = "flat";
+      copy.onclick = () => void apply(row);
+      remove.onclick = () => { rows.splice(rows.indexOf(row),1); paint(); };
+      const actions = document.createElement("div");
+      actions.className = "actions";
+      actions.append(copy,remove);
+      details.append(summary);
+      if (row.kind === "text") details.append(element("pre",decoder.decode(row.bytes)));
+      else {
+        const img = document.createElement("img");
+        img.src = URL.createObjectURL(clipboardImage(row.bytes));
+        urls.push(img.src);
+        img.alt = "剪贴板图片";
+        img.loading = "lazy";
+        details.append(img);
+      }
+      entry.append(meta,details,actions);
+      list.append(entry);
+    }
+  };
+  function record(row, source) {
+    if (rows[0]?.source === source && same(rows[0],row)) rows.shift();
+    rows.unshift({...row,at:Date.now(),source});
+    let bytes = rows.reduce((sum,r) => sum+r.bytes.length,0);
+    while (rows.length > 30 || bytes > 32 * 1024 * 1024) bytes -= rows.pop().bytes.length;
+    paint();
+  }
+
+  async function sample() {
+    if (!navigator.clipboard.read) return {kind:"text",bytes:encoder.encode(await navigator.clipboard.readText())};
+    const items = await navigator.clipboard.read();
+    for (const kind of ["text","image"]) {
+      const type = kind === "text" ? "text/plain" : "image/png";
+      const item = items.find(i => i.types.includes(type));
+      if (!item) continue;
+      const blob = await item.getType(type);
+      if (!clipValid(kind,blob.size)) return null;
+      return {kind,bytes:new Uint8Array(await blob.arrayBuffer())};
+    }
+    return null;
+  }
+
+  function publish(row) {
+    if (!active || !validate(row)) return;
+    active.publish(row.kind,row.bytes);
+    if (pending && !active.canApply(pending.rev)) pending = null;
+    warning = "";
+    record(row,"本机 · 浏览器");
+    update();
+  }
+
+  async function apply(row, remote = false) {
+    if (writing || remote && !active?.canApply(row.rev)) return;
+    const version = generation;
+    writing = true;
+    writeVersion++;
+    try {
+      if (row.kind === "text") await navigator.clipboard.writeText(decoder.decode(row.bytes));
+      else await navigator.clipboard.write([new ClipboardItem({"image/png":clipboardImage(row.bytes)})]);
+      if (version !== generation) return;
+      last = row;
+      initialized = true;
+      if (remote && pending === row) pending = null;
+      // Browsers can re-encode PNG on clipboard write; use its canonical readback as the echo baseline.
+      if (canRead && row.kind === "image") {
+        try {
+          const written = await sample();
+          if (generation === version && written?.kind === "image") last = written;
+        } catch {}
+      }
+      if (version === generation) warning = "";
+    } catch {
+      if (version === generation) warning = remote ? "浏览器阻止了自动写入，请点击「复制最新内容」。" : "浏览器未允许复制。";
+    } finally { writing = false; update(); }
+  }
+  async function poll() {
+    if (!active || !focused() || reading || writing) return;
+    if (pending && active.canApply(pending.rev) && !warning) { await apply(pending,true); return; }
+    if (!canRead) return;
+    const version = generation;
+    const write = writeVersion;
+    reading = true;
+    try {
+      const row = await sample();
+      if (version !== generation || write !== writeVersion || !focused()) return;
+      const previous = last;
+      last = row;
+      if (initialized && row && !same(previous,row)) publish(row);
+      initialized = true;
+    } catch {
+      if (version === generation && focused()) canRead = false;
+    } finally { reading = false; update(); }
+  }
+
+  $("clip-toggle").onclick = async () => {
+    const live = link();
+    if (!live) return;
+    if (live.enabled) { live.enable(false); return; }
+    $("clip-toggle").disabled = true;
+    canRead = false;
+    try {
+      const permission = await navigator.permissions.query({name:"clipboard-read"});
+      if (permission.state !== "denied" && navigator.clipboard) {
+        // Read only to obtain permission; never publish or record an item that predated binding.
+        await sample();
+        canRead = true;
+      }
+    } catch {}
+    if (link() !== live) return;
+    live.enable(true);
+    void poll();
+  };
+  $("clip-input").addEventListener("paste",async e => {
+    if (!active || !e.clipboardData) return;
+    e.preventDefault();
+    const version = generation;
+    const files = [...e.clipboardData.files];
+    const image = files.find(f => f.type === "image/png" && clipValid("image",f.size));
+    const row = image ? {kind:"image",bytes:new Uint8Array(await image.arrayBuffer())}
+      : files.length ? null : {kind:"text",bytes:encoder.encode(e.clipboardData.getData("text/plain"))};
+    if (row && version === generation) publish(row);
+  });
+  $("clip-apply").onclick = () => { if (pending) void apply(pending,true); };
+  $("clip-clear").onclick = () => {
+    if (!confirm("清空当前页面的剪贴板记录？系统剪贴板不受影响。")) return;
+    rows.length = 0;
+    paint();
+  };
+  window.addEventListener("focus",() => { warning = ""; void poll(); });
+  document.addEventListener("visibilitychange",() => void poll());
+  setInterval(() => void poll(),700);
+  paint();
+  update();
+  return {
+    changed() { update(); void poll(); },
+    receive(live,row) {
+      if (live !== active || !live.canApply(row.rev) || !validate(row)) return;
+      pending = row;
+      warning = "";
+      record(row,"对方 · " + (peerName() || "连接设备"));
+      update();
+      void poll();
+    }
+  };
+}

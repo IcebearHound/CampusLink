@@ -3,11 +3,13 @@ import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 const dir = new URL("../dist/",import.meta.url);
+const webPort = Number(process.env.CAMPUSLINK_TEST_WEB_PORT || 41275);
+const pairPort = Number(process.env.CAMPUSLINK_TEST_PAIR_PORT || 43137);
 const headers = { ".html":"text/html; charset=utf-8", ".js":"text/javascript; charset=utf-8", ".css":"text/css; charset=utf-8", ".svg":"image/svg+xml", ".png":"image/png", ".webmanifest":"application/manifest+json" };
 createServer(async (req,res) => {
   const path = new URL(req.url,"http://127.0.0.1").pathname;
   if (/^\/api\/web\/[a-z]+$/.test(path)) {
-    const proxy = request({hostname:"127.0.0.1",port:43137,path,method:req.method,headers:{"content-type":"application/json"}},result => {
+    const proxy = request({hostname:"127.0.0.1",port:pairPort,path,method:req.method,headers:{"content-type":"application/json"}},result => {
       res.writeHead(result.statusCode,result.headers);
       result.pipe(res);
     });
@@ -22,4 +24,4 @@ createServer(async (req,res) => {
   if (!(await stat(file).catch(() => null))?.isFile()) return res.writeHead(404).end();
   res.writeHead(200,{"Content-Type":type});
   createReadStream(file).pipe(res);
-}).listen(41275,"127.0.0.1");
+}).listen(webPort,"127.0.0.1");

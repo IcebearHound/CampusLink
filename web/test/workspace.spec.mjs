@@ -54,11 +54,36 @@ test("Cloud pair, two-way verified transfers, clipboard, folder, mobile layout",
     await received.getByRole("link",{name:"保存文件"}).click();
     expect(await readFile(await (await saved).path())).toEqual(payload);
 
-    await b.locator("#clipboard").fill("来自移动端的剪贴板\nCampusLink");
-    await b.locator("#send-clip").click();
-    const clip = a.getByRole("listitem").filter({hasText:"剪贴板文本"});
-    await clip.getByRole("button",{name:"接收",exact:true}).click();
-    await expect(clip.locator("pre")).toHaveText("来自移动端的剪贴板\nCampusLink");
+    await a.locator("#clip-toggle").click();
+    await expect(a.locator("#clip-status")).toContainText("等待对方开启绑定");
+    await expect(a.locator("#clip-records li")).toHaveCount(0);
+    await b.evaluate(() => {
+      Object.defineProperty(navigator.permissions,"query",{value:async () => ({state:"denied"})});
+    });
+    await b.locator("#clip-toggle").click();
+    await expect(b.locator("#clip-input")).toBeVisible();
+    await b.locator("#clip-input").evaluate(input => {
+      const dt = new DataTransfer();
+      dt.setData("text/plain","来自移动端的剪贴板\nCampusLink");
+      input.dispatchEvent(new ClipboardEvent("paste",{clipboardData:dt,bubbles:true,cancelable:true}));
+    });
+    await expect(a.locator("#clip-records li")).toHaveCount(1);
+    await expect(a.locator("#clip-records")).toContainText("对方 · 接收设备");
+    await expect(a.locator("#clip-records")).toContainText("来自移动端的剪贴板");
+    await expect(b.locator("#clip-records")).toContainText("本机 · 浏览器");
+    await b.locator("#clip-input").evaluate(async input => {
+      const png = await (await fetch("./icon-192.png")).blob();
+      const dt = new DataTransfer();
+      dt.items.add(new File([png],"clipboard.png",{type:"image/png"}));
+      input.dispatchEvent(new ClipboardEvent("paste",{clipboardData:dt,bubbles:true,cancelable:true}));
+    });
+    await expect(a.locator("#clip-records li")).toHaveCount(2);
+    const screenshot = a.locator("#clip-records li").first();
+    await screenshot.locator("summary").click();
+    await expect(screenshot.getByRole("img",{name:"剪贴板图片"})).toBeVisible();
+    await b.screenshot({path:info.outputPath("clipboard-mobile.png"),fullPage:true});
+    await a.locator("#clip-toggle").click();
+    await expect(b.locator("#clip-status")).toContainText("等待对方开启绑定");
 
     // FileList with relative paths, equivalent to the directory picker's change event.
     await a.locator("#folders").evaluate(input => {

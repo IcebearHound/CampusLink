@@ -33,6 +33,7 @@ public sealed class BrowserTransfers(string directory) : IDisposable
     private readonly Dictionary<Guid,BrowserIncoming> incoming = [];
     private Link? current;
     public Guid? Peer => current?.Peer is { } p && p != Guid.Empty ? p : null;
+    public BrowserClipboard? Clipboard => current?.Clipboard;
     public event Action<BrowserIncoming>? IncomingChanged;
     public event Action<BrowserOutgoing,long>? SentProgress;
     public event Action? Disconnected;
@@ -41,6 +42,7 @@ public sealed class BrowserTransfers(string directory) : IDisposable
     {
         public BrowserRtc Rtc { get; } = rtc;
         public Guid Peer;
+        public BrowserClipboard? Clipboard;
         public readonly TaskCompletionSource<Guid> Hello = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public BrowserIncoming? Receiving;
         public Sending? Sending;
@@ -61,7 +63,7 @@ public sealed class BrowserTransfers(string directory) : IDisposable
         _ = ReceiveAsync(link);
         try
         {
-            Send(link,new {type="hello",version=1,session});
+            Send(link,new {type="hello",version=1,session,clipboard=1});
             await link.Hello.Task.WaitAsync(TimeSpan.FromSeconds(8),token).ConfigureAwait(false);
         }
         catch { rtc.Dispose(); throw; }
@@ -180,6 +182,8 @@ public sealed class BrowserTransfers(string directory) : IDisposable
                 try
                 {
                     if (frame.Text is { } text) await ReceiveText(link,text).ConfigureAwait(false);
+                    else if (frame.Data is { Length: BrowserClipboard.FrameSize } clip)
+                        link.Clipboard?.Read(clip);
                     else if (link.Receiving is { Stream: { } file } row && frame.Data is { } chunk)
                     {
                         if (row.Count + chunk.Length > row.Size || row.Count + chunk.Length - row.Checkpoint > WindowBytes)
@@ -204,6 +208,7 @@ public sealed class BrowserTransfers(string directory) : IDisposable
                     item.Stream = null;
                     Change(item,"interrupted");
                 }
+                link.Clipboard?.Close();
                 if (Interlocked.CompareExchange(ref current,null,link) == link) Disconnected?.Invoke();
             }
             finally
@@ -226,7 +231,14 @@ public sealed class BrowserTransfers(string directory) : IDisposable
             if (type != "hello" || Number(obj,"version") != 1 || !Guid.TryParseExact(Value(obj,"session"),"D",out var other) ||
                 other == Guid.Empty || other == session) throw new IOException("对方协议不兼容。");
             link.Peer = other;
+            if (Number(obj,"clipboard") == 1)
+                link.Clipboard = new(session, other, message => Send(link,message), bytes => link.Rtc.Send(bytes));
             link.Hello.TrySetResult(other);
+            return;
+        }
+        if (type?.StartsWith("clip-",StringComparison.Ordinal) == true)
+        {
+            link.Clipboard?.Read(type,obj);
             return;
         }
         if (!Guid.TryParseExact(Value(obj,"id"),"D",out var id) || id == Guid.Empty) return;

@@ -70,8 +70,25 @@ internal static class BrowserSmoke
         guest.RemoteDescription(await host.LocalDescriptionAsync(true,token),true);
         host.RemoteDescription(await guest.LocalDescriptionAsync(false,token),false);
         await Task.WhenAll(a.AttachAsync(host,token),b.AttachAsync(guest,token));
+        var clipboardA = a.Clipboard ?? throw new IOException("Host clipboard capability was not negotiated.");
+        var clipboardB = b.Clipboard ?? throw new IOException("Guest clipboard capability was not negotiated.");
+        var boundA = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var boundB = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        clipboardA.Changed += () => { if (clipboardA.Active) boundA.TrySetResult(); };
+        clipboardB.Changed += () => { if (clipboardB.Active) boundB.TrySetResult(); };
+        var toA = new TaskCompletionSource<(int Revision,string Kind,byte[] Data)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var toB = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        clipboardA.Received += (rev,kind,data) => toA.TrySetResult((rev,kind,data));
+        clipboardB.Received += (_,_,data) => toB.TrySetResult(data);
+        clipboardA.Enable(true);
+        clipboardA.Publish("text","should not send"u8.ToArray());
+        if (clipboardA.Active || clipboardB.Active) throw new IOException("Clipboard started without both devices consenting.");
+        clipboardB.Enable(true);
+        await Task.WhenAll(boundA.Task,boundB.Task).WaitAsync(TimeSpan.FromSeconds(5),token);
         var file=new byte[703517];
         new Random(42).NextBytes(file);
+        var clipData = Enumerable.Repeat((byte)65,BrowserTransfers.WindowBytes + 51).ToArray();
+        clipboardA.Publish("text",clipData);
         var path=Path.Combine(sandbox,"native-browser-test.bin");
         await File.WriteAllBytesAsync(path,file,token);
         var received=Receive(b);
@@ -80,7 +97,20 @@ internal static class BrowserSmoke
         var contents=await File.ReadAllBytesAsync(result.Path,token);
         if(!file.SequenceEqual(contents))
             throw new InvalidOperationException("Native WebRTC transfer contents differ.");
+        var clipResult = await toB.Task.WaitAsync(TimeSpan.FromSeconds(5),token);
+        if (!clipData.SequenceEqual(clipResult))
+            throw new IOException("Windowed clipboard stream corrupted the clipboard or concurrent file.");
+        clipboardB.Publish("text","复制到另一端"u8.ToArray());
+        var back = await toA.Task.WaitAsync(TimeSpan.FromSeconds(5),token);
+        if (back.Kind != "text" || Encoding.UTF8.GetString(back.Data) != "复制到另一端" || !clipboardA.CanApply(back.Revision))
+            throw new IOException("Clipboard did not synchronize in the reverse direction.");
+        var disabled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        clipboardA.Changed += () => { if (!clipboardA.Active) disabled.TrySetResult(); };
+        clipboardB.Enable(false);
+        await disabled.Task.WaitAsync(TimeSpan.FromSeconds(5),token);
+        if (clipboardA.CanApply(back.Revision)) throw new IOException("Unbind left a stale update applicable.");
         Console.WriteLine("PASS native WebRTC ICE/DTLS/SCTP, explicit consent, and windowed file integrity");
+        Console.WriteLine("PASS two-sided clipboard bind, multi-window clipboard alongside file, reverse update, unbind");
     }
 
     internal static async Task RunProbeAsync(string sandbox,bool cloud,bool join,CancellationToken token)
@@ -126,14 +156,18 @@ internal static class BrowserSmoke
         await transfers.AttachAsync(host,token);
         if(ticket is not null && service is not null) await service.CancelAsync(ticket,token);
         Console.WriteLine("READY");
-        var receive=Receive(transfers);
+        var clipboard = transfers.Clipboard ?? throw new IOException("Browser did not advertise clipboard binding.");
+        var back = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        clipboard.Received += (_,kind,payload) => { if (kind == "text") back.TrySetResult(payload); };
+        clipboard.Enable(true);
         var bytes=Enumerable.Repeat((byte)37,708001).ToArray();
         var path=Path.Combine(sandbox,"native-offer.bin");
         await File.WriteAllBytesAsync(path,bytes,token);
         await transfers.SendAsync(await transfers.PrepareAsync(path,"file","native-offer.bin",token),false,token);
-        var back=await receive.Task.WaitAsync(TimeSpan.FromSeconds(30),token);
-        if(back.Kind!="text" || await File.ReadAllTextAsync(back.Path,token)!="来自浏览器的文本")
+        if(Encoding.UTF8.GetString(await back.Task.WaitAsync(TimeSpan.FromSeconds(30),token)) != "来自浏览器的文本")
             throw new IOException("Browser clipboard contents differ.");
+        clipboard.Publish("text","来自 Windows 的自动同步"u8.ToArray());
+        await Console.In.ReadLineAsync(token);
         Console.WriteLine("DONE");
     }
 }

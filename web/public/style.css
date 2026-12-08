@@ -165,9 +165,17 @@ button.flat:hover:not(:disabled) { color: var(--ink); }
   background: var(--inset);
 }
 #drop[data-over="true"], #drop[data-over="true"] .actions { border-color: var(--accent); background: var(--tint); }
-#clipboard { margin: 0; }
-#clipboard-stage { overflow-wrap: anywhere; margin-top: 6px; font-size: .84rem; }
-#clipboard-form .actions { margin-top: 8px; }
+#clip-input { margin: 0; }
+#clip-status { margin: 7px 0; }
+.clip-history { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--line); }
+.clip-history h3 { font-size: .95rem; margin: 0; }
+.clip-history p { font-size: .83rem; }
+#clip-records { list-style: none; padding: 0; margin: 6px 0 0; max-height: 19rem; overflow: auto; }
+#clip-records time { white-space: nowrap; }
+#clip-records li { padding: 8px 0; border-top: 1px solid var(--line); min-width: 0; overflow-wrap: anywhere; }
+#clip-records summary { cursor: pointer; }
+#clip-records pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 11em; overflow: auto; }
+#clip-records img { display: block; max-width: 100%; max-height: 180px; margin-top: 6px; }
 
 .results { grid-template-columns: minmax(0,1.62fr) minmax(0,1fr); align-items: start; }
 .activity { min-height: 150px; }

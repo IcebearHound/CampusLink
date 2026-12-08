@@ -84,7 +84,7 @@ public sealed class BrowserRtc : IDisposable
             while(len<=limit && p[len]!=0) len++;
             if(len>limit || !inbox.Writer.TryWrite((Encoding.UTF8.GetString(new ReadOnlySpan<byte>(p,len)),null))) SignalClose();
         }
-        else if(size is 0 or > BrowserTransfers.Chunk ||
+        else if(size is 0 or > BrowserClipboard.FrameSize ||
             !inbox.Writer.TryWrite((null,new ReadOnlySpan<byte>((void*)payload,size).ToArray()))) SignalClose();
     }
 

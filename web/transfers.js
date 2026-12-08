@@ -1,14 +1,16 @@
 import { fileName, hashBlob, idPattern, maxFile, maxImage, maxMemory, maxText, packet, validOffer, windowBytes } from "./protocol.js";
 import { receiveStore } from "./storage.js";
+import { ClipboardLink, clipFrameSize } from "./clipboard-link.js";
 
 const bytes = n => n < 1024 ? n + " B" : n < 1048576 ? (n/1024).toFixed(1)+" KiB" : (n/1048576).toFixed(1)+" MiB";
 export { bytes };
 
 export class Transfers {
-  constructor(update, ready, store = receiveStore) {
+  constructor(update, ready, store = receiveStore, clipboard = null) {
     this.update = update;
     this.ready = ready;
     this.store = store;
+    this.clipboard = clipboard;
     this.session = crypto.randomUUID();
     this.rows = new Map();
     this.inbox = Promise.resolve();
@@ -27,11 +29,12 @@ export class Transfers {
         if (this.link === link) await this.message(link, event.data, guard);
       }).catch(() => channel.close());
     });
-    this.send(link, {type:"hello", version:1, session:this.session});
+    this.send(link, {type:"hello", version:1, session:this.session, clipboard:this.clipboard ? 1 : 0});
   }
 
   async detach(link) {
     if (this.link === link) this.link = null;
+    link.clipboard?.close();
     const row = link.out;
     if (row?.wait) row.wait.reject(new Error("连接已断开"));
     const incoming = link.in;
@@ -147,6 +150,7 @@ export class Transfers {
 
   async message(link, data, guard) {
     if (typeof data !== "string") {
+      if (data instanceof ArrayBuffer && data.byteLength === clipFrameSize) { link.clipboard?.frame(data); return; }
       const row = link.in;
       if (!row || row.status !== "receiving") return;
       if (!(data instanceof ArrayBuffer) || data.byteLength === 0 || data.byteLength > packet ||
@@ -166,12 +170,16 @@ export class Transfers {
     if (!link.peer) {
       if (m?.type !== "hello" || m.version !== 1 || !idPattern.test(m.session) || m.session === this.session) { link.channel.close(); return; }
       link.peer = m.session;
+      if (m.clipboard === 1 && this.clipboard)
+        link.clipboard = new ClipboardLink(this.session,link.peer,value => this.send(link,value),this.clipboard.changed,
+          row => this.clipboard.receive(link.clipboard,row));
       clearTimeout(guard);
       this.ready();
       this.update();
       void this.pump();
       return;
     }
+    if (typeof m?.type === "string" && m.type.startsWith("clip-")) { link.clipboard?.control(m); return; }
     if (!m || !idPattern.test(m.id)) return;
 
     const out = link.out;
