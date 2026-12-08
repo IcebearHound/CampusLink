@@ -9,9 +9,9 @@
   <Border Background="{DynamicResource Rail}" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1" MouseLeftButtonDown="MoveWindow">
    <Grid Margin="21,0,8,0">
     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" IsHitTestVisible="False">
-     <Image Source="Assets/CampusLink.ico" Width="30" Height="30" Margin="0,0,10,0"/>
+     <Image Source="Assets/CampusLink.png" Width="30" Height="30" Margin="0,0,10,0"/>
      <TextBlock Text="CampusLink" FontSize="19" FontWeight="SemiBold" VerticalAlignment="Center"/>
-     <TextBlock Text=" /  DIRECT" Style="{StaticResource Eyebrow}" Margin="9,2,0,0" VerticalAlignment="Center"/>
+     <TextBlock Text="桌面 App" Style="{StaticResource Low}" FontSize="12" Margin="11,3,0,0" VerticalAlignment="Center"/>
     </StackPanel>
     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
      <Button Style="{StaticResource Quiet}" Content="配对设备" Click="GoConnect" Margin="0,0,7,0"/>
@@ -32,7 +32,6 @@
         <TextBlock Text="{Binding Machine}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" Margin="0,5,0,0" ToolTip="{Binding Machine}"/>
        </StackPanel>
       </Border>
-      <TextBlock Text="CAMPUSLINK   /   DIRECT" Style="{StaticResource Eyebrow}" Margin="4,14,0,0"/>
      </StackPanel>
      <StackPanel>
       <TextBlock Text="导航" Style="{StaticResource Low}" Margin="4,0,0,12"/>
@@ -57,26 +56,22 @@
      <StackPanel x:Name="WorkspacePage">
       <Grid>
        <Grid.ColumnDefinitions><ColumnDefinition Width="1.65*"/><ColumnDefinition Width="15"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-       <Border x:Name="DropArea" CornerRadius="18" Background="{StaticResource Hero}" BorderBrush="#4B7167" BorderThickness="1"
+       <Border x:Name="DropArea" CornerRadius="18" Background="{DynamicResource Hero}" BorderBrush="{DynamicResource HeroLine}" BorderThickness="1"
         AllowDrop="True" DragOver="OverFiles" DragLeave="LeaveFiles" Drop="DropFiles" ClipToBounds="True" MinHeight="205">
         <Grid>
-         <Viewbox Stretch="Uniform" Width="252" HorizontalAlignment="Right" Margin="0,0,-56,0" Opacity=".47" IsHitTestVisible="False">
-          <Canvas Width="250" Height="230">
-           <Path Stroke="#5A9B88" StrokeThickness="1" Fill="#163830" Data="M 120,18 L 220,73 220,177 120,231 20,177 20,73 Z"/>
-           <Path Stroke="#75B8A2" StrokeThickness="1" Data="M 120,43 L 195,84 195,164 120,205 45,164 45,84 Z M 120,67 L 172,96 172,151 120,180 68,151 68,96 Z M 120,18 L 120,231 M 20,73 L 220,177 M 20,177 L 220,73"/>
-           <Path Stroke="#B4FFDC" StrokeThickness="3" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round" Data="M 111,90 L 146,110 146,147 115,165 M 129,82 L 94,102 94,139 125,157"/>
-           <Ellipse Canvas.Left="115" Canvas.Top="119" Width="10" Height="10" Fill="#C1FFE2"/>
-           <Ellipse Canvas.Left="41" Canvas.Top="80" Width="8" Height="8" Fill="#84C9AE"/>
-           <Ellipse Canvas.Left="191" Canvas.Top="160" Width="8" Height="8" Fill="#84C9AE"/>
-          </Canvas>
-         </Viewbox>
+         <Grid Width="186" HorizontalAlignment="Right" Margin="0,0,-40,0" IsHitTestVisible="False">
+          <Ellipse Width="182" Height="182" Stroke="{DynamicResource HeroLine}" StrokeThickness="1"/>
+          <Ellipse Width="145" Height="145" Stroke="{DynamicResource HeroLine}" StrokeThickness="1" StrokeDashArray="2,5"/>
+          <Ellipse Width="109" Height="109" Stroke="{DynamicResource HeroLine}" StrokeThickness="1" Fill="{DynamicResource Tint}"/>
+          <Image Source="Assets/CampusLink.png" Width="66" Height="66"/>
+         </Grid>
          <StackPanel Margin="22,20" VerticalAlignment="Center">
-          <TextBlock Text="01  /  DIRECT DROP" Style="{StaticResource Eyebrow}" Foreground="#ABDBCB"/>
-          <TextBlock Text="发送文件" FontSize="25" FontWeight="SemiBold" Foreground="#F1FFF9" Margin="0,9,0,4"/>
-          <TextBlock Text="拖入文件或文件夹，直接发给对端。" Foreground="#BED8D0" TextWrapping="Wrap" FontSize="13" Margin="0,0,0,16"/>
+          <TextBlock Text="跨设备直传" Style="{StaticResource Low}" Foreground="{DynamicResource Accent}" FontWeight="SemiBold"/>
+          <TextBlock Text="发送文件" FontSize="25" FontWeight="SemiBold" Margin="0,9,0,4"/>
+          <TextBlock Text="拖入文件或文件夹，直接发给对端。" Style="{StaticResource Low}" TextWrapping="Wrap" Margin="0,0,0,16"/>
           <WrapPanel>
            <Button Style="{StaticResource Primary}" Content="＋  选择文件" Click="PickFiles" Margin="0,0,8,4" ToolTip="选择文件 · Ctrl+O"/>
-           <Button Content="选择文件夹" Click="PickFolder" Background="#152A26" Foreground="#E1F7EF" BorderBrush="#64877D" Margin="0,0,0,4"/>
+           <Button Content="选择文件夹" Click="PickFolder" BorderBrush="{DynamicResource HeroLine}" Margin="0,0,0,4"/>
           </WrapPanel>
          </StackPanel>
         </Grid>
@@ -85,7 +80,7 @@
         <DockPanel>
          <Button DockPanel.Dock="Bottom" Click="GoConnect" x:Name="ConnectionAction" HorizontalAlignment="Left" Margin="0,11,0,0"/>
          <StackPanel>
-          <TextBlock Text="02  /  PEER" Style="{StaticResource Eyebrow}"/>
+          <TextBlock Text="连接设备" Style="{StaticResource Low}"/>
           <TextBlock x:Name="ConnectionPeer" Style="{StaticResource Heading}" TextWrapping="Wrap" MaxHeight="54" Margin="0,10,0,7"/>
           <TextBlock x:Name="ConnectionChannel" FontSize="12" Foreground="{DynamicResource Accent}"/>
           <TextBlock x:Name="ConnectionDetail" Style="{StaticResource Low}" TextWrapping="Wrap" MaxHeight="42" Margin="0,9,0,0"/>

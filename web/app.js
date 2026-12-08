@@ -114,6 +114,13 @@ function addLink(parent,row) {
   link.href = row.url;
   link.download = row.name;
   parent.append(link);
+  if (!desktop) {
+    const help = document.createElement("a");
+    help.className = "text-link save-help";
+    help.textContent = "用桌面 App 接收";
+    help.href = "#desktop-app";
+    parent.append(help);
+  }
 }
 function paint() {
   for (const [id, ui] of rows) {

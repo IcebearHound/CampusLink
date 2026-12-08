@@ -24,14 +24,19 @@ async function connect(a,b) {
 }
 
 test("Cloud pair, two-way verified transfers, clipboard, folder, mobile layout", async ({browser,baseURL}, info) => {
-  const a = await browser.newPage({baseURL, viewport:{width:1320,height:1040}});
-  const b = await browser.newPage({baseURL, ...devices["iPhone 13"], defaultBrowserType:undefined});
+  const a = await browser.newPage({baseURL, colorScheme:"light", viewport:{width:1320,height:1040}});
+  const b = await browser.newPage({baseURL, ...devices["iPhone 13"], defaultBrowserType:undefined, colorScheme:"light"});
   try {
     await a.goto("./");
     await b.goto("./");
     await expect(b.locator("h1")).toContainText("直接传");
     expect(await b.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
     await expect(a.locator("#windows")).toHaveAttribute("href",/\/CampusLink-\d+\.\d+\.\d+-win-x64-Setup\.exe$/);
+    await expect(a.locator("#windows-portable")).toHaveAttribute("href",/\/CampusLink-\d+\.\d+\.\d+-win-x64\.zip$/);
+    await b.getByRole("link",{name:"Windows 下载"}).click();
+    await expect(b.locator("#desktop-save")).toBeInViewport();
+    await expect(b.locator("#desktop-save")).toContainText("从网页发送");
+    await b.goto("./");
     await a.screenshot({path:info.outputPath("desktop.png"),fullPage:true});
     await b.screenshot({path:info.outputPath("mobile.png"),fullPage:true});
     await a.locator("#name").fill("发送设备");
@@ -41,6 +46,10 @@ test("Cloud pair, two-way verified transfers, clipboard, folder, mobile layout",
     const received = b.getByRole("listitem").filter({hasText:"跨设备.bin"});
     await received.getByRole("button",{name:"接收",exact:true}).click();
     await expect(received).toContainText("已完成",{timeout:25000});
+    await received.getByRole("link",{name:"用桌面 App 接收"}).click();
+    await expect(b).toHaveURL(/#desktop-app$/);
+    await expect(b.locator("#desktop-save")).toBeInViewport();
+    await b.screenshot({path:info.outputPath("received.png"),fullPage:true});
     const saved = b.waitForEvent("download");
     await received.getByRole("link",{name:"保存文件"}).click();
     expect(await readFile(await (await saved).path())).toEqual(payload);
@@ -70,6 +79,15 @@ test("Cloud pair, two-way verified transfers, clipboard, folder, mobile layout",
     await b.locator("#stop").click();
     await expect(a.locator("#connection")).toHaveText("未连接",{timeout:15000});
   } finally { await a.close(); await b.close(); }
+});
+
+test("Dark appearance uses the generated mark in the header", async ({page}, info) => {
+  await page.emulateMedia({colorScheme:"dark"});
+  await page.goto("./");
+  await expect(page.locator("body")).toHaveCSS("background-color","rgb(29, 23, 40)");
+  await expect(page.locator("#join")).toHaveCSS("background-color","rgb(255, 186, 118)");
+  expect(await page.locator(".brand img").evaluate(img => img.complete && img.naturalWidth === 192)).toBe(true);
+  await page.screenshot({path:info.outputPath("dark.png"),fullPage:true});
 });
 
 test("Manual invitations connect without signaling", async ({browser,baseURL}) => {

@@ -10,7 +10,7 @@
    <Border Background="Transparent" MouseLeftButtonDown="MoveWidget">
     <Grid>
      <StackPanel Orientation="Horizontal" VerticalAlignment="Center" IsHitTestVisible="False">
-      <Image Source="Assets/CampusLink.ico" Width="26" Height="26" Margin="0,0,8,0"/>
+      <Image Source="Assets/CampusLink.png" Width="26" Height="26" Margin="0,0,8,0"/>
       <StackPanel><TextBlock Text="CampusLink" FontSize="15" FontWeight="SemiBold"/>
        <TextBlock Text="{Binding Status}" Style="{StaticResource Low}" FontSize="11"/></StackPanel>
      </StackPanel>

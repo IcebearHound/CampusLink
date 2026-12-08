@@ -1,13 +1,14 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="clr-namespace:CampusLink.App">
- <SolidColorBrush x:Key="Bg" Color="#11171E"/><SolidColorBrush x:Key="Rail" Color="#0C1117"/>
- <SolidColorBrush x:Key="Panel" Color="#192129"/><SolidColorBrush x:Key="Inset" Color="#131B23"/>
- <SolidColorBrush x:Key="Hover" Color="#26343D"/><SolidColorBrush x:Key="Line" Color="#364550"/>
- <SolidColorBrush x:Key="Ink" Color="#F0F6F8"/><SolidColorBrush x:Key="Soft" Color="#A7BAC4"/>
- <SolidColorBrush x:Key="Accent" Color="#A7F6D1"/><SolidColorBrush x:Key="AccentInk" Color="#112A23"/>
- <SolidColorBrush x:Key="Tint" Color="#223A35"/><SolidColorBrush x:Key="Warn" Color="#FFB8A2"/>
+ <SolidColorBrush x:Key="Bg" Color="#1D1728"/><SolidColorBrush x:Key="Rail" Color="#21192C"/>
+ <SolidColorBrush x:Key="Panel" Color="#272033"/><SolidColorBrush x:Key="Inset" Color="#21192C"/>
+ <SolidColorBrush x:Key="Hover" Color="#42334F"/><SolidColorBrush x:Key="Line" Color="#493C56"/>
+ <SolidColorBrush x:Key="Ink" Color="#FAF2F4"/><SolidColorBrush x:Key="Soft" Color="#CEC0D4"/>
+ <SolidColorBrush x:Key="Accent" Color="#FFBA76"/><SolidColorBrush x:Key="AccentInk" Color="#312039"/>
+ <SolidColorBrush x:Key="Tint" Color="#3C2D48"/><SolidColorBrush x:Key="Warn" Color="#FFC0BA"/>
+ <SolidColorBrush x:Key="HeroLine" Color="#765D87"/>
  <LinearGradientBrush x:Key="Hero" StartPoint="0,0" EndPoint="1,1">
-  <GradientStop Color="#172B28" Offset="0"/><GradientStop Color="#203934" Offset=".57"/><GradientStop Color="#112423" Offset="1"/>
+  <GradientStop Color="#302244" Offset="0"/><GradientStop Color="#482E5B" Offset="1"/>
  </LinearGradientBrush>
  <FontFamily x:Key="BodyFont">Segoe UI, Microsoft YaHei UI</FontFamily>
  <BooleanToVisibilityConverter x:Key="Visible"/><local:FalseVisibility x:Key="Hidden"/><local:FileLabel x:Key="FileLabel"/>

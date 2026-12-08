@@ -190,7 +190,7 @@ public partial class MainWindow : Window
         if (e.Effects != DragDropEffects.None) DropArea.SetResourceReference(Border.BorderBrushProperty, "Accent");
         e.Handled = true;
     }
-    private void LeaveFiles(object sender, DragEventArgs e) => DropArea.BorderBrush = new SolidColorBrush(Color.FromRgb(75, 113, 103));
+    private void LeaveFiles(object sender, DragEventArgs e) => DropArea.SetResourceReference(Border.BorderBrushProperty, "HeroLine");
     private async void DropFiles(object sender, DragEventArgs e)
     {
         LeaveFiles(sender, e);

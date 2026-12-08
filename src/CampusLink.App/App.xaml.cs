@@ -107,8 +107,8 @@ public partial class App : Application
 
     private void Theme(bool light)
     {
-        string[] keys = ["Bg", "Rail", "Panel", "Inset", "Hover", "Line", "Ink", "Soft", "Accent", "AccentInk", "Tint", "Warn"];
-        string[] lightValues = ["#EEf3f3", "#F8FBFB", "#FFFFFF", "#F4F8F8", "#E4EEEC", "#CCDAD8", "#172A2B", "#486264", "#0B664C", "#FFFFFF", "#E1F0EA", "#9D3928"];
+        string[] keys = ["Bg", "Rail", "Panel", "Inset", "Hover", "Line", "Ink", "Soft", "Accent", "AccentInk", "Tint", "Warn", "Hero", "HeroLine"];
+        string[] lightValues = ["#F7F3ED", "#FAF6F1", "#FFFDFA", "#FAF6F1", "#F1E8EE", "#E5DCD7", "#2C2234", "#665870", "#6B3F86", "#FFFDFA", "#EEE5F2", "#A22D43", "#F1E7F2", "#CBB7CF"];
         for (int i = 0; i < keys.Length; i++)
             if (light) Resources[keys[i]] = new SolidColorBrush((Color)ColorConverter.ConvertFromString(lightValues[i]));
             else Resources.Remove(keys[i]);
