@@ -25,6 +25,6 @@ Windows + .NET 10 SDK + [Inno Setup](https://jrsoftware.org/isdl.php) 6.7.3 或�
 
 发布时更新 `Directory.Build.props` 中的版本与 `docs/RELEASE_NOTES.md`，将改动合入 `main` 后，创建并推送同版本的 `vX.Y.Z` 标签。**Windows + GitHub Pages release** 工作流从同一标签构建并测试网页，验证当前用户和所有用户两种安装模式的快捷方式、首次启动和卸载，随后把两个 Windows 包一起发布，再切换 Pages 并检查两个实际下载地址。若 Pages 步骤失败，在 Actions 重跑失败的任务即可；无需覆盖已发布的安装包。无标签的手动运行只验证，不发布。0.x 发行版标记为预览版。
 
-如果本次改变云配对接口，先按[云配对部署与验收](CLOUD_PAIRING.md)部署 Worker。发布流水线会检查线上服务再发包。
+发布流水线会先检查线上 WebRTC 配对服务。涉及接口变更时，按[云配对部署与验收](CLOUD_PAIRING.md)安排 Worker 更新；退役接口应等新版应用和网页均已发布，再切换并验证。
 
 若需要给已发布的版本补装安装包，用 `./scripts/package-installer.ps1 -PortableZip <该版本已发布的ZIP>` 重打安装器，不重建或替换原 ZIP。

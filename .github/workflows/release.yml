@@ -46,7 +46,7 @@ jobs:
         if: github.event_name == 'push' && github.ref_type == 'tag'
         env:
           CAMPUSLINK_TEST_ORIGIN: https://campuslink-pairing.campuslink-pairing.workers.dev
-        run: npm test --prefix cloud/pairing
+        run: node --test --test-name-pattern "public pairing service|WebRTC pairing" cloud/pairing/smoke.test.mjs
       - uses: actions/configure-pages@v6
         if: github.event_name == 'push' && github.ref_type == 'tag'
       - uses: actions/upload-pages-artifact@v5
