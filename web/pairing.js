@@ -45,6 +45,16 @@ async function setRemote(p, type, sdp) {
 }
 
 const hasCandidate = sdp => /^a=candidate:/m.test(sdp ?? "");
+function candidateKey(value) {
+  const fields = value.trim().split(/\s+/);
+  const key = fields.slice(0,8);
+  // Chromium includes the current ICE username fragment in event candidates
+  // but omits it from the same candidates serialized into the local SDP.
+  for (let i = 8; i < fields.length; i += 2)
+    if (fields[i] !== "ufrag") key.push(fields[i], fields[i + 1]);
+  return key.join(" ");
+}
+
 async function gatheredDescription(pc, type, signal) {
   if (!signal.aborted && pc.iceGatheringState !== "complete") await new Promise(resolve => {
     const done = () => {
@@ -303,7 +313,7 @@ export class Pairing {
     }
     const sdp = description(type, p.pc.localDescription?.sdp).sdp.replace(/^a=end-of-candidates\r?\n/gm, "");
     // Carry any ready candidates in the first SDP, without sending them twice.
-    p.inDescription = new Set(sdp.split(/\r?\n/).filter(l => l.startsWith("a=candidate:")).map(l => l.slice(2)));
+    p.inDescription = new Set(sdp.split(/\r?\n/).filter(l => l.startsWith("a=candidate:")).map(l => candidateKey(l.slice(2))));
     p.debug.sdp("localSdp",sdp);
     return sdp;
   }
@@ -316,7 +326,7 @@ export class Pairing {
     p.sending = true;
     try {
       while (this.active === p && !p.connected && p.localCandidates.length) {
-        const candidates = p.localCandidates.splice(0,12).filter(c => !p.inDescription.has(c.candidate));
+        const candidates = p.localCandidates.splice(0,12).filter(c => !p.inDescription.has(candidateKey(c.candidate)));
         if (candidates.length) {
           await this.request(p, "candidates", {candidates});
           for (const candidate of candidates) p.debug.candidate("published",candidate);

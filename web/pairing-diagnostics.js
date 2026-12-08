@@ -159,6 +159,16 @@ export class PairingDiagnostics {
         if (pair) snapshot.selected = {local:candidateKind(pair.local),remote:candidateKind(pair.remote)};
       }
       this.stats = {ms,...snapshot,sctp:known(pc.sctp?.state,rtcStates)};
+      const peak = this.statsPeak ??= {};
+      const pairs = Object.values(snapshot.pairs).reduce((sum,count) => sum + count,0);
+      // A failed transport can drop candidate/pair rows before the final report.
+      // Keep maxima separately; missing counters aren't evidence of zero packets.
+      for (const [key,value] of Object.entries({
+        local:snapshot.local,remote:snapshot.remote,pairs,
+        requestsSent:snapshot.requestsSent,responsesReceived:snapshot.responsesReceived
+      })) {
+        if (value !== undefined && (peak[key] === undefined || value > peak[key])) peak[key] = value;
+      }
     }
     catch (e) { this.statsError = errorName(e); }
     finally { this.sampling = false; }
@@ -168,6 +178,6 @@ export class PairingDiagnostics {
       outcome:this.outcome,elapsedMs:this.finishedMs ?? this.ms(),negotiation:this.negotiation,api:this.api,
       descriptions:this.descriptions,candidates:this.candidates,rejected:this.rejected,stunErrors:this.stunErrors,
       features:this.features,state:this.state,
-      stats:this.stats,statsError:this.statsError,timeline:this.timeline},null,2);
+      stats:this.stats,statsPeak:this.statsPeak,statsError:this.statsError,timeline:this.timeline},null,2);
   }
 }

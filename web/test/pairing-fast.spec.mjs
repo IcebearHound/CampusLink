@@ -1,5 +1,44 @@
 import { test, expect, devices } from "@playwright/test";
 
+test("Chromium event ufrag does not resend an ICE candidate already in SDP", async ({page,request,baseURL}) => {
+  await page.addInitScript(() => {
+    const Peer = window.RTCPeerConnection;
+    window.RTCPeerConnection = class extends Peer {
+      constructor(...args) {
+        super(...args);
+        window.testIcePeer = this;
+      }
+      set onicecandidate(handler) { window.deliverTestCandidate = handler; }
+    };
+  });
+  await page.goto("./");
+  await page.locator("#create").click();
+  const code = page.locator("#ticket-code");
+  await expect(code).toHaveText(/^[0-9A-Z]{8}$/);
+  await expect.poll(() => page.evaluate(() => window.testIcePeer?.localDescription?.sdp.includes("a=candidate:"))).toBe(true);
+  const api = (route,data) => request.post(new URL("/api/web/" + route,baseURL).href,{data});
+  const joined = await api("join",{name:"ICE 对照端",code:await code.innerText(),trickle:true});
+  expect(joined.ok()).toBe(true);
+  const ticket = await joined.json();
+  try {
+    const decided = page.waitForResponse(r => r.url().endsWith("/api/web/decide") && r.ok());
+    await page.locator("#approve").click();
+    const {sdp} = (await decided).request().postDataJSON();
+    const embedded = sdp.match(/^a=(candidate:[^\r\n]+)/m)[1];
+    const ufrag = sdp.match(/^a=ice-ufrag:(\S+)/m)[1];
+    const late = "candidate:late 1 udp 2130706431 192.0.2.40 50000 typ host ufrag " + ufrag;
+    const sent = page.waitForRequest("**/api/web/candidates");
+    await page.evaluate(({embedded,late,ufrag}) => {
+      const duplicate = embedded.replace(/ ufrag \S+/g,"") + " ufrag " + ufrag;
+      window.deliverTestCandidate({candidate:{candidate:duplicate,sdpMLineIndex:0}});
+      window.deliverTestCandidate({candidate:{candidate:late,sdpMLineIndex:0}});
+    },{embedded,late,ufrag});
+    expect((await sent).postDataJSON().candidates).toEqual([{candidate:late,sdpMLineIndex:0}]);
+  } finally {
+    await api("cancel",ticket);
+  }
+});
+
 // Keep real ICE and SCTP, but withhold the browser's candidates until after
 // both descriptions were posted, as can happen on a slow mobile network.
 function holdCandidates(useIndex) {

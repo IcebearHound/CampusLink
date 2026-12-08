@@ -41,6 +41,12 @@ test("pairing diagnostics export useful categories without network addresses, to
   assert.deepEqual(report.stats.selected,{local:"host/udp/ipv4-private",remote:"srflx/udp/ipv6-global"});
   assert.equal(report.stats.responsesReceived,4);
   assert.doesNotMatch(serialized,/private-|secret|192\.0\.2|10\.2\.4\.9|2001:db8|60000|62211|fingerprint|raw ICE/i);
+  await trace.sample({signalingState:"stable",getStats:async () => new Map([
+    ["private-transport-id",{type:"transport",dtlsState:"new"}]
+  ])});
+  const afterFailure = JSON.parse(trace.format("v0.8.5"));
+  assert.equal(afterFailure.stats.remote,0);
+  assert.deepEqual(afterFailure.statsPeak,{local:1,remote:1,pairs:1,requestsSent:17,responsesReceived:4});
 });
 
 test("simultaneous clipboard updates converge; old consent cannot write after unbinding", () => {
