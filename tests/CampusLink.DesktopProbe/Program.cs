@@ -89,7 +89,8 @@ internal static class Program
             CompositionTarget.Rendering+=tick;
             var wireReader=new DesktopFrameReader();
             int frames=0,delta=0,lossless=0,bytes=0,minWidth=int.MaxValue,maxWidth=0;
-            double first=-1;
+            double first=-1,peak=0;
+            var recent=new Queue<long>();
             try
             {
                 while (Stopwatch.GetElapsedTime(started).TotalSeconds<4.5 || frames==0)
@@ -113,11 +114,15 @@ internal static class Program
                     if (!frame.Region.Full) delta++;
                     minWidth=Math.Min(minWidth,frame.Region.Width); maxWidth=Math.Max(maxWidth,frame.Region.Width);
                     bytes+=frame.Image.Length;
+                    long stamp=Stopwatch.GetTimestamp();
+                    recent.Enqueue(stamp);
+                    while (recent.TryPeek(out var head) && Stopwatch.GetElapsedTime(head,stamp).TotalSeconds>1) recent.Dequeue();
+                    if (Stopwatch.GetElapsedTime(started,stamp).TotalSeconds>=1) peak=Math.Max(peak,recent.Count);
                     Ack(frame);
                 }
                 if (frames<12 || delta==0) throw new IOException("Capture did not stream changing areas continuously.");
                 double seconds=Stopwatch.GetElapsedTime(started).TotalSeconds;
-                Console.WriteLine($"PASS desktop opt-in, view-only, capture and delta decode; first frame {first:F0} ms, {frames/seconds:F1} frames/s ({delta}/{frames} deltas, {lossless} lossless), {(bytes*8/seconds/1_000_000):F2} Mbit/s, width {minWidth}–{maxWidth}px");
+                Console.WriteLine($"PASS desktop opt-in, view-only, capture and delta decode; first frame {first:F0} ms, {frames/seconds:F1} frames/s average, {peak:F0} peak over 1 s ({delta}/{frames} deltas, {lossless} lossless), {(bytes*8/seconds/1_000_000):F2} Mbit/s, width {minWidth}–{maxWidth}px");
 
                 if (maxWidth>1280)
                 {
@@ -189,6 +194,21 @@ internal static class Program
             }
             if (!Elements<TextBlock>(viewer).Any(t=>t.Text.Contains("1920 × 1080",StringComparison.Ordinal)))
                 throw new IOException("Viewer did not display the negotiated resolution.");
+            Click(viewer,"输入文字…");
+            const string composed="远程中文输入，𠮷";
+            Elements<TextBox>(viewer).Single(t=>t.IsVisible).Text=composed;
+            Click(viewer,"发送文字");
+            while (true)
+            {
+                var message=await Next();
+                if (DesktopProtocol.TryRead(message,out var m,out var s) && s==id && m==DesktopMessage.InputText)
+                {
+                    if (DesktopText.Read(message.AsSpan(DesktopProtocol.HeaderSize))!=composed)
+                        throw new IOException("The viewer changed the controller's composed text.");
+                    break;
+                }
+                if (m==DesktopMessage.End) throw new IOException("IME text was not sent.");
+            }
             Click(viewer,"全屏");
             if (viewer.WindowStyle!=WindowStyle.None) throw new IOException("Fullscreen toggle did not take effect.");
             Click(viewer,"退出全屏");
@@ -239,8 +259,14 @@ internal static class Program
                     await Task.Delay(15,token);
                 if (!string.Equals(input.Text,"g",StringComparison.OrdinalIgnoreCase))
                     throw new IOException("Authorized remote keyboard did not reach the local fixture.");
+                DesktopProtocol.Send(peer,DesktopMessage.InputText,id,DesktopText.Encode(composed)!);
+                until=Stopwatch.GetTimestamp();
+                while (!input.Text.EndsWith(composed,StringComparison.Ordinal) && Stopwatch.GetElapsedTime(until)<TimeSpan.FromSeconds(2))
+                    await Task.Delay(15,token);
+                if (!input.Text.EndsWith(composed,StringComparison.Ordinal))
+                    throw new IOException("Authorized Unicode text did not reach the host's focused test window.");
                 Click(allowControl,"结束共享");
-                Console.WriteLine("PASS explicit control consent and Windows input delivered to the focused test window");
+                Console.WriteLine("PASS explicit consent, actual Windows keyboard and Chinese Unicode input (including a supplementary character)");
             }
             else Console.WriteLine("SKIP real keyboard injection: run the probe without administrator privileges");
 

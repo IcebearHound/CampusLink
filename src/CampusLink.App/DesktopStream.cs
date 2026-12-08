@@ -6,17 +6,18 @@ namespace CampusLink.App;
 
 internal sealed class DesktopStream
 {
-    internal readonly record struct Profile(int Edge, int Quality, int Interval);
-    private static readonly Profile[] Profiles = [new(960,73,66),new(1280,82,42),new(1920,88,33),new(2560,92,33)];
-    private readonly Queue<(int Sequence,long At)> pending = [];
+    private readonly record struct Profile(int Edge,int Quality,int Fps);
+    private static readonly Profile[] Profiles = [new(960,73,15),new(1280,82,24),new(1920,88,30),new(2560,92,60),new(2560,92,120)];
+    private readonly Queue<(int Sequence,long At,int Bytes)> pending = [];
     private readonly object gate = new();
-    private int tier = 3, good, bad;
-    private long lastAdjustment = Stopwatch.GetTimestamp();
-    private double roundTrip;
+    private int tier=3, ceiling=3, good, bad, pendingBytes;
+    private long lastAdjustment=Stopwatch.GetTimestamp();
+    private double roundTrip, captureTime;
 
     private Profile Current { get { lock (gate) return Profiles[tier]; } }
 
-    // Acknowledge only frames actually painted by the viewer. At most two are ever in flight.
+    // An acknowledgement means the decoder and WPF surface both consumed the update.
+    // Bound bytes as well as frame count: four small deltas need less bandwidth than one busy desktop image.
     internal void Presented(int sequence)
     {
         lock (gate)
@@ -24,28 +25,32 @@ internal sealed class DesktopStream
             if (!pending.TryPeek(out var oldest) || oldest.Sequence != sequence)
                 throw new IOException("远程桌面帧确认顺序无效。");
             pending.Dequeue();
-            double elapsed = Stopwatch.GetElapsedTime(oldest.At).TotalMilliseconds;
-            roundTrip = roundTrip == 0 ? elapsed : .82*roundTrip + .18*elapsed;
-            good = roundTrip < 65 ? good+1 : 0;
-            bad = roundTrip > 145 ? bad+1 : 0;
-            if (bad >= 4) Adjust(-1);
-            else if (good >= 45) Adjust(1);
+            pendingBytes-=oldest.Bytes;
+            double elapsed=Stopwatch.GetElapsedTime(oldest.At).TotalMilliseconds;
+            roundTrip=roundTrip==0 ? elapsed : .85*roundTrip+.15*elapsed;
+            bool highRefresh=tier==Profiles.Length-1;
+            bool readyForFastFrames=roundTrip<30 && captureTime<8.3;
+            good=(tier<3 ? roundTrip<65 : readyForFastFrames) ? good+1 : 0;
+            bad=(roundTrip>145 || highRefresh && (roundTrip>57 || captureTime>14)) ? bad+1 : 0;
+            if (bad>=5) Adjust(-1);
+            else if (good>=36) Adjust(1);
         }
     }
 
-    private bool Credit(int buffered)
+    private bool Credit(int buffered,Profile profile)
     {
         lock (gate)
         {
             if (pending.TryPeek(out var oldest) && Stopwatch.GetElapsedTime(oldest.At).TotalMilliseconds > 230) Adjust(-1);
-            return pending.Count < 2 && buffered < 128 * 1024;
+            int window=profile.Fps>60 ? 4 : profile.Fps>30 ? 3 : 2;
+            return pending.Count<window && pendingBytes<320*1024 && buffered<128*1024;
         }
     }
 
     private void Adjust(int direction)
     {
-        if (Stopwatch.GetElapsedTime(lastAdjustment) < TimeSpan.FromMilliseconds(direction < 0 ? 850 : 3000)) return;
-        tier = Math.Clamp(tier+direction,0,Profiles.Length-1);
+        if (Stopwatch.GetElapsedTime(lastAdjustment)<TimeSpan.FromMilliseconds(direction<0 ? 850 : 1800)) return;
+        tier=Math.Clamp(tier+direction,0,ceiling);
         good = bad = 0;
         lastAdjustment = Stopwatch.GetTimestamp();
     }
@@ -54,16 +59,19 @@ internal sealed class DesktopStream
     {
         using var clock=new DesktopFrameClock(ct);
         using var gpu=DesktopDuplication.TryOpen(area);
+        lock (gate) ceiling=gpu is null ? 3 : Profiles.Length-1;
         DesktopCapture? capture = null;
         var cursor = new byte[5];
         var priorCursor = new byte[5];
-        int edge=0, next=1, unchanged=0;
+        int edge=0, next=1;
+        long lastChange=Stopwatch.GetTimestamp();
         try
         {
             while (!ct.IsCancellationRequested)
             {
                 long started=Stopwatch.GetTimestamp();
                 var profile=Current;
+                if (gpu is null && profile.Fps>30) profile=profile with { Fps=30 };
                 if (!DesktopInputTarget.IsInteractiveDesktop()) throw new IOException("Windows 已锁定或切换到安全桌面，共享已停止。");
                 var buffered=wire.BufferedBytes;
                 if (buffered < 96 * 1024)
@@ -74,9 +82,10 @@ internal sealed class DesktopStream
                         ct.ThrowIfCancellationRequested();
                         DesktopProtocol.Send(wire,DesktopMessage.Cursor,id,cursor);
                         cursor.CopyTo(priorCursor,0);
+                        lastChange=started;
                     }
                 }
-                if (Credit(buffered))
+                if (Credit(buffered,profile))
                 {
                     if (capture is null || edge!=profile.Edge)
                     {
@@ -85,17 +94,25 @@ internal sealed class DesktopStream
                         capture=new(area,profile.Edge);
                         edge=profile.Edge;
                     }
-                    if (capture.Capture(next,profile.Quality,gpu) is { } frame)
+                    long beforeCapture=Stopwatch.GetTimestamp();
+                    if (capture.Capture(next,profile.Quality,gpu,profile.Fps>60) is { } frame)
                     {
-                        unchanged=0;
+                        lastChange=started;
                         ct.ThrowIfCancellationRequested();
-                        lock (gate) pending.Enqueue((next++,Stopwatch.GetTimestamp()));
+                        lock (gate)
+                        {
+                            double elapsed=Stopwatch.GetElapsedTime(beforeCapture).TotalMilliseconds;
+                            captureTime=captureTime==0 ? elapsed : .9*captureTime+.1*elapsed;
+                            pending.Enqueue((next++,Stopwatch.GetTimestamp(),frame.Image.Length));
+                            pendingBytes+=frame.Image.Length;
+                        }
                         frame.Send(wire,id,ct);
                     }
-                    else unchanged++;
                 }
-                var interval = unchanged > 180 ? Math.Max(50,profile.Interval) : profile.Interval;
-                double left = interval-Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                double interval=1000d/profile.Fps;
+                if (Stopwatch.GetElapsedTime(lastChange).TotalSeconds>2)
+                    interval=Math.Max(gpu is null ? 50 : 24,interval);
+                double left=interval-Stopwatch.GetElapsedTime(started).TotalMilliseconds;
                 clock.Wait(left);
             }
         }

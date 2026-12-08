@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Windows.Automation;
 using System.Windows.Media;
@@ -18,7 +19,12 @@ internal sealed class DesktopViewer : Window
         FontSize = 17, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
         TextWrapping = TextWrapping.Wrap, Margin = new(26), IsHitTestVisible = false };
     private readonly TextBlock label = new(), stream = new();
-    private readonly Button full, close;
+    private readonly Button full, close, textButton;
+    private readonly TextBox textInput = new() { MaxLength=DesktopText.MaxCharacters, FontSize=16, MinWidth=190 };
+    private readonly DockPanel textPanel = new() { Margin=new(14,0,14,9),Visibility=Visibility.Collapsed };
+    private readonly TextBlock textHint = new() { TextWrapping=TextWrapping.Wrap };
+    private long lastMove, lastFrame, sampleStarted;
+    private int sampleCount;
     private readonly Action<DesktopInput> send;
     private readonly DispatcherTimer moves;
     private readonly HashSet<int> pressed = [];
@@ -29,7 +35,7 @@ internal sealed class DesktopViewer : Window
     private WindowState prior;
     private readonly System.Windows.Shapes.Path arrow;
 
-    internal DesktopViewer(Window main, string device, Action<DesktopInput> send, Action stop)
+    internal DesktopViewer(Window main, string device, Action<DesktopInput> send, Func<string,bool> sendText, Action stop)
     {
         this.send = send;
         Title = "远程桌面 · " + device;
@@ -52,6 +58,15 @@ internal sealed class DesktopViewer : Window
         bar.Children.Add(buttons);
         full = new Button { Content = "全屏", IsEnabled = false, Margin = new(0,0,7,0) };
         full.Click += (_,_) => ToggleFullscreen();
+        textButton=new Button { Content="输入文字…",Visibility=Visibility.Collapsed,Margin=new(0,0,7,0) };
+        textButton.Click+=(_,_) =>
+        {
+            if (textPanel.IsVisible) { CloseTextPanel(); return; }
+            textHint.Text="用本机输入法打字，再发送到对方当前的输入框。";
+            textPanel.Visibility=Visibility.Visible;
+            textInput.Focus();
+        };
+        buttons.Children.Add(textButton);
         buttons.Children.Add(full);
         close = new Button { Content = "取消请求" };
         close.Click += (_,_) => Close();
@@ -73,6 +88,30 @@ internal sealed class DesktopViewer : Window
         video.Children.Add(pointerLayer);
         video.Children.Add(message);
         stage.Child = video;
+        var composer=new StackPanel();
+        DockPanel.SetDock(textPanel,Dock.Top);
+        textPanel.Children.Add(composer);
+        textHint.SetResourceReference(StyleProperty,"Low");
+        textHint.Margin=new(0,0,0,6);
+        composer.Children.Add(textHint);
+        var row=new DockPanel();
+        composer.Children.Add(row);
+        var sendButton=new Button { Content="发送文字",Margin=new(7,0,0,0),IsEnabled=false };
+        sendButton.SetResourceReference(StyleProperty,"Primary");
+        sendButton.Click+=(_,_) =>
+        {
+            if (!sendText(textInput.Text)) { textHint.Text="文字未发送。请检查连接后重试。"; return; }
+            textInput.Clear();
+            CloseTextPanel();
+        };
+        DockPanel.SetDock(sendButton,Dock.Right);
+        row.Children.Add(sendButton);
+        row.Children.Add(textInput);
+        AutomationProperties.SetName(textInput,"本机输入法文本");
+        textInput.TextChanged+=(_,_)=>sendButton.IsEnabled=textInput.Text.Length>0;
+        InputMethod.SetIsInputMethodEnabled(textInput,true);
+        InputMethod.SetIsInputMethodEnabled(stage,false); // Forward physical keys for the host's own IME.
+        root.Children.Add(textPanel);
         root.Children.Add(stage);
         Content = root;
         AutomationProperties.SetName(stage,"远程屏幕");
@@ -80,7 +119,13 @@ internal sealed class DesktopViewer : Window
 
         moves = new DispatcherTimer(DispatcherPriority.Input,Dispatcher) { Interval = TimeSpan.FromMilliseconds(16) };
         moves.Tick += (_,_) => FlushPosition();
-        stage.MouseMove += (_,e) => { Pointer(); if (control && IsActive && stage.IsKeyboardFocused && Point(e,out ushort x,out ushort y)) move = new(DesktopInputKind.Move,x,y); };
+        stage.MouseMove += (_,e) =>
+        {
+            Pointer();
+            if (!control || !IsActive || !stage.IsKeyboardFocused || !Point(e,out ushort x,out ushort y)) return;
+            move=new(DesktopInputKind.Move,x,y);
+            if (Stopwatch.GetElapsedTime(lastMove).TotalMilliseconds>=8) FlushPosition();
+        };
         stage.MouseEnter += (_,_) => Pointer();
         stage.MouseLeave += (_,_) => { if (Mouse.Captured != stage) move=null; Pointer(); };
         stage.PreviewMouseDown += (_,e) => Button(e,true);
@@ -101,12 +146,13 @@ internal sealed class DesktopViewer : Window
         Closed += (_,_) => { moves.Stop(); Release(); stop(); };
     }
 
-    internal void Accepted(string name,bool canControl)
+    internal void Accepted(string name,bool canControl,bool textSupported)
     {
         control = canControl;
         label.Text = name + (canControl ? " · 键鼠协助" : " · 仅观看");
         stream.Text = "已获同意 · 正在接收画面";
         message.Text = "正在加载远程屏幕…";
+        textButton.Visibility=canControl && textSupported ? Visibility.Visible : Visibility.Collapsed;
         close.Content = "结束会话";
         if (canControl) moves.Start();
     }
@@ -119,11 +165,30 @@ internal sealed class DesktopViewer : Window
             image.Source = bitmap;
             message.Visibility = Visibility.Collapsed;
             full.IsEnabled = true;
-            stream.Text = region.Width.ToString(CultureInfo.InvariantCulture)+" × "+region.Height.ToString(CultureInfo.InvariantCulture)+
-                (control ? " · 点击画面后操作" : " · 直连共享");
+            Status(region,null);
         }
         bitmap.WritePixels(new Int32Rect(region.X,region.Y,region.RegionWidth,region.RegionHeight),pixels,region.RegionWidth*4,0);
+        long now=Stopwatch.GetTimestamp();
+        if (lastFrame==0 || Stopwatch.GetElapsedTime(lastFrame,now).TotalMilliseconds>500)
+        { sampleStarted=now; sampleCount=0; Status(region,null); }
+        else if (++sampleCount>=4 && Stopwatch.GetElapsedTime(sampleStarted,now).TotalMilliseconds>=750)
+        {
+            Status(region,sampleCount/Stopwatch.GetElapsedTime(sampleStarted,now).TotalSeconds);
+            sampleStarted=now;
+            sampleCount=0;
+        }
+        lastFrame=now;
         Pointer();
+    }
+
+    private void Status(DesktopRegion region,double? fps) =>
+        stream.Text=region.Width.ToString(CultureInfo.InvariantCulture)+" × "+region.Height.ToString(CultureInfo.InvariantCulture)+
+            (fps is { } rate ? $" · {rate:F0} FPS" : control ? " · 点击画面后操作" : " · 直连共享");
+
+    private void CloseTextPanel()
+    {
+        textPanel.Visibility=Visibility.Collapsed;
+        stage.Focus();
     }
 
     internal void MoveRemotePointer(bool visible,ushort x,ushort y)
@@ -198,7 +263,7 @@ internal sealed class DesktopViewer : Window
             return;
         }
         if (!control || !stage.IsKeyboardFocused || bitmap is null) return;
-        Key key = e.Key == Key.System ? e.SystemKey : e.Key;
+        Key key=e.Key switch { Key.System=>e.SystemKey,Key.ImeProcessed=>e.ImeProcessedKey,_=>e.Key };
         int vk=KeyInterop.VirtualKeyFromKey(key);
         if (vk is <= 0 or > 254) return;
         send(new(down ? DesktopInputKind.KeyDown : DesktopInputKind.KeyUp,Detail:vk));
@@ -209,6 +274,7 @@ internal sealed class DesktopViewer : Window
     {
         if (move is not { } position) return;
         move=null;
+        lastMove=Stopwatch.GetTimestamp();
         send(position);
     }
 

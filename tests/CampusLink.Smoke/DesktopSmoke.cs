@@ -60,7 +60,12 @@ internal static class DesktopSmoke
         if (!restored.SequenceEqual(source)) throw new IOException("Lossless desktop region changed the source pixels.");
         Invalid(()=> (lossless with { Region=small with { RegionWidth=127 } }).DecodeLossless(new byte[127*64*4]));
 
-        Console.WriteLine("PASS desktop frame bounds, delta sequence, fragmentation, lossless pixels and input validation");
+        const string composed="中文输入测试：CampusLink，𠮷";
+        if (DesktopText.Encode(composed) is not { } utf8 || DesktopText.Read(utf8)!=composed ||
+            DesktopText.Read([0xc0,0xaf]) is not null || DesktopText.Encode("\t\r\n") is not null ||
+            DesktopText.Encode(new string('文',DesktopText.MaxCharacters+1)) is not null)
+            throw new IOException("IME Unicode text encoding or validation failed.");
+        Console.WriteLine("PASS desktop frame bounds, delta sequence, fragmentation, lossless pixels, input and IME text validation");
     }
 
     internal static async Task NativeAsync(string root,CancellationToken token)
@@ -75,6 +80,7 @@ internal static class DesktopSmoke
         var left=filesA.Desktop ?? throw new IOException("Host did not advertise its extra channel.");
         var right=filesB.Desktop ?? throw new IOException("Guest did not advertise its extra channel.");
         await Task.WhenAll(left.WaitReadyAsync(token),right.WaitReadyAsync(token));
+        if (!left.SupportsTextInput || !right.SupportsTextInput) throw new IOException("IME text capability was not negotiated.");
 
         var id=Guid.NewGuid();
         var received=new TaskCompletionSource<BrowserIncoming>(TaskCreationOptions.RunContinuationsAsynchronously);

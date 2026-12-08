@@ -45,7 +45,7 @@ internal sealed class DesktopCapture : IDisposable
         catch { ReleaseSurface(); throw; }
     }
 
-    internal unsafe DesktopFrame? Capture(int sequence, int quality, DesktopDuplication? gpu)
+    internal unsafe DesktopFrame? Capture(int sequence, int quality, DesktopDuplication? gpu,bool highRefresh)
     {
         if (gpu is null) CopyGdi();
         else if (!gpu.Copy(pixels,width,height,first)) return null;
@@ -54,7 +54,7 @@ internal sealed class DesktopCapture : IDisposable
         if (!region.Valid) return null;
 
         DesktopPixels format=DesktopPixels.Jpeg;
-        if (CompressDesktop(current,region))
+        if (CompressDesktop(current,region,highRefresh))
         {
             format=DesktopPixels.LosslessBgr32;
         }
@@ -91,7 +91,7 @@ internal sealed class DesktopCapture : IDisposable
 
     // Flat colors and text compress well without chroma subsampling; use JPEG for photos and motion
     // with many color transitions. Reject a lossless result that would consume too much of the queue.
-    private bool CompressDesktop(ReadOnlySpan<byte> bytes,DesktopRegion region)
+    private bool CompressDesktop(ReadOnlySpan<byte> bytes,DesktopRegion region,bool highRefresh)
     {
         var words=MemoryMarshal.Cast<byte,uint>(bytes);
         int same=0, tested=0;
@@ -104,7 +104,7 @@ internal sealed class DesktopCapture : IDisposable
             }
         if (tested==0 || same*5<tested*4) return false;
         encoded.SetLength(0);
-        using (var compressed=new ZLibStream(encoded,region.Full ? CompressionLevel.Fastest : CompressionLevel.Optimal,leaveOpen:true))
+        using (var compressed=new ZLibStream(encoded,region.Full || highRefresh && region.RegionWidth*region.RegionHeight<=180_000 ? CompressionLevel.Fastest : CompressionLevel.Optimal,leaveOpen:true))
         {
             if (region.Full) compressed.Write(bytes);
             else for (int y=region.Y; y<region.Y+region.RegionHeight; y++)

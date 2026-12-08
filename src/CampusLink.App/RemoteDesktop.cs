@@ -73,7 +73,7 @@ internal sealed class RemoteDesktop : IDisposable
         }
         if (peer.Wire.Closed.IsCancellationRequested) { notify("远程桌面通道已断开，请重新配对。"); return; }
         var s=session=new(peer,Guid.NewGuid(),Phase.Requesting);
-        var viewer=new DesktopViewer(main,peer.Name,input=>SendInput(s,input),()=>End(s,close:false));
+        var viewer=new DesktopViewer(main,peer.Name,input=>SendInput(s,input),text=>SendText(s,text),()=>End(s,close:false));
         s.Window=s.Viewer=viewer;
         viewer.Show();
         _=Watch(s);
@@ -160,6 +160,14 @@ internal sealed class RemoteDesktop : IDisposable
                         if (s.Phase!=Phase.Hosting || !s.Control || !DesktopInput.TryRead(body.Span,out var input)) continue;
                         await main.Dispatcher.InvokeAsync(() => ApplyInput(s,input),DispatcherPriority.Input);
                     }
+                    else if (kind==DesktopMessage.InputText)
+                    {
+                        if (s.Phase!=Phase.Hosting || !s.Control || DesktopText.Read(body.Span) is not { } text) continue;
+                        await main.Dispatcher.InvokeAsync(() =>
+                        {
+                            if (CanApplyInput(s)) s.Input?.TypeText(text);
+                        },DispatcherPriority.Input);
+                    }
                     else await main.Dispatcher.InvokeAsync(()=>Signal(s,kind,body),DispatcherPriority.Input);
                 }
                 catch (Exception ex) when (ex is IOException or InvalidDataException or ArgumentException or NotSupportedException or InvalidOperationException or ExternalException)
@@ -201,7 +209,7 @@ internal sealed class RemoteDesktop : IDisposable
                 if (session!=s || s.Peer.Wire.Closed.IsCancellationRequested || s.Viewer is null) return false;
                 s.Viewer.ShowFrame(region,pixels);
                 return true;
-            },DispatcherPriority.Render);
+            },DispatcherPriority.Input);
             if (drawn) DesktopPresentation.Acknowledge(s.Peer.Wire,s.Id,frame.Sequence);
         }
         finally { ArrayPool<byte>.Shared.Return(pixels); }
@@ -209,10 +217,15 @@ internal sealed class RemoteDesktop : IDisposable
 
     private void ApplyInput(Session s,DesktopInput input)
     {
-        if (session!=s || s.Phase!=Phase.Hosting || !s.Control || s.Peer.Wire.Closed.IsCancellationRequested) return;
-        if (!DesktopInputTarget.IsInteractiveDesktop())
-        { End(s,"Windows 已锁定或切换到安全桌面，共享已停止。"); return; }
-        s.Input?.Apply(input);
+        if (CanApplyInput(s)) s.Input?.Apply(input);
+    }
+
+    private bool CanApplyInput(Session s)
+    {
+        if (session!=s || s.Phase!=Phase.Hosting || !s.Control || s.Peer.Wire.Closed.IsCancellationRequested) return false;
+        if (DesktopInputTarget.IsInteractiveDesktop()) return true;
+        End(s,"Windows 已锁定或切换到安全桌面，共享已停止。");
+        return false;
     }
 
     private void Signal(Session s, DesktopMessage kind, ReadOnlyMemory<byte> body)
@@ -223,7 +236,7 @@ internal sealed class RemoteDesktop : IDisposable
             s.Control=body.Span[0]==1;
             Interlocked.Exchange(ref s.LastHeard,Stopwatch.GetTimestamp());
             s.Phase=Phase.Viewing;
-            s.Viewer?.Accepted(s.Peer.Name,s.Control);
+            s.Viewer?.Accepted(s.Peer.Name,s.Control,s.Peer.Wire.SupportsTextInput);
         }
         else if (kind==DesktopMessage.Decline && s.Phase==Phase.Requesting && body.IsEmpty)
             End(s,"对方未同意或正在协助其他设备。",send:false);
@@ -274,11 +287,18 @@ internal sealed class RemoteDesktop : IDisposable
     {
         if (session!=s || s.Phase!=Phase.Approval || s.Window is not { } window) return;
         if (!DesktopInputTarget.IsInteractiveDesktop()) { End(s,"当前桌面不可共享。",decline:true); return; }
+        string? shortcut=null;
         if (allow)
         {
             s.Source=HwndSource.FromHwnd(new WindowInteropHelper(window).Handle);
-            if (s.Source is null || !RegisterHotKey(s.Source.Handle,StopHotkey,0x4003,0x1b))
-            { End(s,"无法注册 Ctrl+Alt+Esc，未开启共享。请关闭占用快捷键的程序后重试。",decline:true); return; }
+            if (s.Source is not null)
+            {
+                foreach ((uint modifiers,uint key,string name) in new (uint,uint,string)[]
+                    { (0x4003,0x1b,"Ctrl+Alt+Esc"), (0x4003,0x7b,"Ctrl+Alt+F12"), (0x4006,0x7a,"Ctrl+Shift+F11") })
+                    if (RegisterHotKey(s.Source.Handle,StopHotkey,modifiers,key)) { shortcut=name; break; }
+            }
+            if (s.Source is null || shortcut is null)
+            { End(s,"无法注册停止快捷键，未开启共享。请关闭占用快捷键的程序后重试。",decline:true); return; }
             s.Hotkey=true;
             s.Source.AddHook((IntPtr _,int msg,IntPtr wp,IntPtr lp,ref bool handled)=>
             {
@@ -292,7 +312,7 @@ internal sealed class RemoteDesktop : IDisposable
         window.Title = "正在共享 · CampusLink";
         // Keep the active sharing window discoverable even when the main window is hidden.
         Heading(body,allow ? "正在共享屏幕 · 键鼠已授权" : "正在共享屏幕 · 仅观看");
-        Caption(body,"「"+s.Peer.Name+"」正在观看。"+(allow ? "按 Ctrl+Alt+Esc 立即停止。" : ""));
+        Caption(body,"「"+s.Peer.Name+"」正在观看。"+(shortcut is not null ? $"按 {shortcut} 立即停止。" : ""));
         ActionButton(Buttons(body),"结束共享",()=>End(s),primary:true);
         window.SizeToContent=SizeToContent.WidthAndHeight;
         window.Left=SystemParameters.WorkArea.Right-466;
@@ -365,6 +385,11 @@ internal sealed class RemoteDesktop : IDisposable
         }
         Send(s,DesktopMessage.Input,input.Encode());
     }
+
+    private bool SendText(Session s,string text) =>
+        session==s && s.Phase==Phase.Viewing && s.Control && s.Peer.Wire.SupportsTextInput &&
+        s.Peer.Wire.BufferedBytes<=96*1024 && DesktopText.Encode(text) is { } payload &&
+        Send(s,DesktopMessage.InputText,payload);
 
     private bool Send(Session s,DesktopMessage kind,ReadOnlySpan<byte> data=default)
     {

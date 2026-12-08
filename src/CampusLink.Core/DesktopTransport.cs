@@ -24,6 +24,7 @@ public sealed class DesktopTransport
     }
 
     public CancellationToken Closed { get; }
+    public bool SupportsTextInput { get; internal set; }
     public Task WaitReadyAsync(CancellationToken ct) => ready.Task.WaitAsync(TimeSpan.FromSeconds(8), ct);
     public IAsyncEnumerable<byte[]> ReadAsync(CancellationToken ct) => inbox.Reader.ReadAllAsync(ct);
     public int BufferedBytes => ready.Task.IsCompletedSuccessfully && !Closed.IsCancellationRequested &&

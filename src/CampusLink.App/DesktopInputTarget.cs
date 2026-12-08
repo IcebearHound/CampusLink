@@ -58,6 +58,21 @@ internal sealed class DesktopInputTarget(Drawing.Rectangle monitor)
         }
     }
 
+    internal void TypeText(string text)
+    {
+        if (!ForegroundOnSharedMonitor()) return;
+        var inputs=new NativeInput[text.Length*2];
+        for (int i=0;i<text.Length;i++)
+        {
+            inputs[2*i]=Unicode(text[i],4);
+            inputs[2*i+1]=Unicode(text[i],6);
+        }
+        Submit(inputs);
+    }
+
+    private static NativeInput Unicode(char unit,uint flags) =>
+        new() { Type=1,Union=new() { Key=new() { Scan=unit,Flags=flags } } };
+
     public void Release()
     {
         if (keys.Count + buttons.Count == 0) return;
