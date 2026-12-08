@@ -62,16 +62,10 @@
             <button type="button" class="pair-option" id="join-open"><span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-enter"/></svg></span><span class="option-copy"><strong>加入配对</strong><small>输入对方的配对码，或粘贴链接</small></span><svg class="icon option-arrow" aria-hidden="true"><use href="#i-arrow"/></svg></button>
           </div>
           <div class="pair-meta">
+            <label class="pair-more"><input id="allow-more" type="checkbox"> 允许更多设备加入</label>
             <button type="button" id="manual-open" class="flat"><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg>离线配对</button>
             <label class="device-name">本机名称<input id="name" maxlength="48" autocomplete="off" autocapitalize="off"></label>
           </div>
-        </div>
-        <div class="room-section" id="room-entry">
-          <div class="room-heading"><h3>多设备房间</h3><button id="room-create" type="button" class="flat">创建房间</button></div>
-          <form id="room-join" class="room-join">
-            <input id="room-input" aria-label="房间码或房间链接" maxlength="512" placeholder="房间码或房间链接" autocomplete="off">
-            <button type="submit">加入房间</button>
-          </form>
         </div>
         <div class="room-section" id="room-active" hidden>
           <div class="room-heading"><h3>多设备房间</h3><button id="room-leave" type="button" class="flat">离开房间</button></div>

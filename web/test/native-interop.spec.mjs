@@ -46,10 +46,11 @@ test("Windows native room sends directly to two browsers and receives a reply",a
     const code=await native.wait("CODE ");
     const [a,b]=await Promise.all(contexts.map(async (ctx,i)=>{
       const page=await ctx.newPage();
-      await page.goto(new URL("#room="+code,baseURL).href);
-      await expect(page.locator("#room-input")).toHaveValue(code);
+      await page.goto(baseURL);
       await page.locator("#name").fill("网页"+i);
-      await page.getByRole("button",{name:"加入房间",exact:true}).click();
+      await page.evaluate(code=>location.hash="room="+code,code);
+      await expect(page.locator("#code")).toHaveValue(new URL("#room="+code,baseURL).href);
+      await page.locator("#join-form button[type=submit]").click();
       return page;
     }));
     await native.wait("READY");

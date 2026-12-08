@@ -4,7 +4,7 @@ using System.IO.Compression;
 
 namespace CampusLink.Core;
 
-public enum DesktopMessage : byte { Request = 1, Accept, Decline, End, Pulse, Frame, Pixels, Presented, Input, Cursor, InputText }
+public enum DesktopMessage : byte { Request = 1, Accept, Decline, End, Pulse, Frame, Pixels, Presented, Input, Cursor, InputText, Probe, ProbeReply, Features, WorkspaceList, WorkspaceEntries, WorkspaceGet }
 public enum DesktopPixels : byte { Jpeg, LosslessBgr32 }
 public enum DesktopInputKind : byte { Move, MouseDown, MouseUp, Wheel, KeyDown, KeyUp, ReleaseAll }
 
@@ -64,7 +64,7 @@ public static class DesktopProtocol
     {
         kind = 0;
         session = default;
-        if (packet.Length < HeaderSize || packet[0] is < (byte)DesktopMessage.Request or > (byte)DesktopMessage.InputText) return false;
+        if (packet.Length < HeaderSize || packet[0] is < (byte)DesktopMessage.Request or > (byte)DesktopMessage.WorkspaceGet) return false;
         kind = (DesktopMessage)packet[0];
         session = new Guid(packet.Slice(1,16));
         return session != Guid.Empty;

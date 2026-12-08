@@ -1,10 +1,7 @@
 .room-section { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
-.room-heading,.room-invite,.room-join { display:flex; align-items:center; gap:8px; }
+.room-heading,.room-invite { display:flex; align-items:center; gap:8px; }
 .room-heading { justify-content:space-between; }
 .room-heading h3,.room-section p { margin:0; }
-.room-join { margin-top:6px; }
-.room-join input { min-width:0; flex:1; }
-.room-join button { flex-shrink:0; }
 .room-invite { margin-top:12px; flex-wrap:wrap; }
 .room-invite img { padding:4px; background:white; border-radius:8px; }
 .room-invite span,.room-invite strong,.room-recipient select { display:block; }
@@ -189,6 +186,9 @@ button .icon, .action-link .icon { width: 16px; height: 16px; }
 .option-copy small { color: var(--soft); font-size: .83rem; font-weight: 520; }
 .option-arrow { width: 18px; height: 18px; color: var(--accent); }
 .pair-meta { display: flex; align-items: center; justify-content: space-between; gap: 9px; margin-top: 12px; }
+.pair-more { display: inline-flex; gap: 6px; align-items: center; flex: none; font-size: .8rem; }
+.pair-more input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+.pair-meta { flex-wrap: wrap; }
 .pair-meta .flat { padding-inline: 5px; flex: none; }
 .pair-meta .icon, .dialog-actions .icon, #copy-manual .icon { width: 17px; height: 17px; }
 .device-name { display: flex; align-items: center; gap: 7px; min-width: 0; font-size: .78rem; white-space: nowrap; }

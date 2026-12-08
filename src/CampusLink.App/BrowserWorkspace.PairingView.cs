@@ -11,6 +11,7 @@ internal sealed partial class BrowserWorkspace
 {
     private readonly TextBox device = new() { MaxLength = 48, Width = 165 };
     private readonly StackPanel choices = new();
+    private readonly CheckBox allowMore = new() { Content="允许更多设备加入", Margin=new(0,3,0,6) };
     private readonly StackPanel currentPair = new();
     private readonly TextBlock currentPeer = new();
     private readonly Button disconnectButton = new();
@@ -44,8 +45,9 @@ internal sealed partial class BrowserWorkspace
         pair.Children.Add(header);
         pair.Children.Add(choices);
 
-        PairChoice("qr","创建配对","让对方扫码，或分享配对码和链接", async () => await Cloud(true),true);
+        PairChoice("qr","创建配对","让对方扫码，或分享配对码和链接", async () => { if (allowMore.IsChecked==true) await StartRoom(null); else await Cloud(true); },true);
         PairChoice("enter","加入配对","输入对方的配对码，或粘贴链接",OpenJoin);
+        choices.Children.Add(allowMore);
         var footer = new DockPanel { Margin = new(0,9,0,0), LastChildFill=false };
         choices.Children.Add(footer);
         var identity = new StackPanel { Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Center };
@@ -60,7 +62,7 @@ internal sealed partial class BrowserWorkspace
         var offline = DialogButton(footer,"离线配对","link",async () => await ManualOffer());
         offline.SetResourceReference(FrameworkElement.StyleProperty,"Quiet");
 
-        AddRoomControls(choices,pair);
+        AddRoomDetails(pair);
         pair.Children.Add(currentPair);
         var online = new DockPanel { LastChildFill = true };
         currentPair.Children.Add(online);

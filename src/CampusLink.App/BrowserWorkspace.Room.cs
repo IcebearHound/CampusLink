@@ -7,8 +7,7 @@ namespace CampusLink.App;
 
 internal sealed partial class BrowserWorkspace
 {
-    private readonly MeshPairing meshApi = new(new Uri(BrowserPairing.DefaultService));
-    private readonly TextBox roomInput = new() { MaxLength=512,MinWidth=180 };
+    private readonly MeshPairing meshApi;
     private readonly StackPanel roomPanel = new(), roomMembers = new(), roomInvite = new();
     private readonly TextBlock roomNotice = new() { TextWrapping=TextWrapping.Wrap };
     private readonly Dictionary<BrowserIncoming,(BrowserTransfers Engine,string Name)> roomOffers = [];
@@ -49,15 +48,8 @@ internal sealed partial class BrowserWorkspace
     internal object? RoomIdentity => room;
     private IEnumerable<RoomPeer> ReadyRoomPeers => room?.Peers.Values.Where(p=>!p.Ended && p.Engine.Peer is not null) ?? [];
 
-    private void AddRoomControls(Panel choicesPanel,Panel pairCard)
+    private void AddRoomDetails(Panel pairCard)
     {
-        Caption(choicesPanel,"多设备房间 · 任意两台设备可直接互传");
-        var bar=Actions(choicesPanel);
-        AutomationProperties.SetName(roomInput,"房间码或房间链接");
-        roomInput.Margin=new(0,0,6,4);
-        bar.Children.Add(roomInput);
-        Button(bar,"加入房间",JoinRoom,"enter");
-        Button(bar,"创建房间",()=>StartRoom(null),"qr");
         pairCard.Children.Add(roomPanel);
         roomPanel.Children.Add(MainWindow.CardHeading("多设备房间","link"));
         roomPanel.Children.Add(roomNotice);
@@ -69,17 +61,10 @@ internal sealed partial class BrowserWorkspace
         Show(roomPanel,false);
     }
 
-    private async Task JoinRoom()
-    {
-        var value=roomInput.Text.Trim();
-        if (Uri.TryCreate(value,UriKind.Absolute,out var link) && link.Fragment.StartsWith("#room=",StringComparison.Ordinal)) value=link.Fragment[6..];
-        try { await StartRoom(PairingTarget.NormalizeCode(value)); }
-        catch (FormatException) { main.ToastMessage("请输入 8 位房间码，或粘贴房间邀请链接。"); }
-    }
-
     private async Task StartRoom(string? code)
     {
         if (SessionBusy) return;
+        CancelRecovery();
         var current=room=new Room();
         var ct=current.Lifetime.Token;
         roomNotice.Text="正在连接房间服务…";
@@ -132,7 +117,7 @@ internal sealed partial class BrowserWorkspace
                         // Room transfers are opt-in, even when the one-to-one workspace auto-receives.
                         var engine=new BrowserTransfers(cache.LegacyWebRoot,
                             kind=>TransferCache.NewPayload(cache.Root(kind!="file"),TransferCache.PartialName),
-                            main.SharedFiles,autoAccept:false,clipboardEnabled:false);
+                            main.SharedFiles,autoAccept:false);
                         p=new RoomPeer(member,engine);
                         var owner=p;
                         engine.IncomingChanged+=row=>main.Dispatcher.InvokeAsync(()=>{
@@ -237,7 +222,13 @@ internal sealed partial class BrowserWorkspace
             await meshApi.ConnectPeerAsync(current.Ticket!,p.Member.Id,rtc,offer,p.Answer.Task,ct);
             await p.Engine.AttachAsync(rtc,ct);
             if (p.Ended || room!=current) return;
-            p.Desktop=desktop.Track(p.Engine.Desktop,p.Member.Name);
+            p.Desktop=desktop.Track(p.Engine.Desktop,p.Member.Name,rtc.AddressFamilyLabel,p.Engine.Clipboard,offerFile:path=>SendToRoomPeers([main.SharedFiles.BrowseFile(path)],[p]));
+            if (p.Engine.Clipboard is { } binding)
+            {
+                binding.Changed+=()=>main.Dispatcher.InvokeAsync(()=> { if (!closed) main.RefreshClipboardBinding(); });
+                binding.Received+=(revision,kind,bytes)=>main.Dispatcher.InvokeAsync(
+                    ()=>main.ApplyBoundClipboard(binding,revision,kind,bytes,p.Member.Name));
+            }
             var family=rtc.AddressFamilyLabel();
             p.State=family is null ? "已直连" : family+" 直连";
         }
@@ -314,6 +305,11 @@ internal sealed partial class BrowserWorkspace
         recipients.SelectionChanged+=(_,_)=>send.IsEnabled=recipients.SelectedIndex>0;
         if (picker.ShowDialog()!=true || room!=current) return;
         var targets=recipients.SelectedIndex==1 ? peers : [peers[recipients.SelectedIndex-2]];
+        await SendToRoomPeers(sources,targets);
+    }
+
+    private async Task SendToRoomPeers(IReadOnlyList<Source> sources,RoomPeer[] targets)
+    {
         if (main.CacheCleaning) { main.ToastMessage("文件尚未发送，请稍后重试。"); return; }
         var errors = new List<string>();
         await Task.WhenAll(targets.Select(async peer =>

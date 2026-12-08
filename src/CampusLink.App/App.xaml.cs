@@ -210,9 +210,35 @@ public partial class App : Application
         main.Activate();
     }
 
+    private bool remoteViewFocused, restoreWidgetAfterRemote;
+
+    internal void SetRemoteViewFocus(bool active)
+    {
+        if (remoteViewFocused==active) return;
+        remoteViewFocused=active;
+        if (active)
+        {
+            restoreWidgetAfterRemote=widget?.IsVisible==true && !dragReveal;
+            KeepWidgetAfterDrop();
+            widget?.Hide();
+        }
+        else
+        {
+            if (restoreWidgetAfterRemote && !Quitting && widget is not null)
+            {
+                bool activation=widget.ShowActivated;
+                widget.ShowActivated=false;
+                widget.Show();
+                widget.ShowActivated=activation;
+                widget.SurfaceWithoutFocus();
+            }
+            restoreWidgetAfterRemote=false;
+        }
+    }
+
     internal void ShowWidget()
     {
-        if (state is null || main is null) return;
+        if (remoteViewFocused || state is null || main is null) return;
         widget ??= new(state, main);
         KeepWidgetAfterDrop();
         widget.Show();
@@ -238,7 +264,7 @@ public partial class App : Application
             KeepWidgetAfterDrop();
             return;
         }
-        if (Quitting || state is null || main is null || main is { GuideVisible: true, IsVisible: true, WindowState: not WindowState.Minimized }) return;
+        if (remoteViewFocused || Quitting || state is null || main is null || main is { GuideVisible: true, IsVisible: true, WindowState: not WindowState.Minimized }) return;
         widget ??= new(state, main);
         dragLift = true;
         dragReveal = !widget.IsVisible;
@@ -255,7 +281,7 @@ public partial class App : Application
 
     private void FileReceived(HistoryEntry file)
     {
-        if (Quitting || state?.WidgetOnReceive != true || main is null) return;
+        if (remoteViewFocused || Quitting || state?.WidgetOnReceive != true || main is null) return;
         widget ??= new(state, main);
         KeepWidgetAfterDrop();
         if (!widget.IsVisible) widget.PresentAtCorner(dragging:false);

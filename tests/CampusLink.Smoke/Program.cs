@@ -126,6 +126,7 @@ static void TestPairingInputs()
     var reply=(offer with { Type="answer" }).Link();
     Check(PairingTarget.Parse(" o123-abcd ") is { Kind:PairingTargetKind.Code, Code:"0123ABCD" } &&
         PairingTarget.Parse($"发给你：[配对]({url})") is { Link.Fragment:"#code=0123ABCD" } &&
+        PairingTarget.Parse(WebInvitationLink.Workspace+"#room=0123ABCD") is { Link.Fragment:"#room=0123ABCD" } &&
         BrowserInvitation.Parse(PairingTarget.Parse(reply).Link!)==(offer with { Type="answer" }),
         "one WebRTC pairing field accepts short codes, chat links and offline replies");
     var compatible=offer.Link(compatible:true);

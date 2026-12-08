@@ -27,8 +27,9 @@ internal static class KnownSettingsProbe
             store.Remember(peer);
             if (store.Find(peer.Mailbox)?.AutoConnect!=false) throw new IOException("Automatic admission was enabled before consent.");
             store.AllowAutomatic(peer.Mailbox,true);
+            store.SetWakeLogin(peer.Mailbox,true);
             var restarted=new KnownDevicesStore(receiver);
-            if (store.Mailbox!=restarted.Mailbox || restarted.Find(peer.Mailbox) is not {AutoConnect:true} saved ||
+            if (store.Mailbox!=restarted.Mailbox || restarted.Find(peer.Mailbox) is not {AutoConnect:true, WakeLogin:true} saved ||
                 saved.Device.Name!=peer.Name || saved.Device.RdpPort!=3390 || saved.Device.Networks.Single()!=peer.Networks.Single())
                 throw new IOException("Restart lost the approved peer identity or automatically learned remote-access information.");
 
@@ -43,8 +44,8 @@ internal static class KnownSettingsProbe
             var selection=Find<ComboBox>(dialog).Single(c=>c.IsVisible);
             if (selection.SelectedItem is not RememberedDevice selected || selected.Device.Mailbox!=peer.Mailbox ||
                 Find<TextBox>(dialog).Any(t=>t.IsVisible) ||
-                !Find<Button>(dialog).Any(p=>p.IsVisible && p.IsEnabled && (string)p.Content=="唤醒") ||
-                !Find<Button>(dialog).Any(p=>p.IsVisible && p.IsEnabled && (string)p.Content=="Windows 登录"))
+                !Find<Button>(dialog).Any(p=>p.IsVisible && p.IsEnabled && (string)p.Content=="唤醒并登录") ||
+                Find<Button>(dialog).Any(p=>p.IsVisible && (string)p.Content=="Windows 登录"))
                 throw new IOException("The selected known device did not offer remote actions without asking for technical fields.");
             if (capture is not null)
             {

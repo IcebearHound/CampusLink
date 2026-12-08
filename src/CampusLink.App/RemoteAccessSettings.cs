@@ -17,6 +17,8 @@ internal sealed class RemoteAccessSettings
     private readonly ComboBox saved=new() { MinWidth=190,Margin=new(0,6,0,7),DisplayMemberPath=nameof(RemoteComputer.Name) };
     private readonly TextBox name=new() { MaxLength=48 }, host=new() { MaxLength=253 }, mac=new() { MaxLength=23 };
     private readonly StackPanel trusted=new();
+    private readonly CheckBox manualLogin=new() { Content="唤醒后进入 Windows 登录" };
+    private readonly CancellationTokenSource lifetime=new();
     private readonly TextBlock status=new() { TextWrapping=TextWrapping.Wrap,Margin=new(0,8,0,0) };
     private List<RemoteComputer> computers=[];
     private bool waking,loaded=true;
@@ -41,6 +43,7 @@ internal sealed class RemoteAccessSettings
         window.SetResourceReference(Window.ForegroundProperty,"Ink");
         window.SetResourceReference(Window.FontFamilyProperty,"BodyFont");
 
+        window.Closed+=(_,_)=>lifetime.Cancel();
         AddHistory(body,window);
         var manual=new StackPanel {Margin=new(0,7,0,0)};
         body.Children.Add(new Expander {Header="高级 · 手动配置",Content=manual,Margin=new(0,14,0,18)});
@@ -51,11 +54,13 @@ internal sealed class RemoteAccessSettings
         Field(body,name,"名称");
         Field(body,host,"远程桌面地址（电脑名、IP，可带端口）");
         Field(body,mac,"唤醒网卡 MAC 地址");
+        body.Children.Add(manualLogin);
         body.Children.Add(status);
         var actions=new WrapPanel { Margin=new(0,7,0,16) };
         body.Children.Add(actions);
-        Add(actions,"Windows 登录",StartRemote,"Primary");
-        Add(actions,"唤醒",Wake);
+        var wakeAction=Add(actions,"唤醒",Wake,"Primary");
+        manualLogin.Checked+=(_,_)=>wakeAction.Content="唤醒并登录";
+        manualLogin.Unchecked+=(_,_)=>wakeAction.Content="唤醒";
         Add(actions,"保存",SaveComputer);
         Add(actions,"新增",()=> { saved.SelectedIndex=-1; name.Clear(); host.Clear(); mac.Clear(); name.Focus(); },"Quiet");
         Add(actions,"移除",RemoveComputer,"Quiet");
@@ -108,32 +113,29 @@ internal sealed class RemoteAccessSettings
                 using var ct=new CancellationTokenSource(TimeSpan.FromSeconds(3));
                 await LocalWake.WakeKnownAsync(selected.Device.Networks,ct.Token);
                 detail.Text="已向目标网卡发出唤醒信号。等电脑上线后再连接。";
+                if (selected.WakeLogin && selected.Device.RdpPort>0)
+                {
+                    string target=LocalWake.NearbyAddress(selected.Device.Networks)?.ToString() ?? selected.Device.Computer;
+                    if (target.Length>0)
+                    {
+                        if (selected.Device.RdpPort!=3389) target+=":"+selected.Device.RdpPort;
+                        detail.Text=await OpenWhenReady(target);
+                    }
+                }
             }
             catch (Exception ex) when (ex is IOException or OperationCanceledException or System.Net.NetworkInformation.NetworkInformationException)
             { detail.Text=ex is IOException ? ex.Message : "目前无法发送唤醒信号。"; }
             finally { waking=false; }
         });
-        var login=Add(row,"Windows 登录",()=>{
-            if (devices.SelectedItem is not RememberedDevice selected || selected.Device.RdpPort<=0) return;
-            try
-            {
-                var info=selected.Device;
-                string target=LocalWake.NearbyAddress(info.Networks)?.ToString() ?? info.Computer;
-                if (target.Length==0) { detail.Text="尚未得到可用登录地址。请接入相同局域网并重新连接。"; return; }
-                if (info.RdpPort!=3389) target+=":"+info.RdpPort;
-                detail.Text=OpenWindowsLogin(target);
-            }
-            catch (System.Net.NetworkInformation.NetworkInformationException)
-            { detail.Text="无法读取当前网络。请检查局域网或 VPN。"; }
-        });
         void Refresh()
         {
-            var selected=(devices.SelectedItem as RememberedDevice)?.Device;
+            var selected=devices.SelectedItem as RememberedDevice;
             connect.IsEnabled=selected is not null && reconnect is not null;
-            wake.IsEnabled=selected?.Networks.Length>0;
-            login.IsEnabled=selected?.RdpPort>0;
-            detail.Text=selected?.RdpPort>0 ? "唤醒需同一局域网；Windows 登录需局域网或可信 VPN。" :
-                "上次连接时未检测到 Windows 远程桌面。若目标支持，开启后连接一次即可刷新。";
+            wake.IsEnabled=selected?.Device.Networks.Length>0;
+            var logon=selected?.WakeLogin==true && selected.Device.RdpPort>0;
+            wake.Content=logon ? "唤醒并登录" : "唤醒";
+            detail.Text=logon ? "目标上线后，Windows 会要求输入它的账户和密码。" :
+                "唤醒需要同一局域网。要唤醒后登录，请先在目标电脑开启 Windows 远程桌面，并在协助授权里勾选该选项。";
         }
         devices.SelectionChanged+=(_,_)=>Refresh();
         Refresh();
@@ -167,25 +169,46 @@ internal sealed class RemoteAccessSettings
     private async void Wake()
     {
         if (waking) return;
-        if (!LocalWake.TryMac(mac.Text,out _))
+        bool canWake=LocalWake.TryMac(mac.Text,out _);
+        if (!canWake && manualLogin.IsChecked!=true)
         { status.Text="请输入目标电脑网卡的 MAC 地址。"; mac.Focus(); return; }
         waking=true;
         try
         {
             using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(3));
-            await LocalWake.SendAsync(mac.Text,timeout.Token);
-            status.Text="唤醒信号已发出。等待目标电脑上线后再登录。";
+            if (canWake)
+            {
+                await LocalWake.SendAsync(mac.Text,timeout.Token);
+                status.Text="唤醒信号已发出，等待目标电脑上线。";
+            }
+            if (manualLogin.IsChecked==true) status.Text=await OpenWhenReady(host.Text);
         }
         catch (Exception ex) when (ex is IOException or OperationCanceledException)
         { status.Text=ex is IOException ? ex.Message : "发送唤醒信号超时。"; }
         finally { waking=false; }
     }
 
-    private void StartRemote()
+    private async Task<string> OpenWhenReady(string input)
     {
-        if (!TryAddress(host.Text,out var target))
-        { status.Text="请填写有效的 Windows 远程桌面地址。"; host.Focus(); return; }
-        status.Text=OpenWindowsLogin(target);
+        if (!TryAddress(input,out var target) || !Uri.TryCreate("rdp://"+target,UriKind.Absolute,out var uri))
+            return "没有有效的 Windows 登录地址。";
+        using var timeout=CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(40));
+        while (!timeout.IsCancellationRequested)
+        {
+            try
+            {
+                using var socket=new System.Net.Sockets.TcpClient();
+                using var probe=CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
+                probe.CancelAfter(TimeSpan.FromSeconds(2));
+                await socket.ConnectAsync(uri.DnsSafeHost,uri.Port>0 ? uri.Port : 3389,probe.Token);
+                if (!timeout.IsCancellationRequested) return OpenWindowsLogin(target);
+            }
+            catch (Exception ex) when (ex is System.Net.Sockets.SocketException or OperationCanceledException) { }
+            try { await Task.Delay(1000,timeout.Token); }
+            catch (OperationCanceledException) { break; }
+        }
+        return "目标的 Windows 登录尚不可用。请检查网络和远程桌面设置。";
     }
 
     private static string OpenWindowsLogin(string input)
@@ -195,6 +218,7 @@ internal sealed class RemoteAccessSettings
         {
             var start=new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,"mstsc.exe")) {UseShellExecute=false};
             start.ArgumentList.Add("/v:"+target);
+            start.ArgumentList.Add("/prompt");
             using var launched=Process.Start(start);
             return "请在 Windows 远程桌面窗口完成登录。";
         }

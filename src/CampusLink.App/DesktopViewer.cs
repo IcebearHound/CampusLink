@@ -1,10 +1,10 @@
 using System.Diagnostics;
-using System.Globalization;
 using System.Windows.Automation;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 using System.Windows.Threading;
+using CampusLink.UI;
 
 namespace CampusLink.App;
 
@@ -20,6 +20,17 @@ internal sealed class DesktopViewer : Window
         TextWrapping = TextWrapping.Wrap, Margin = new(26), IsHitTestVisible = false };
     private readonly TextBlock label = new(), stream = new();
     private readonly Button full, close, textButton;
+    private readonly TextBlock stats = new(), filesState = new() { TextWrapping=TextWrapping.Wrap };
+    private readonly Border hud;
+    private readonly Border fileDock;
+    private readonly Button fileButton, fileUp, takeFile, clipboardButton;
+    private readonly ListBox targetFiles = new() { BorderThickness=new(0) };
+    private readonly Action<string> listFiles, getFile;
+    private readonly Action<bool> syncClipboard;
+    private string folder="", route="正在连接";
+    private double? measuredLatency, measuredFps;
+    private long lastLatency;
+    private bool clipboardOn;
     private readonly TextBox textInput = new() { MaxLength=DesktopText.MaxCharacters, FontSize=16, MinWidth=190 };
     private readonly DockPanel textPanel = new() { Margin=new(14,0,14,9),Visibility=Visibility.Collapsed };
     private readonly TextBlock textHint = new() { TextWrapping=TextWrapping.Wrap };
@@ -35,9 +46,13 @@ internal sealed class DesktopViewer : Window
     private WindowState prior;
     private readonly System.Windows.Shapes.Path arrow;
 
-    internal DesktopViewer(Window main, string device, Action<DesktopInput> send, Func<string,bool> sendText, Action stop)
+    internal DesktopViewer(Window main, string device, Action<DesktopInput> send, Func<string,bool> sendText, Action stop,
+        Action<string> listFiles,Action<string> getFile,Action<bool> syncClipboard)
     {
         this.send = send;
+        this.listFiles=listFiles;
+        this.getFile=getFile;
+        this.syncClipboard=syncClipboard;
         Title = "远程桌面 · " + device;
         Icon = main.Icon;
         Width = 1080; Height = 720; MinWidth = 530; MinHeight = 340;
@@ -50,12 +65,10 @@ internal sealed class DesktopViewer : Window
 
         var root = new DockPanel();
         root.SetResourceReference(Panel.BackgroundProperty,"Panel");
-        var bar = new DockPanel { Margin = new(14,9,14,9) };
+        var bar = new StackPanel { Margin = new(14,10,14,8) };
         DockPanel.SetDock(bar,Dock.Top);
         root.Children.Add(bar);
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        DockPanel.SetDock(buttons,Dock.Right);
-        bar.Children.Add(buttons);
+        var buttons = new WrapPanel { Margin=new(0,7,0,0) };
         full = new Button { Content = "全屏", IsEnabled = false, Margin = new(0,0,7,0) };
         full.Click += (_,_) => ToggleFullscreen();
         textButton=new Button { Content="输入文字…",Visibility=Visibility.Collapsed,Margin=new(0,0,7,0) };
@@ -66,6 +79,22 @@ internal sealed class DesktopViewer : Window
             textPanel.Visibility=Visibility.Visible;
             textInput.Focus();
         };
+        Glyph.SetIcon(textButton,"clipboard");
+        Glyph.SetIcon(full,"maximize");
+        var hudButton=new Button { Content="HUD",Margin=new(0,0,7,0),ToolTip="显示或隐藏网络监控" };
+        Glyph.SetIcon(hudButton,"devices");
+        clipboardButton=new Button { Content="同步剪贴板",Margin=new(0,0,7,0),Visibility=Visibility.Collapsed };
+        Glyph.SetIcon(clipboardButton,"clipboard");
+        clipboardButton.Click+=(_,_)=>{ clipboardOn=!clipboardOn; syncClipboard(clipboardOn); UpdateClipboardButton(); };
+        fileButton=new Button { Content="目标文件",Margin=new(0,0,7,0),Visibility=Visibility.Collapsed };
+        Glyph.SetIcon(fileButton,"folder");
+        fileButton.Click+=(_,_)=> {
+            fileDock!.Visibility=fileDock.Visibility==Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
+            if (fileDock.Visibility==Visibility.Visible) Navigate(folder);
+        };
+        buttons.Children.Add(hudButton);
+        buttons.Children.Add(clipboardButton);
+        buttons.Children.Add(fileButton);
         buttons.Children.Add(textButton);
         buttons.Children.Add(full);
         close = new Button { Content = "取消请求" };
@@ -75,12 +104,14 @@ internal sealed class DesktopViewer : Window
         label.Text = device+" · 等待同意";
         label.TextTrimming = TextTrimming.CharacterEllipsis;
         label.FontWeight = FontWeights.SemiBold;
+        label.FontSize = 17;
         stream.Text = "对方同意后才会开始共享";
         stream.ToolTip="FPS 是实际绘制的画面更新次数。静止画面不会重复发送；采集、网络和本机绘制都会影响更新率。";
         stream.SetResourceReference(StyleProperty,"Low");
         info.Children.Add(label);
         info.Children.Add(stream);
         bar.Children.Add(info);
+        bar.Children.Add(buttons);
 
         arrow = new System.Windows.Shapes.Path { Data = CursorShape, Stroke = Brushes.Black, Fill = Brushes.White,
             StrokeThickness = 1.25, Visibility = Visibility.Collapsed };
@@ -113,7 +144,57 @@ internal sealed class DesktopViewer : Window
         InputMethod.SetIsInputMethodEnabled(textInput,true);
         InputMethod.SetIsInputMethodEnabled(stage,false); // Forward physical keys for the host's own IME.
         root.Children.Add(textPanel);
-        root.Children.Add(stage);
+        var workspaceBar=new StackPanel { Margin=new(12) };
+        workspaceBar.Children.Add(MainWindow.CardHeading("目标共享文件","folder"));
+        filesState.SetResourceReference(StyleProperty,"Low");
+        workspaceBar.Children.Add(filesState);
+        var fileActions=new WrapPanel { Margin=new(0,8,0,8) };
+        workspaceBar.Children.Add(fileActions);
+        fileUp=new Button { Content="上一级",Margin=new(0,0,6,0) };
+        fileUp.Click+=(_,_)=>Navigate(folder.LastIndexOf('/') is >=0 and var cut ? folder[..cut] : "");
+        var fileRefresh=new Button { Content="刷新" };
+        Glyph.SetIcon(fileUp,"arrow");
+        Glyph.SetIcon(fileRefresh,"history");
+        fileRefresh.Click+=(_,_)=>Navigate(folder);
+        takeFile=new Button {Content="接收",IsEnabled=false,Margin=new(12,8,12,12),HorizontalContentAlignment=HorizontalAlignment.Center};
+        takeFile.SetResourceReference(StyleProperty,"Primary");
+        Glyph.SetIcon(takeFile,"download");
+        takeFile.Click+=(_,_)=>OpenTarget(fetch:true);
+        fileActions.Children.Add(fileUp);
+        fileActions.Children.Add(fileRefresh);
+        var column=new DockPanel();
+        DockPanel.SetDock(takeFile,Dock.Bottom);
+        column.Children.Add(takeFile);
+        DockPanel.SetDock(workspaceBar,Dock.Top);
+        column.Children.Add(workspaceBar);
+        targetFiles.Margin=new(8,0,8,10);
+        targetFiles.SetResourceReference(Control.BackgroundProperty,"Inset");
+        targetFiles.SetResourceReference(Control.ForegroundProperty,"Ink");
+        targetFiles.SetResourceReference(ItemsControl.ItemTemplateProperty,"RemoteWorkspaceEntry");
+        AutomationProperties.SetName(targetFiles,"目标共享文件");
+        targetFiles.SelectionChanged+=(_,_)=>takeFile.IsEnabled=targetFiles.SelectedItem is TargetRow {File.Size: not null};
+        targetFiles.MouseDoubleClick+=(_,_)=>OpenTarget(fetch:false);
+        targetFiles.KeyDown+=(_,e)=> { if (e.Key==Key.Enter) { OpenTarget(fetch:true); e.Handled=true; } };
+        column.Children.Add(targetFiles);
+        fileDock=new Border { Width=240,Child=column,Visibility=Visibility.Collapsed };
+        fileDock.SetResourceReference(Border.BackgroundProperty,"Inset");
+        DockPanel.SetDock(fileDock,Dock.Right);
+        root.Children.Add(fileDock);
+
+        var viewport=new Grid();
+        viewport.Children.Add(stage);
+        stats.Foreground=Brushes.WhiteSmoke;
+        stats.FontSize=12;
+        stats.FontWeight=FontWeights.SemiBold;
+        AutomationProperties.SetName(stats,"远程桌面网络监控");
+        hud=new Border { Child=stats, Background=new SolidColorBrush(Color.FromArgb(220,18,25,38)),
+            CornerRadius=new(8),Padding=new(10,5,10,5),Margin=new(12),HorizontalAlignment=HorizontalAlignment.Left,
+            VerticalAlignment=VerticalAlignment.Bottom,IsHitTestVisible=false };
+        hud.ToolTip="RTT 为远程桌面消息往返时间。静止画面不会重复刷新。";
+        hudButton.Click+=(_,_)=>hud.Visibility=hud.Visibility==Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
+        viewport.Children.Add(hud);
+        root.Children.Add(viewport);
+        RenderHud();
         Content = root;
         AutomationProperties.SetName(stage,"远程屏幕");
         RenderOptions.SetBitmapScalingMode(image,BitmapScalingMode.HighQuality);
@@ -123,9 +204,13 @@ internal sealed class DesktopViewer : Window
         activity=new(DispatcherPriority.Background,Dispatcher) {Interval=TimeSpan.FromMilliseconds(400)};
         activity.Tick+=(_,_) =>
         {
+            if (lastLatency!=0 && Stopwatch.GetElapsedTime(lastLatency).TotalSeconds>4)
+            { lastLatency=0; measuredLatency=null; RenderHud(); }
             if (lastFrame==0 || Stopwatch.GetElapsedTime(lastFrame).TotalMilliseconds<1200 || bitmap is null) return;
-            stream.Text=$"{bitmap.PixelWidth} × {bitmap.PixelHeight} · 等待新画面";
+            stream.Text="直连保持 · 画面静止";
             lastFrame=0;
+            measuredFps=null;
+            RenderHud();
         };
         stage.MouseMove += (_,e) =>
         {
@@ -190,9 +275,88 @@ internal sealed class DesktopViewer : Window
         Pointer();
     }
 
-    private void Status(DesktopRegion region,double? fps) =>
-        stream.Text=region.Width.ToString(CultureInfo.InvariantCulture)+" × "+region.Height.ToString(CultureInfo.InvariantCulture)+
-            (fps is { } rate ? $" · {rate:F0} FPS" : control ? " · 点击画面后操作" : " · 直连共享");
+    private void Status(DesktopRegion region,double? fps)
+    {
+        stream.Text=control ? "点击画面后操作" : "仅观看 · 直连共享";
+        measuredFps=fps;
+        RenderHud();
+    }
+
+    internal void NetworkSample(string? address,double? milliseconds)
+    {
+        route=address is null ? "WebRTC 直连" : address+" 直连";
+        measuredLatency=milliseconds;
+        lastLatency=milliseconds.HasValue ? Stopwatch.GetTimestamp() : 0;
+        RenderHud();
+    }
+
+    private void RenderHud()
+    {
+        var parts=new List<string>{ route };
+        if (route!="正在连接") parts.Add(measuredLatency is { } ms ? $"RTT {ms:F0} ms" : "RTT —");
+        if (bitmap is not null)
+        {
+            parts.Add($"{bitmap.PixelWidth} × {bitmap.PixelHeight}");
+            if (measuredFps is { } fps) parts.Add($"{fps:F0} FPS");
+        }
+        stats.Text=string.Join("  ·  ",parts);
+    }
+
+    internal void Features(bool clipboard,bool workspace)
+    {
+        clipboardOn=clipboard;
+        clipboardButton.Visibility=clipboard ? Visibility.Visible : Visibility.Collapsed;
+        fileButton.Visibility=workspace ? Visibility.Visible : Visibility.Collapsed;
+        UpdateClipboardButton();
+        if (workspace)
+        {
+            fileDock.Visibility=(ActualWidth>0 ? ActualWidth : Width)>=880 ? Visibility.Visible : Visibility.Collapsed;
+            if (fileDock.Visibility==Visibility.Visible) Navigate("");
+        }
+    }
+
+    private void UpdateClipboardButton()
+    {
+        clipboardButton.ToolTip=clipboardOn ? "暂停自动同步新复制的内容" : "恢复双向剪贴板同步";
+        clipboardButton.Content=clipboardOn ? "剪贴板同步" : "恢复剪贴板";
+    }
+
+    private sealed record TargetRow(RemoteDesktop.RemoteFile File)
+    {
+        public string Title => File.Name;
+        public string Icon => File.Size.HasValue ? "file" : "folder";
+        public string Detail => File.Size is { } size ? FileSize.Format(size) : "";
+    }
+
+    private void Navigate(string next)
+    {
+        folder=next;
+        targetFiles.ItemsSource=null;
+        fileUp.IsEnabled=next.Length!=0;
+        filesState.Text="正在读取目标文件夹…";
+        listFiles(next);
+    }
+
+    private void OpenTarget(bool fetch)
+    {
+        if (targetFiles.SelectedItem is not TargetRow { File: var entry }) return;
+        string path=folder.Length==0 ? entry.Name : folder+"/"+entry.Name;
+        if (entry.Size is null) Navigate(path);
+        else if (fetch)
+        {
+            getFile(path);
+            filesState.Text="已请求接收「"+entry.Name+"」。进度见传输记录。";
+        }
+    }
+
+    internal void ReceiveWorkspace(RemoteDesktop.RemoteListing listing)
+    {
+        if (!string.Equals(folder,listing.Folder,StringComparison.Ordinal)) return;
+        targetFiles.ItemsSource=listing.Entries.Select(f=>new TargetRow(f)).ToArray();
+        string path=folder.Length==0 ? "根目录" : folder;
+        filesState.Text=listing.Error is not null ? "目标文件夹不可用，请刷新。" :
+            path+(listing.More ? " · 仅显示前 "+listing.Entries.Length+" 项" : " · "+listing.Entries.Length+" 项");
+    }
 
     private void CloseTextPanel()
     {

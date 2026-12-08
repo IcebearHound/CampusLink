@@ -22,7 +22,7 @@ async function api(action, body, signal, observed) {
   }
   const result = await response.json().catch(() => null);
   observed?.(response.ok && !result ? "invalid-json" : response.status);
-  if (!response.ok || !result) throw new Error(result?.error || cloudFailure("Cloudflare 配对服务不可用。"));
+  if (!response.ok || !result) throw Object.assign(new Error(result?.error || cloudFailure("Cloudflare 配对服务不可用。")),{status:response.status});
   return result;
 }
 
@@ -228,7 +228,7 @@ export class Pairing {
     }
     finally { clearTimeout(timeout); }
   }
-  async cloud(mode, name, code) {
+  async cloud(mode, name, code, otherwise) {
     if (mode === "join" && !codePattern.test(code)) throw new Error("请输入 8 位配对码。");
     const p = this.begin(mode, name, true);
     try {
@@ -284,7 +284,13 @@ export class Pairing {
         if (Number.isSafeInteger(status.revision)) after = status.revision;
         else await wait(1400);
       }
-    } catch (e) { if (!p.connected) this.finish(p, e.message); }
+    } catch (e) {
+      if (this.active === p && mode === "join" && !p.ticket && e.status === 404 && otherwise) {
+        this.finish(p,"",false,"try-mesh");
+        return otherwise(code);
+      }
+      if (!p.connected) this.finish(p, e.message);
+    }
   }
   async decide(allow) {
     const p = this.active;

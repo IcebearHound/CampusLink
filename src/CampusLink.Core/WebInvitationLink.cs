@@ -10,15 +10,16 @@ public static class WebInvitationLink
     internal const int MaxInviteFragment = 45_000;
     private const int MaxLength = 46_000;
     private static readonly Regex Links = new(
-        """(?<![a-z0-9:/%?=+._@-])https://icebearhound\.github\.io/CampusLink/#(?:code|invite)=[^\s<>()\[\]{}"'“”‘’〈〉《》，。；！？、]+""",
+        """(?<![a-z0-9:/%?=+._@-])https://icebearhound\.github\.io/CampusLink/#(?:code|room|invite)=[^\s<>()\[\]{}"'“”‘’〈〉《》，。；！？、]+""",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-    private static readonly Regex Code = new("^#code=[0-9A-HJKMNP-TV-Z]{8}$", RegexOptions.CultureInvariant);
+    private static readonly Regex Code = new("^#(?:code|room)=[0-9A-HJKMNP-TV-Z]{8}$", RegexOptions.CultureInvariant);
     private static readonly Regex Packed = new(@"\A#invite=z1\.[A-Za-z0-9_-]+\z", RegexOptions.CultureInvariant);
 
     internal static bool IsPacked(string fragment) => fragment.Length <= MaxInviteFragment && Packed.IsMatch(fragment);
 
     public static bool MayContainInvite(string text) =>
         text.Contains(Workspace + "#code=", StringComparison.OrdinalIgnoreCase) ||
+        text.Contains(Workspace + "#room=", StringComparison.OrdinalIgnoreCase) ||
         text.Contains(Workspace + "#invite=", StringComparison.OrdinalIgnoreCase);
 
     public static bool IsWorkspace(Uri uri) => uri.IsAbsoluteUri &&

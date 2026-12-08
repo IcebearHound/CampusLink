@@ -44,7 +44,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
     private string peerName = "", channel = "", detail = "";
     public FrameworkElement PairingPanel { get; }
     public FrameworkElement ActivityPanel { get; }
-    internal BrowserClipboard? ClipboardBinding => transfers.Clipboard;
+    internal BrowserClipboard? ClipboardBinding => desktop.ActiveClipboard ?? transfers.Clipboard;
     public bool HasActivity => incoming.Count != 0 || sent.Text.Length != 0 || roomOutgoingList.Children.Count != 0;
     public object? FileConnection => transfers.Connection;
     public bool Connected => transfers.Peer is not null || RoomConnected;
@@ -77,6 +77,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
         this.cache = cache;
         this.service = service;
         signaling=new(service);
+        meshApi=new(service);
         known=new(main.LocalProfilePath);
         transfers = new(cache.LegacyWebRoot, kind => TransferCache.NewPayload(cache.Root(kind != "file"), TransferCache.PartialName), main.SharedFiles,rememberDevices:true);
         transfers.IncomingChanged += row => main.Dispatcher.InvokeAsync(() => { if (!closed) { PaintIncoming(row); Refresh(); } });
@@ -234,7 +235,12 @@ internal sealed partial class BrowserWorkspace : IDisposable
                 if(invite.Type!="offer") throw new FormatException("请把应答粘贴到发起方的离线配对弹窗。");
                 await JoinOffline(invite);
             }
-            else await Cloud(false,target.Code ?? target.Link!.Fragment[6..]);
+            else if (target.Link?.Fragment.StartsWith("#room=",StringComparison.Ordinal)==true)
+            {
+                DismissDialog();
+                await StartRoom(target.Link.Fragment[6..]);
+            }
+            else await Cloud(false,target.Code ?? target.Link!.Fragment[6..],tryRoom:target.Code is not null);
         }
         catch(FormatException ex) { Feedback(ex.Message,true); }
     }
@@ -254,11 +260,12 @@ internal sealed partial class BrowserWorkspace : IDisposable
         return current;
     }
 
-    private async Task Cloud(bool host,string? shortCode=null)
+    private async Task Cloud(bool host,string? shortCode=null,bool tryRoom=false)
     {
         Attempt? current=null;
         string? failure=null;
         Task<string>? offerTask=null;
+        bool fallbackRoom=false;
         try
         {
             current=Begin(host, cloud:true);
@@ -319,6 +326,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
             }
             failure="配对已过期，请重新创建。";
         }
+        catch(BrowserCodeNotFound) when (tryRoom && current is { Ticket:null,Canceled:false }) { fallbackRoom=true; }
         catch(Exception ex) when(Expected(ex))
         {
             if(current?.SwitchOffline!=true)
@@ -344,6 +352,11 @@ internal sealed partial class BrowserWorkspace : IDisposable
                     await ManualOffer();
             }
             else if(!closed && failure is not null) Feedback(failure,true);
+        }
+        if (fallbackRoom && !closed && !SessionBusy)
+        {
+            DismissDialog();
+            await StartRoom(shortCode);
         }
     }
 
@@ -520,7 +533,8 @@ internal sealed partial class BrowserWorkspace : IDisposable
         knownNotice.Text="";
         string? family=current.Rtc.AddressFamilyLabel();
         peerName = string.IsNullOrWhiteSpace(name) ? "对方设备" : name;
-        desktopPeer=desktop.Track(transfers.Desktop,peerName);
+        desktopPeer=desktop.Track(transfers.Desktop,peerName,current.Rtc.AddressFamilyLabel,transfers.Clipboard,ReceiveWakeGrant,
+            path=>ShareAsync([main.SharedFiles.BrowseFile(path)]));
         _=LearnDeviceAsync(current.SavedDevice);
         if (ClipboardBinding is { } live)
         {
@@ -644,6 +658,11 @@ internal sealed partial class BrowserWorkspace : IDisposable
 
     internal async Task ShareClipboardAsync(string kind, byte[] bytes, int consent)
     {
+        if (room is not null)
+        {
+            main.ToastMessage("房间内的大剪贴板请先保存为文件，再发送给目标设备。");
+            return;
+        }
         if (transfers.Peer is not { } peer || transfers.ClipboardTransferToken(consent) is not { } binding ||
             !transfers.CanSendClipboard(binding))
         { main.ToastMessage("对方版本不支持大剪贴板接收确认，请先更新。"); return; }

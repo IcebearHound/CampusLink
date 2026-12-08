@@ -142,6 +142,7 @@ internal sealed partial class BrowserWorkspace
                 throw new IOException("对方的设备身份未匹配，本次未更新设备记录。");
             known.Remember(profile);
             rememberedLink=(profile,connection);
+            if (desktopPeer?.WakeOffered is { } wake) known.SetWakeLogin(profile.Mailbox,wake);
             bool granted=known.Find(profile.Mailbox)?.AutoConnect==true;
             StartKnownRelay();
             transfers.SetReconnectPermission(connection,granted);
@@ -151,6 +152,13 @@ internal sealed partial class BrowserWorkspace
         catch (TimeoutException) { if (!closed) main.ToastMessage("未交换设备身份，本次连接和传输仍可使用。"); }
         catch (Exception ex) when (Expected(ex) || ex is CryptographicException)
         { if (!closed) main.ToastMessage(Message(ex)); }
+    }
+
+    private void ReceiveWakeGrant(bool allow)
+    {
+        if (rememberedLink is not { } peer || !ReferenceEquals(peer.Link,transfers.Connection)) return;
+        try { known.SetWakeLogin(peer.Peer.Mailbox,allow); }
+        catch (IOException ex) { main.ToastMessage(ex.Message); }
     }
 
     private void KnownLinkEnded(object connection,bool shouldReconnect)

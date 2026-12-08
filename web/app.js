@@ -79,7 +79,6 @@ function closePair() {
   opener = undefined;
 }
 function pairLive(message,canSwitchOffline = false) {
-  hidden("room-entry",true);
   tellDesktop("active");
   status("配对中");
   const parts = ["pair-progress","dialog-foot"];
@@ -113,7 +112,6 @@ const pairing = new Pairing({
     clipboardPeer = "";
     status("未连接");
     hidden("pair-form",false);
-    hidden("room-entry",false);
     hidden("connected-pair",true);
     ticketLink = "";
     if (message && dialog.open && !wasConnected) {
@@ -190,7 +188,6 @@ const roomDialog = $("room-send");
 function renderRoom(message) {
   const room = mesh.room;
   hidden("pair-form",!!room || connected);
-  hidden("room-entry",!!room || !!pairing.active);
   hidden("room-active",!room);
   hidden("clipboard-tool",!!room);
   $("workspace-tools").toggleAttribute("data-room",!!room);
@@ -420,13 +417,19 @@ function closeOrCancel() {
 dialog.addEventListener("cancel", e => { e.preventDefault(); closeOrCancel(); });
 handle("close-pair",closeOrCancel);
 handle("cancel-pair",closeOrCancel);
-handle("create",() => { offlineAttempt = false; return pairing.cloud("host",deviceName()); });
+handle("create",() => {
+  offlineAttempt = false;
+  return $("allow-more").checked ? beginRoom() : pairing.cloud("host",deviceName());
+});
 handle("join-open",() => openJoin());
 handle("join-form",e => {
   e.preventDefault();
   const target = pairingTarget($("code").value,location.href);
-  if (target.room) { closePair(); fillRoomInvite(target.room); return; }
-  if (target.code) { offlineAttempt = false; return pairing.cloud("join",deviceName(),target.code); }
+  if (target.room) { closePair(); return beginRoom(target.room); }
+  if (target.code) {
+    offlineAttempt = false;
+    return pairing.cloud("join",deviceName(),target.code,beginRoom);
+  }
   if (target.invite.type === "answer") throw new Error("请把应答粘贴到发起方的离线配对弹窗。");
   offlineAttempt = true;
   return pairing.manual(deviceName(),target.invite);
@@ -746,15 +749,6 @@ function beginRoom(code) {
   error("");
   return mesh.start(deviceName(),code);
 }
-handle("room-create",()=>beginRoom());
-handle("room-join",e=>{
-  e.preventDefault();
-  let value = $("room-input").value.trim();
-  try { const url = new URL(value); if (url.hash.startsWith("#room=")) value=url.hash.slice(6); } catch {}
-  const code = value.replace(/[\s-]/g,"").toUpperCase().replaceAll("O","0").replace(/[IL]/g,"1");
-  if (!codePattern.test(code)) throw new Error("请输入 8 位房间码，或粘贴房间链接。");
-  return beginRoom(code);
-},"submit");
 handle("room-copy",async ()=>{
   const input = $("room-link");
   try { await navigator.clipboard.writeText(input.value); text("room-status","已复制邀请链接。"); }
@@ -781,8 +775,9 @@ window.addEventListener("pagehide",()=>mesh.stop());
 
 function fillRoomInvite(code) {
   if (mesh.room || pairing.active) { error("请先离开当前房间或断开配对。"); return; }
-  $("room-input").value=code;
-  $("room-input").focus();
+  const invite = new URL("./",location.href);
+  invite.hash="room="+code;
+  openJoin(invite.href,"已识别邀请。确认来源后加入。");
 }
 function receiveInvite(url) {
   if ($("scan-dialog").open) closeScanner();

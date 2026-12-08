@@ -32,6 +32,7 @@ internal static class Program
             {
                 using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(40));
                 if (args.FirstOrDefault()=="--known-settings") await KnownSettingsProbe.RunAsync(args.ElementAtOrDefault(1),limit.Token);
+                else if (args.FirstOrDefault()=="--viewer-preview") ViewerPreview(args.ElementAtOrDefault(1));
                 else if (args.FirstOrDefault()=="--motion-bench") await DesktopMotionProbe.RunAsync(limit.Token);
                 else await TestAsync(args.FirstOrDefault(),limit.Token);
                 app.Shutdown(0);
@@ -39,6 +40,51 @@ internal static class Program
             catch (Exception ex) { Console.Error.WriteLine(ex); app.Shutdown(1); }
         };
         return app.Run();
+    }
+
+    private static void ViewerPreview(string? destination)
+    {
+        string? viewedPath=null, pulledFile=null;
+        bool? sync=null;
+        var owner=new Window();
+        var viewer=new DesktopViewer(owner,"实验室电脑",_=>{},_=>true,()=>{},path=>viewedPath=path,path=>pulledFile=path,on=>sync=on);
+        var root=(FrameworkElement)viewer.Content;
+        viewer.Measure(new Size(1050,650));
+        viewer.Arrange(new Rect(0,0,1050,650));
+        root.Measure(new Size(1050,650));
+        root.Arrange(new Rect(0,0,1050,650));
+        root.UpdateLayout();
+        viewer.Accepted("实验室电脑",true,true);
+        viewer.NetworkSample("IPv6",24);
+        viewer.ShowFrame(new DesktopRegion(960,540,0,0,960,540),new byte[960*540*4]);
+        viewer.Features(true,true);
+        var fileButton=Elements<Button>(root).Single(x=>Equals(x.Content,"目标文件"));
+        if (viewedPath is null) fileButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if (viewedPath!="") throw new IOException("The integrated file pane did not request the target root.");
+        viewer.ReceiveWorkspace(new("",[new("项目资料",null),new("说明.txt",256)],false,null));
+        var list=Elements<ListBox>(root).Single();
+        list.SelectedIndex=1;
+        Elements<Button>(root).Single(x=>Equals(x.Content,"接收")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if (pulledFile!="说明.txt") throw new IOException("Taking a file did not use the target selection.");
+        Elements<Button>(root).Single(x=>Equals(x.Content,"剪贴板同步")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if (sync!=false) throw new IOException("The remote clipboard could not be paused.");
+        var statText=Elements<TextBlock>(root).Single(t=>t.Text.Contains("RTT 24 ms",StringComparison.Ordinal));
+        var hud=(Border)VisualTreeHelper.GetParent(statText);
+        var hudToggle=Elements<Button>(root).Single(x=>Equals(x.Content,"HUD"));
+        hudToggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if (hud.Visibility!=Visibility.Collapsed) throw new IOException("The remote HUD toggle did not respond.");
+        hudToggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        root.UpdateLayout();
+        if (destination is not null)
+        {
+            var image=new RenderTargetBitmap(1050,650,96,96,PixelFormats.Pbgra32);
+            image.Render(root);
+            var png=new PngBitmapEncoder();
+            png.Frames.Add(BitmapFrame.Create(image));
+            using var file=File.Create(destination);
+            png.Save(file);
+        }
+        Console.WriteLine("PASS remote viewer HUD, target workspace selection and clipboard controls");
     }
 
     private static async Task TestAsync(string? preview, CancellationToken token)
@@ -90,6 +136,11 @@ internal static class Program
             Verify(accept,id,DesktopMessage.Accept);
             if (accept.AsSpan(DesktopProtocol.HeaderSize).SequenceEqual(new byte[] { 0 })==false)
                 throw new IOException("View-only approval enabled control.");
+            const long probeStamp=12345678;
+            byte[] sentProbe=new byte[8];
+            BinaryPrimitives.WriteInt64LittleEndian(sentProbe,probeStamp);
+            DesktopProtocol.Send(peer,DesktopMessage.Probe,id,sentProbe);
+            bool confirmedLatencyProbe=false;
             var animation=((Grid)fixture.Content).Children.OfType<Border>().Last();
             int samples=0;
             EventHandler tick=(_,_)=>animation.Background=new SolidColorBrush(Color.FromRgb((byte)(50+samples++%100),92,148));
@@ -127,6 +178,7 @@ internal static class Program
                     if (Stopwatch.GetElapsedTime(started,stamp).TotalSeconds>=1) peak=Math.Max(peak,recent.Count);
                     Ack(frame);
                 }
+                if (!confirmedLatencyProbe) throw new IOException("The active peer did not return the HUD RTT sample.");
                 if (frames<12 || delta==0) throw new IOException("Capture did not stream changing areas continuously.");
                 double seconds=Stopwatch.GetElapsedTime(started).TotalSeconds;
                 Console.WriteLine($"PASS desktop opt-in, view-only, capture and delta decode; first frame {first:F0} ms, {frames/seconds:F1} frames/s average, {peak:F0} peak over 1 s ({delta}/{frames} deltas, {lossless} lossless), {(bytes*8/seconds/1_000_000):F2} Mbit/s, width {minWidth}–{maxWidth}px");
@@ -162,6 +214,7 @@ internal static class Program
                     var msg=await Next();
                     if (!DesktopProtocol.TryRead(msg,out var type,out var session) || session!=id) throw new IOException("Wrong desktop stream.");
                     if (type==DesktopMessage.End) throw new IOException("Capture ended: "+string.Join(" / ",notices));
+                    if (type==DesktopMessage.ProbeReply && msg.AsSpan(DesktopProtocol.HeaderSize).SequenceEqual(sentProbe)) confirmedLatencyProbe=true;
                     if (type==DesktopMessage.Frame) wireReader.Start(msg.AsSpan(DesktopProtocol.HeaderSize));
                     if (type==DesktopMessage.Pixels && wireReader.Read(msg.AsSpan(DesktopProtocol.HeaderSize)) is { } frame) return frame;
                 }

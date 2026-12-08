@@ -13,12 +13,17 @@ using Forms = System.Windows.Forms;
 namespace CampusLink.App;
 
 /// <summary>One locally authorized desktop session across both paired devices and mesh rooms.</summary>
-internal sealed class RemoteDesktop : IDisposable
+internal sealed partial class RemoteDesktop : IDisposable
 {
-    internal sealed class Peer(DesktopTransport wire,string name)
+    internal sealed class Peer(DesktopTransport wire,string name,Func<string?> route,BrowserClipboard? clipboard,Action<bool>? wakeChanged,Func<string,Task>? offerFile)
     {
         public readonly DesktopTransport Wire = wire;
         public readonly string Name = name;
+        public readonly Func<string?> Route = route;
+        public readonly BrowserClipboard? Clipboard = clipboard;
+        public readonly Action<bool>? WakeChanged = wakeChanged;
+        public bool? WakeOffered;
+        public readonly Func<string,Task>? OfferFile=offerFile;
         public long LastRequest;
     }
 
@@ -39,9 +44,13 @@ internal sealed class RemoteDesktop : IDisposable
         public HwndSource? Source;
         public bool Hotkey, Control;
         public string? VerifiedKey;
+        public long LastProbe, LastWorkspaceRequest;
+        public bool Workspace, Clipboard;
+        public bool? ClipboardWasEnabled;
     }
 
     private readonly Window main;
+    private MainWindow? WorkspaceOwner => main as MainWindow;
     private readonly Action<string> notify;
     internal DesktopTrustedDevices? Trusted { get; }
     private volatile Session? session;
@@ -58,10 +67,10 @@ internal sealed class RemoteDesktop : IDisposable
         SystemEvents.DisplaySettingsChanged += DisplayChanged;
     }
 
-    internal Peer? Track(DesktopTransport? wire,string name)
+    internal Peer? Track(DesktopTransport? wire,string name,Func<string?>? route=null,BrowserClipboard? clipboard=null,Action<bool>? wakeChanged=null,Func<string,Task>? offerFile=null)
     {
         if (wire is null || wire.Closed.IsCancellationRequested) return null;
-        var peer = new Peer(wire,name);
+        var peer = new Peer(wire,name,route ?? (()=>null),clipboard,wakeChanged,offerFile);
         _ = Task.Run(() => ReadAsync(peer));
         return peer;
     }
@@ -75,9 +84,14 @@ internal sealed class RemoteDesktop : IDisposable
             return;
         }
         if (peer.Wire.Closed.IsCancellationRequested) { notify("远程桌面通道已断开，请重新配对。"); return; }
+        peer.WakeOffered=null;
         var s=session=new(peer,Guid.NewGuid(),Phase.Requesting);
-        var viewer=new DesktopViewer(main,peer.Name,input=>SendInput(s,input),text=>SendText(s,text),()=>End(s,close:false));
+        var viewer=new DesktopViewer(main,peer.Name,input=>SendInput(s,input),text=>SendText(s,text),()=>End(s,close:false),
+            folder=>RequestWorkspace(s,folder),path=>RequestFile(s,path),enabled=>SetClipboard(s,enabled));
         s.Window=s.Viewer=viewer;
+        viewer.Activated+=(_,_)=>WorkspaceOwner?.SetRemoteViewFocus(true);
+        viewer.Deactivated+=(_,_)=>WorkspaceOwner?.SetRemoteViewFocus(false);
+        viewer.Closed+=(_,_)=>WorkspaceOwner?.SetRemoteViewFocus(false);
         viewer.Show();
         _=Watch(s);
         _=BeginRequest(s);
@@ -117,7 +131,17 @@ internal sealed class RemoteDesktop : IDisposable
                 {
                     if (Stopwatch.GetElapsedTime(Interlocked.Read(ref s.LastHeard)) > TimeSpan.FromSeconds(6))
                     { End(s,"远程桌面连接超时，已结束。"); return; }
-                    if (s.Peer.Wire.BufferedBytes < 384 * 1024) Send(s,DesktopMessage.Pulse);
+                    if (s.Peer.Wire.BufferedBytes < 384 * 1024)
+                    {
+                        Send(s,DesktopMessage.Pulse);
+                        if (s.Phase==Phase.Viewing)
+                        {
+                            s.LastProbe=Stopwatch.GetTimestamp();
+                            var probe=new byte[8];
+                            BinaryPrimitives.WriteInt64LittleEndian(probe,s.LastProbe);
+                            TrySend(s.Peer,s.Id,DesktopMessage.Probe,probe);
+                        }
+                    }
                 }
             }
         }
@@ -249,7 +273,14 @@ internal sealed class RemoteDesktop : IDisposable
             Interlocked.Exchange(ref s.LastHeard,Stopwatch.GetTimestamp());
             s.Phase=Phase.Viewing;
             s.Viewer?.Accepted(s.Peer.Name,s.Control,s.Peer.Wire.SupportsTextInput);
+            s.Viewer?.NetworkSample(s.Peer.Route(),null);
         }
+        else if (kind==DesktopMessage.Probe && s.Phase==Phase.Hosting && body.Length==8)
+            TrySend(s.Peer,s.Id,DesktopMessage.ProbeReply,body.Span);
+        else if (kind==DesktopMessage.ProbeReply && s.Phase==Phase.Viewing && body.Length==8 &&
+            BinaryPrimitives.ReadInt64LittleEndian(body.Span)==s.LastProbe && s.LastProbe!=0)
+            s.Viewer?.NetworkSample(s.Peer.Route(),Stopwatch.GetElapsedTime(s.LastProbe).TotalMilliseconds);
+        else if (FeatureSignal(s,kind,body)) return;
         else if (kind==DesktopMessage.Decline && s.Phase==Phase.Requesting && body.IsEmpty)
             End(s,"对方未同意或正在协助其他设备。",send:false);
         else if (kind==DesktopMessage.End && body.IsEmpty) End(s,"对方已结束远程桌面。",send:false);
@@ -276,7 +307,7 @@ internal sealed class RemoteDesktop : IDisposable
             status.Closed+=(_,_)=> { if (session==s) End(s,close:false); };
             status.Show();
             _=Watch(s);
-            Accept(s,remembered,grant.Control,remember:false);
+            Accept(s,remembered,grant.Control,remember:false,grant.Clipboard,grant.Workspace,grant.WakeLogin);
             return;
         }
         var window = s.Window = NewHostWindow("远程协助请求");
@@ -297,15 +328,27 @@ internal sealed class RemoteDesktop : IDisposable
         allow.SetResourceReference(Control.ForegroundProperty,"Ink");
         body.Children.Add(allow);
         if (!allow.IsEnabled) Caption(body,"管理员模式仅支持观看。");
+        var clipboard=new CheckBox { Content="同步新复制的文本和图片",IsChecked=true,
+            Visibility=peer.Clipboard is not null ? Visibility.Visible : Visibility.Collapsed };
+        var workspace=new CheckBox { Content="允许浏览和接收本机共享文件",IsChecked=true,
+            Visibility=WorkspaceOwner is null ? Visibility.Collapsed : Visibility.Visible };
+        body.Children.Add(clipboard);
+        body.Children.Add(workspace);
         var remember=new CheckBox { Content="信任此设备，以后同一屏幕及权限无需再确认",
             Margin=new(0,0,0,8),Visibility=Trusted is not null && key is not null ? Visibility.Visible : Visibility.Collapsed };
         remember.SetResourceReference(Control.ForegroundProperty,"Ink");
         body.Children.Add(remember);
+        var wake=new CheckBox {Content="允许唤醒后进入 Windows 登录",Margin=new(24,0,0,4),Visibility=Visibility.Collapsed};
+        remember.Checked+=(_,_)=>wake.Visibility=Visibility.Visible;
+        remember.Unchecked+=(_,_)=>{ wake.IsChecked=false; wake.Visibility=Visibility.Collapsed; };
+        body.Children.Add(wake);
+        Caption(body,"唤醒需目标网卡支持且在同一局域网；登录密码由 Windows 验证。");
         var buttons=Buttons(body);
         ActionButton(buttons,"拒绝",()=>End(s,decline:true));
         var accept=ActionButton(buttons,"开始共享",()=>
         {
-            if (picker.SelectedIndex>=0) Accept(s,monitors[picker.SelectedIndex],allow.IsChecked==true,remember.IsChecked==true);
+            if (picker.SelectedIndex>=0) Accept(s,monitors[picker.SelectedIndex],allow.IsChecked==true,remember.IsChecked==true,
+                clipboard.Visibility==Visibility.Visible && clipboard.IsChecked==true,workspace.Visibility==Visibility.Visible && workspace.IsChecked==true,wake.IsChecked==true);
         },primary:true);
         accept.IsEnabled=monitors.Length!=0;
         window.Closed+=(_,_)=> { if (session==s) End(s,decline:s.Phase==Phase.Approval,close:false); };
@@ -314,7 +357,7 @@ internal sealed class RemoteDesktop : IDisposable
         _=Watch(s);
     }
 
-    private void Accept(Session s,Forms.Screen monitor,bool allow,bool remember)
+    private void Accept(Session s,Forms.Screen monitor,bool allow,bool remember,bool clipboard,bool workspace,bool wakeLogin)
     {
         if (session!=s || s.Phase!=Phase.Approval || s.Window is not { } window) return;
         if (!DesktopInputTarget.IsInteractiveDesktop()) { End(s,"当前桌面不可共享。",decline:true); return; }
@@ -355,13 +398,17 @@ internal sealed class RemoteDesktop : IDisposable
         s.Phase=Phase.Hosting;
         var ct=s.Life.Token;
         if (!Send(s,DesktopMessage.Accept,[(byte)(allow ? 1 : 0)])) return;
+        s.Workspace=workspace && WorkspaceOwner is not null && s.Peer.OfferFile is not null;
+        s.Clipboard=clipboard && s.Peer.Clipboard is not null;
+        if (s.Clipboard) SetClipboard(s,true);
+        TrySend(s.Peer,s.Id,DesktopMessage.Features,[(byte)((s.Clipboard ? 1 : 0) | (s.Workspace ? 2 : 0) | (wakeLogin ? 4 : 0))]);
         if (remember && s.VerifiedKey is { } trustedKey)
         {
             try
             {
                 if (DesktopInputTarget.MonitorIdentity(monitor) is not { } display)
                     throw new IOException("无法识别此显示器。本次共享已开始，但未保存信任。");
-                Trusted?.Trust(new(trustedKey,s.Peer.Name,display,allow));
+                Trusted?.Trust(new(trustedKey,s.Peer.Name,display,allow,clipboard,workspace,wakeLogin));
             }
             catch (IOException ex) { notify(ex.Message); }
         }
@@ -449,6 +496,7 @@ internal sealed class RemoteDesktop : IDisposable
     {
         if (session!=s) return;
         session=null;
+        RestoreClipboard(s);
         s.Life.Cancel();
         s.Input?.Release();
         if (s.Hotkey && s.Source is { IsDisposed:false } source) UnregisterHotKey(source.Handle,StopHotkey);

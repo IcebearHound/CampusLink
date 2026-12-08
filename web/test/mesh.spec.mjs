@@ -11,8 +11,9 @@ test("three web room members connect directly, send to one, broadcast, and survi
   const [a,b,c]=await Promise.all(["甲电脑","乙手机","丙手机"].map(make));
   const host=a.page, first=b.page, second=c.page;
   const join=async (page,code)=>{
-    await page.locator("#room-input").fill(code);
-    await page.getByRole("button",{name:"加入房间",exact:true}).click();
+    await page.getByRole("button",{name:"加入配对"}).click();
+    await page.locator("#code").fill(code);
+    await page.locator("#join-form button[type=submit]").click();
     await expect(page.locator("#room-status")).toContainText("等待房主允许");
     await host.getByRole("button",{name:"允许加入",exact:true}).click();
   };
@@ -35,7 +36,8 @@ test("three web room members connect directly, send to one, broadcast, and survi
     expect(await page.evaluate(async u=>(await fetch(u)).text(),href)).toBe(body);
   };
   try {
-    await host.getByRole("button",{name:"创建房间",exact:true}).click();
+    await host.getByRole("checkbox",{name:"允许更多设备加入"}).check();
+    await host.getByRole("button",{name:"创建配对"}).click();
     await expect(host.locator("#room-code")).toHaveText(/^[A-Z0-9]{8}$/);
     const code=await host.locator("#room-code").textContent();
     await join(first,code);

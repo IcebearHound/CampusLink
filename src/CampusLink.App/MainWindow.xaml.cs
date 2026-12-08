@@ -141,6 +141,8 @@ public partial class MainWindow : Window
         if (state.Page == "Connect") Switch("Workspace");
     }
 
+    internal void SetRemoteViewFocus(bool active) => Program.SetRemoteViewFocus(active);
+
     private void ShowWidget(object sender, RoutedEventArgs e) => Program.ShowWidget();
     private void Minimize(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
     private void Maximize(object sender, RoutedEventArgs e) => ToggleMaximize();
@@ -380,17 +382,41 @@ public partial class MainWindow : Window
 
     private FrameworkElement OptionsPage()
     {
-        var outer = new StackPanel();
-        var network = Card(outer, "网络自检与修复", null, "devices");
+        var tabs = new TabControl { BorderThickness = new(0), Padding = new(0, 12, 0, 0) };
+        tabs.SetResourceReference(Control.BackgroundProperty, "Panel");
+        tabs.SetResourceReference(Control.ForegroundProperty, "Ink");
+        AutomationProperties.SetName(tabs, "设置分类");
+
+        StackPanel Category(string name, string icon)
+        {
+            var glyph = new Glyph { Kind = icon, Width = 18, Height = 18, Margin = new(0, 0, 6, 0) };
+            var header = new StackPanel { Orientation = Orientation.Horizontal, Margin = new(3, 6, 3, 6) };
+            header.Children.Add(glyph);
+            header.Children.Add(new TextBlock { Text = name, VerticalAlignment = VerticalAlignment.Center });
+            var panel = new StackPanel { Margin = new(0, 12, 0, 0) };
+            var tab = new TabItem { Header = header, Content = panel };
+            tab.SetResourceReference(StyleProperty, "SettingsTab");
+            AutomationProperties.SetName(tab, name);
+            tabs.Items.Add(tab);
+            return panel;
+        }
+
+        var general = Category("常规", "sun");
+        var widgets = Category("小组件", "widget");
+        var storage = Category("文件与数据", "folder");
+        var connection = Category("网络", "devices");
+        var updates = Category("软件更新", "download");
+        tabs.SelectionChanged += (_, e) => { if (e.Source == tabs) PageScroll.ScrollToTop(); };
+
+        var network = Card(connection, "网络自检与修复", null, "devices");
         network.Children.Add(new NetworkCheckPanel(diagnostics, () => WebSessionBusy));
         var guide = Actions(network);
         Action(guide, "重看使用导览", ShowGuide, icon: "arrow");
-        var appearance = Card(outer, "外观", "选择浅色或深色，或随 Windows 应用模式切换。主窗口和小组件同步更新。", "sun");
+        var appearance = Card(general, "外观", "选择浅色或深色，或随 Windows 应用模式切换。主窗口和小组件同步更新。", "sun");
         var picker = new AppearancePicker { Width = 140, Margin = new(0, 7, 0, 0), HorizontalAlignment = HorizontalAlignment.Left };
         Bind(picker, Selector.SelectedValueProperty, nameof(state.Appearance), true);
         appearance.Children.Add(picker);
-        var pair = TwoColumns(outer);
-        var receive = Card(pair, "共享工作区", "校验成功的文件存入工作区，超过 100 MB 需先确认接收。同名保留两份。", "folder");
+        var receive = Card(storage, "共享工作区", "校验成功的文件存入工作区，超过 100 MB 需先确认接收。同名保留两份。", "folder");
         Label(receive, SharedFiles.Root);
         var shellEntry = new CheckBox { Content = "在「此电脑」中显示共享文件夹", IsChecked = state.Options.ShowWorkspaceInThisPc };
         shellEntry.Click += (_, _) => { state.Options.ShowWorkspaceInThisPc = shellEntry.IsChecked == true; state.Save(); ConfigureWorkspace(); };
@@ -411,22 +437,22 @@ public partial class MainWindow : Window
                 else state.SetReceiveDirectory(dialog.FolderName);
             }
         }, icon: "folder");
-        var desktop = Card(pair, "桌面与连接", null, "widget");
-        Toggle(desktop, "小组件保持置顶", nameof(state.WidgetPinned));
+        var desktop = Card(general, "启动与托盘", null, "monitor");
         Toggle(desktop, "关闭窗口时保留托盘", nameof(state.TrayOnClose));
         Toggle(desktop, "登录 Windows 时启动", nameof(state.Startup));
-        var popups = Card(outer, "小组件自动弹出", "弹出时不抢焦点；关闭主窗口后，托盘模式下也可使用。", "widget");
+        var popups = Card(widgets, "位置与弹出", "弹出时不抢焦点；关闭主窗口后，托盘模式下也可使用。", "widget");
+        Toggle(popups, "小组件保持置顶", nameof(state.WidgetPinned));
         Toggle(popups, "从文件资源管理器或桌面拖文件时弹出", nameof(state.WidgetOnDrag));
         Toggle(popups, "文件接收完成时弹出", nameof(state.WidgetOnReceive));
-        WidgetShortcutSettings(outer);
-        CacheSettings(outer);
-        var local = Card(outer, "本地数据", "接收记录只保存文件路径、大小和时间。清除记录不会删除文件。");
+        WidgetShortcutSettings(widgets);
+        CacheSettings(storage);
+        var local = Card(storage, "本地数据", "接收记录只保存文件路径、大小和时间。清除记录不会删除文件。", "history");
         var localActions = Actions(local);
         Action(localActions, "打开配置目录", () => OpenDir(state.DataDirectory));
         Action(localActions, "清除接收记录", () =>
         { if (Prompt("清除接收记录？", "保留已经收到的文件。", [("取消", 0), ("清除记录", 1)]) == 1) state.ClearReceived(); });
-        UpdateSettings(outer);
-        return outer;
+        UpdateSettings(updates);
+        return tabs;
     }
 
     private Window NewUtilityWindow(string title, double width)

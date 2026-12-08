@@ -90,6 +90,31 @@
    </ControlTemplate.Triggers>
   </ControlTemplate></Setter.Value></Setter>
  </Style>
+ <DataTemplate x:Key="RemoteWorkspaceEntry">
+  <DockPanel Margin="3,5">
+   <ui:Glyph DockPanel.Dock="Left" Kind="{Binding Icon}" Width="15" Height="15" Margin="0,0,7,0"/>
+   <TextBlock DockPanel.Dock="Right" Style="{StaticResource Low}" Text="{Binding Detail}" Margin="5,0,0,0"/>
+   <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis"/>
+  </DockPanel>
+ </DataTemplate>
+ <Style TargetType="TabItem" x:Key="SettingsTab">
+  <Setter Property="Foreground" Value="{DynamicResource Soft}"/><Setter Property="Cursor" Value="Hand"/>
+  <Setter Property="Padding" Value="9,1"/><Setter Property="Margin" Value="0,0,5,4"/>
+  <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TabItem">
+   <Border x:Name="TabSurface" CornerRadius="8" BorderThickness="1" BorderBrush="{DynamicResource Line}"
+    Background="{DynamicResource Inset}" Padding="{TemplateBinding Padding}">
+    <ContentPresenter ContentSource="Header" RecognizesAccessKey="True"/>
+   </Border>
+   <ControlTemplate.Triggers>
+    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="TabSurface" Property="Background" Value="{DynamicResource Hover}"/></Trigger>
+    <Trigger Property="IsSelected" Value="True"><Setter TargetName="TabSurface" Property="Background" Value="{DynamicResource Tint}"/>
+     <Setter TargetName="TabSurface" Property="BorderBrush" Value="{DynamicResource Accent}"/>
+     <Setter Property="Foreground" Value="{DynamicResource Accent}"/><Setter Property="FontWeight" Value="SemiBold"/>
+    </Trigger>
+    <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="TabSurface" Property="BorderBrush" Value="{DynamicResource Accent}"/></Trigger>
+   </ControlTemplate.Triggers>
+  </ControlTemplate></Setter.Value></Setter>
+ </Style>
  <Style TargetType="CheckBox">
   <Setter Property="Foreground" Value="{DynamicResource Ink}"/><Setter Property="FontSize" Value="13"/>
   <Setter Property="FontFamily" Value="{StaticResource BodyFont}"/><Setter Property="Margin" Value="0,6"/><Setter Property="Cursor" Value="Hand"/>
