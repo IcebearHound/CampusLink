@@ -70,6 +70,8 @@ en.UnsafeUninstall=Uninstall stopped because its file inventory is missing or a 
 Source: "{#UiDir}\CampusLink.SetupUi.exe"; Flags: dontcopy nocompression
 Source: "{#UiDir}\CampusLink.SetupUi.exe.config"; Flags: dontcopy nocompression
 Source: "{#PayloadDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
+; Keep the privileged updater outside the replaceable program directory.
+Source: "{#PayloadDir}\*"; DestDir: "{code:MetadataDir}\maintenance"; Flags: ignoreversion recursesubdirs; Check: IsAdminInstallMode
 Source: "{#Inventory}"; DestDir: "{code:MetadataDir}"; DestName: "payload-files.txt"; Flags: ignoreversion
 
 [Icons]

@@ -35,16 +35,31 @@ public static class UpdateFeed
             if (release.Draft || release.Tag is not { Length: >= 6 and <= 21 } tag || tag[0] != 'v' ||
                 !Version.TryParse(tag[1..], out var version) || tag != $"v{version}" ||
                 version.Build < 0 || version.Revision >= 0 || version <= current || (best is not null && best.Version >= version)) continue;
-            string name = $"CampusLink-{version}-win-x64.zip";
-            string expected = Root + tag + "/" + name;
-            var asset = release.Assets?.FirstOrDefault(a => a.Name == name && a.Url == expected && a.State == "uploaded" && a.Size is > 0 and <= MaxBytes);
-            if (asset?.Digest is not { Length: 71 } digest || !digest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase) ||
-                !IsSha256Hex(digest[7..])) continue;
-            string summary = release.Body ?? "";
-            if (summary.Length > 9000) summary = summary[..9000] + "…";
-            best = new(version, summary, new(expected), asset.Size, digest[7..]);
+            best = Offer(release, version) ?? best;
         }
         return best;
+    }
+
+    // The privileged worker independently resolves the exact approved version;
+    // the desktop never supplies a download URL, digest or staging directory.
+    public static async Task<UpdateOffer> FindAsync(Version version, CancellationToken ct)
+    {
+        var release = await Http.GetFromJsonAsync<Release>(
+            $"https://api.github.com/repos/IcebearHound/CampusLink/releases/tags/v{version}", ct);
+        return release is { Draft: false } && release.Tag == $"v{version}" && Offer(release, version) is { } offer
+            ? offer : throw new InvalidDataException("GitHub 上没有这个可验证的 Windows 更新包。");
+    }
+
+    private static UpdateOffer? Offer(Release release, Version version)
+    {
+        string name = $"CampusLink-{version}-win-x64.zip";
+        string expected = Root + $"v{version}/{name}";
+        var asset = release.Assets?.FirstOrDefault(a => a.Name == name && a.Url == expected && a.State == "uploaded" && a.Size is > 0 and <= MaxBytes);
+        if (asset?.Digest is not { Length: 71 } digest || !digest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase) ||
+            !IsSha256Hex(digest[7..])) return null;
+        string summary = release.Body ?? "";
+        if (summary.Length > 9000) summary = summary[..9000] + "…";
+        return new(version, summary, new(expected), asset.Size, digest[7..]);
     }
 
     public static async Task DownloadAsync(UpdateOffer offer, string path, IProgress<double>? progress, CancellationToken ct)

@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Installer, [switch]$AllUsers)
+param([Parameter(Mandatory)][string]$Installer, [switch]$AllUsers, [switch]$Maintenance)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $exe = (Get-Item -LiteralPath $Installer).FullName
@@ -19,7 +19,8 @@ $desktopShortcut = Join-Path ([Environment]::GetFolderPath($desktop, 'DoNotVerif
 if ((Test-Path -LiteralPath $startShortcut) -or (Test-Path -LiteralPath $desktopShortcut)) {
     throw 'An existing CampusLink shortcut is not a test fixture.'
 }
-$test = Join-Path (Join-Path $repo 'artifacts') ('installer-test-' + [Guid]::NewGuid().ToString('N'))
+$testParent = if ($Maintenance -and $AllUsers) { $env:ProgramFiles } else { Join-Path $repo 'artifacts' }
+$test = Join-Path $testParent ('CampusLink-installer-test-' + [Guid]::NewGuid().ToString('N'))
 $parent = Join-Path $test 'Program Files'
 $app = Join-Path $parent 'CampusLink'
 $profile = Join-Path $test 'Profile'
@@ -106,6 +107,9 @@ try {
     Write-Host "PASS v$($manifest.version) install ($scope), Start menu, desktop icon, ARP registration, updater manifest and launch"
 
     if ($own.Path -eq $appExe) { Stop-Process -Id $own.Id; $own.WaitForExit() }
+    if ($Maintenance -and $AllUsers) {
+        & (Join-Path $PSScriptRoot 'test-protected-update.ps1') -Install $app -Profile $profile
+    }
     [IO.File]::WriteAllText($userFile, 'retained user file')
     RemoveTestInstall
     if ((Test-Path -LiteralPath $appExe) -or (Test-Path -LiteralPath $startShortcut) -or (Test-Path -LiteralPath $desktopShortcut) -or

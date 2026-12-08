@@ -8,6 +8,7 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets/CampusLink.ico</ApplicationIcon>
     <ImplicitUsings>disable</ImplicitUsings>
+    <StartupHookSupport>false</StartupHookSupport>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../CampusLink.Core/CampusLink.Core.csproj" />

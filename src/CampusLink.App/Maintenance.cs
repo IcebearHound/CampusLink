@@ -5,7 +5,8 @@ namespace CampusLink.App;
 
 internal sealed record UpdatePlan(Guid Id, bool Rollback, int ParentPid, long ParentStarted, string? Profile, string Version);
 internal sealed record UpdateResult(bool Success, string Message);
-internal sealed record PreparedUpdate(PortableWorkspace Workspace, Guid Id, bool Rollback, Version Version);
+internal sealed record PreparedUpdate(PortableWorkspace Workspace, Guid Id, bool Rollback, Version Version,
+    ProtectedMaintenance.Session? ProtectedSession = null);
 
 internal static class Maintenance
 {
@@ -15,16 +16,22 @@ internal static class Maintenance
     public static Version Version { get; } = new(typeof(App).Assembly.GetName().Version!.ToString(3));
     public static PortableWorkspace Current { get; } = new(AppContext.BaseDirectory);
 
-    public static async Task<PreparedUpdate> PrepareAsync(UpdateOffer? offer, IProgress<double>? progress, CancellationToken ct)
+    public static async Task<PreparedUpdate> PrepareAsync(UpdateOffer? offer, string? profile, IProgress<double>? progress, CancellationToken ct)
     {
         var workspace = Current;
         var installed = new Version(PortableInstall.Inspect(workspace.Install).Version);
         if (installed != Version) throw new IOException("程序与便携包清单版本不一致。请重新解压便携包。");
-        workspace.EnsureOwned(create: true);
-        using var gate = workspace.Lock();
         if (File.Exists(workspace.Journal)) throw new IOException("有一项更新尚未完成。");
         Version target = offer?.Version ?? workspace.AvailableRollback() ?? throw new IOException("没有可回撤的上一个版本。");
         if (offer is null ? target >= installed : target <= installed) throw new IOException("目标版本与更新方式不符。");
+        if (UpdateAccess.NeedsElevation(workspace))
+        {
+            var session = await ProtectedMaintenance.AuthorizeAsync(workspace, target, offer is null, profile, progress, ct);
+            return new(workspace, Guid.Empty, offer is null, target, session);
+        }
+        workspace.EnsureOwned(create: true);
+        using var gate = workspace.Lock();
+        if (File.Exists(workspace.Journal)) throw new IOException("有一项更新尚未完成。");
         Guid id = Guid.NewGuid();
         string job = workspace.Job(id);
         Directory.CreateDirectory(job);
@@ -51,12 +58,14 @@ internal static class Maintenance
 
     public static void Abandon(PreparedUpdate job)
     {
+        if (job.ProtectedSession is { } session) { session.Dispose(); return; }
         job.Workspace.EnsureOwned();
         PortableWorkspace.DeleteOwnedTree(job.Workspace.Job(job.Id));
     }
 
     public static void Start(PreparedUpdate prepared, string? profile)
     {
+        if (prepared.ProtectedSession is { } session) { session.Commit(); return; }
         var ws = prepared.Workspace;
         using var gate = ws.Lock();
         var parent = Process.GetCurrentProcess();

@@ -124,11 +124,11 @@ public sealed class PortableWorkspace
         Root = Path.Combine(parent, "." + Path.GetFileName(Install) + ".campuslink");
     }
 
-    public void EnsureOwned(bool create = false)
+    public void EnsureOwned(bool create = false, bool initializedRoot = false)
     {
         ReceivePaths.CheckChain(Root);
         var signature = Path.Combine(Root, Owner);
-        if (create && !Directory.Exists(Root))
+        if (create && (initializedRoot || !Directory.Exists(Root)))
         {
             Directory.CreateDirectory(Root);
             using var file = new FileStream(signature, FileMode.CreateNew, FileAccess.Write, FileShare.None);

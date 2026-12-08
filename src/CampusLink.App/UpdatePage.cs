@@ -166,9 +166,11 @@ public partial class MainWindow
                     {
                         meter.IsIndeterminate = p >= 100;
                         meter.Value = p;
-                        note.Text = p < 100 ? $"正在下载 · {p:0}%" : "正在校验、解压并准备重启…";
+                        note.Text = p < 0 ? "此安装目录不可写，请在 Windows 提示中授权更新助手。"
+                            : p < 100 ? $"正在下载 · {p:0}%" : "正在校验、解压并准备重启…";
                     });
-                    prepared = await Task.Run(() => Maintenance.PrepareAsync(offer, progress, ct.Token));
+                    var profile = Program.UpdateProfile;
+                    prepared = await Task.Run(() => Maintenance.PrepareAsync(offer, profile, progress, ct.Token));
                     if (dialog.IsVisible) dialog.Close();
                 }
                 catch (Exception ex) when (Maintenance.Expected(ex))
@@ -186,7 +188,8 @@ public partial class MainWindow
             {
                 state.Say(failure switch
                 {
-                    UnauthorizedAccessException => "无法写入更新目录。若安装在受保护的位置，请先退出 CampusLink，以管理员身份重新打开后再更新。",
+                    UnauthorizedAccessException => "无法写入更新目录，当前版本不受影响。",
+                    OperationCanceledException => failure.Message,
                     IOException or InvalidDataException => failure.Message,
                     _ => "未能准备更新，当前版本仍可正常使用。"
                 });

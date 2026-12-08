@@ -22,6 +22,20 @@ public partial class App : Application
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        if (e.Args is ["--maintenance-supervise", var supervisedVersion, var supervisedOperation, var parentId, var born, var userProfile] &&
+            ProtectedMaintenance.Valid(supervisedVersion, supervisedOperation, out var supervisedTarget) &&
+            int.TryParse(parentId, out var originalPid) && long.TryParse(born, out var originalStart))
+        {
+            _ = RunProtectedHelperAsync(() => ProtectedMaintenance.SuperviseAsync(supervisedTarget,
+                supervisedOperation == "rollback", originalPid, originalStart, userProfile.Length == 0 ? null : userProfile), true);
+            return;
+        }
+        if (e.Args is ["--maintenance-privileged", var nonce, var adminVersion, var adminOperation] &&
+            Guid.TryParseExact(nonce, "N", out var pipeId) && ProtectedMaintenance.Valid(adminVersion, adminOperation, out var adminTarget))
+        {
+            _ = RunProtectedHelperAsync(() => ProtectedMaintenance.ApplyAsync(pipeId, adminTarget, adminOperation == "rollback"), false);
+            return;
+        }
         if (e.Args is ["--maintenance", var install, var operation] && Guid.TryParseExact(operation, "N", out var job))
         {
             _ = RunUpdateHelperAsync(install, job);
@@ -78,6 +92,19 @@ public partial class App : Application
         try { await Maintenance.RunHelperAsync(install, id); }
         finally { Shutdown(); }
     }
+
+    private async Task RunProtectedHelperAsync(Func<Task> role, bool supervisor)
+    {
+        try { await role(); }
+        catch (Exception ex) when (Maintenance.Expected(ex) || ex is ArgumentException or System.Security.SecurityException)
+        {
+            if (supervisor)
+                Console.WriteLine(ProtectedMaintenance.Cancelled(ex) ? "cancelled" : "error:" + ex.Message.Replace('\r', ' ').Replace('\n', ' '));
+        }
+        finally { Shutdown(); }
+    }
+
+    internal string? UpdateProfile => profile is { IsDefault: false } local ? local.Root : null;
 
     private async Task FinishMaintenanceAsync(bool probe, Guid id, int helper)
     {
