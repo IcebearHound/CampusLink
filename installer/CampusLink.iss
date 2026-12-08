@@ -29,9 +29,10 @@ AppendDefaultDirName=no
 ShowLanguageDialog=no
 UsePreviousAppDir=yes
 PrivilegesRequired=lowest
+PrivilegesRequiredOverridesAllowed=commandline
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-MinVersion=10.0
+MinVersion=10.0.14393
 CloseApplications=no
 RestartApplications=no
 SetupIconFile=..\src\CampusLink.App\Assets\CampusLink.ico
@@ -54,6 +55,10 @@ zh.AlreadyInstalled=已安装 CampusLink。请在应用内检查更新；手动�
 en.AlreadyInstalled=CampusLink is already installed. Check updates in the app. Uninstall before a manual reinstall; settings and received files are kept.
 zh.Permissions=当前账户无法写入该位置。请选择可写的目录。
 en.Permissions=This location is not writable. Choose a folder you can write to.
+zh.Unwritable=无法写入所选目录。请确认磁盘可写并检查安装路径。
+en.Unwritable=The selected location cannot be written to. Check the drive and installation path.
+zh.DesktopIcon=创建桌面快捷方式
+en.DesktopIcon=Create a desktop shortcut
 zh.Running=请从系统托盘退出正在运行的 CampusLink，然后重试。
 en.Running=Quit CampusLink from the system tray, then try again.
 zh.NoUninstall=请先从系统托盘退出 CampusLink，等待更新结束后再卸载。
@@ -62,12 +67,17 @@ zh.UnsafeUninstall=卸载目录包含连接、重解析点或缺少清单。为�
 en.UnsafeUninstall=Uninstall stopped because its file inventory is missing or a managed path is linked elsewhere.
 
 [Files]
-Source: "{#UiDir}\CampusLink.SetupUi.exe"; Flags: dontcopy
+Source: "{#UiDir}\CampusLink.SetupUi.exe"; Flags: dontcopy nocompression
+Source: "{#UiDir}\CampusLink.SetupUi.exe.config"; Flags: dontcopy nocompression
 Source: "{#PayloadDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
 Source: "{#Inventory}"; DestDir: "{code:MetadataDir}"; DestName: "payload-files.txt"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\CampusLink"; Filename: "{app}\CampusLink.exe"; WorkingDir: "{app}"
+Name: "{autodesktop}\CampusLink"; Filename: "{app}\CampusLink.exe"; WorkingDir: "{app}"; Tasks: desktopicon; Check: DesktopShortcutAvailable
+
+[Tasks]
+Name: "desktopicon"; Description: "{cm:DesktopIcon}"
 
 [Code]
 const
@@ -85,8 +95,11 @@ function CloseHandle(Handle: NativeInt): Integer;
   external 'CloseHandle@kernel32.dll stdcall';
 function CreateSetupMutex(Attributes: NativeInt; InitialOwner: Integer; Name: String): NativeInt;
   external 'CreateMutexW@kernel32.dll stdcall';
-function SetEnvironmentVariable(Name, Value: String): Integer;
-  external 'SetEnvironmentVariableW@kernel32.dll stdcall';
+
+function DesktopShortcutAvailable: Boolean;
+begin
+  Result := not FileExists(ExpandConstant('{autodesktop}\CampusLink.lnk'));
+end;
 
 function DefaultParent: String;
 begin
@@ -94,17 +107,23 @@ begin
   else Result := ExpandConstant('{localappdata}\Programs');
 end;
 
-function RegisteredLocation: String;
+function RegisteredAt(const Root: Integer): String;
 var Location, Uninstaller: String;
 begin
   Result := '';
-  if RegQueryStringValue(HKCU, '{#UninstallKey}', 'InstallLocation', Location) and
-    RegQueryStringValue(HKCU, '{#UninstallKey}', 'UninstallString', Uninstaller) and
+  if RegQueryStringValue(Root, '{#UninstallKey}', 'InstallLocation', Location) and
+    RegQueryStringValue(Root, '{#UninstallKey}', 'UninstallString', Uninstaller) and
     FileExists(RemoveQuotes(Uninstaller)) then
     Result := RemoveBackslashUnlessRoot(Location)
-  else if RegQueryStringValue(HKCU, '{#LegacyUninstallKey}', 'InstallLocation', Location) and
+  else if (Root = HKCU) and RegQueryStringValue(Root, '{#LegacyUninstallKey}', 'InstallLocation', Location) and
     (Location <> '') and FileExists(AddBackslash(Location) + 'Uninstall.exe') then
     Result := RemoveBackslashUnlessRoot(Location);
+end;
+
+function RegisteredLocation: String;
+begin
+  Result := RegisteredAt(HKLM64);
+  if Result = '' then Result := RegisteredAt(HKCU);
 end;
 
 function ReserveSetup(const Role: String): Boolean;
@@ -138,13 +157,8 @@ begin
   end;
 
   ExtractTemporaryFile('CampusLink.SetupUi.exe');
+  ExtractTemporaryFile('CampusLink.SetupUi.exe.config');
   TempDir := ExpandConstant('{tmp}');
-  if (SetEnvironmentVariable('CAMPUSLINK_SETUP_ORIGINAL_CACHE', '=' + GetEnv('DOTNET_BUNDLE_EXTRACT_BASE_DIR')) = 0) or
-     (SetEnvironmentVariable('DOTNET_BUNDLE_EXTRACT_BASE_DIR', TempDir) = 0) then
-  begin
-    MsgBox(CustomMessage('StartFailed'), mbError, MB_OK);
-    Exit;
-  end;
   Args := QuoteArgument(ExpandConstant('{srcexe}')) + ' ' + ActiveLanguage + ' ' +
     QuoteArgument(DefaultParent) + ' ' + QuoteArgument(RegisteredLocation);
   if not Exec(AddBackslash(TempDir) + 'CampusLink.SetupUi.exe', Args, TempDir,
@@ -204,11 +218,11 @@ begin
   end;
 end;
 
-function Writable(Path: String): Boolean;
+function WriteAccessError(Path: String): Integer;
 var Parent: String; Handle: NativeInt; Access: Cardinal;
 begin
-  Result := False;
-  Access := 2; { FILE_ADD_FILE }
+  Result := 3; { ERROR_PATH_NOT_FOUND }
+  Access := 6; { FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY }
   while not DirExists(Path) do
   begin
     Parent := ExtractFileDir(Path);
@@ -217,15 +231,16 @@ begin
     Access := 4; { FILE_ADD_SUBDIRECTORY }
   end;
   Handle := OpenDirectory(Path, Access, 7, 0, 3, $02000000, 0);
+  Result := DLLGetLastError;
   if Handle <> -1 then
   begin
     CloseHandle(Handle);
-    Result := True;
+    Result := 0;
   end;
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
-var Destination, Sidecar, Code: String;
+var Destination, Sidecar, Code: String; AppError, MetadataError: Integer;
 begin
   Result := '';
   Destination := ExpandConstant('{app}');
@@ -234,7 +249,14 @@ begin
   if RegisteredLocation <> '' then Code := 'AlreadyInstalled'
   else if CheckForMutexes('Local\CampusLink.Desktop') then Code := 'Running'
   else if not ChainSafe(Destination) or not ChainSafe(Sidecar) or HasEntries(Destination) or HasEntries(Sidecar) then Code := 'Occupied'
-  else if not Writable(Destination) or not Writable(Sidecar) then Code := 'Permissions';
+  else
+  begin
+    AppError := WriteAccessError(Destination);
+    MetadataError := WriteAccessError(Sidecar);
+    if ((AppError <> 0) and (AppError <> 5) and (AppError <> 1314)) or
+       ((MetadataError <> 0) and (MetadataError <> 5) and (MetadataError <> 1314)) then Code := 'Unwritable'
+    else if (AppError <> 0) or (MetadataError <> 0) then Code := 'Permissions';
+  end;
   if Code <> '' then
   begin
     Log('CampusLink setup preflight: ' + Code);
@@ -324,7 +346,7 @@ begin
       DeleteFile(AddBackslash(Work) + 'update.lock');
       RemoveDir(Work);
     end;
-  if RegQueryStringValue(HKCU, StartupRun, Product, Command) and
+  if not IsAdminInstallMode and RegQueryStringValue(HKCU, StartupRun, Product, Command) and
     (CompareText(Command, '"' + AddBackslash(AppDir) + 'CampusLink.exe" --tray') = 0) then
     RegDeleteValue(HKCU, StartupRun, Product);
 end;

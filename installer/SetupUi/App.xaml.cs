@@ -9,7 +9,7 @@ public partial class App : Application
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
-        if (e.Args is not [var engine, var language, var defaultParent, var existing])
+        if (e.Args.Length != 4)
         {
             Shutdown(2);
             return;
@@ -45,21 +45,13 @@ public partial class App : Application
             colors["Accent"] = SystemColors.HighlightColor;
             colors["ToggleThumb"] = SystemColors.HighlightTextColor;
         }
-        foreach (var (key, color) in colors)
+        foreach (var pair in colors)
         {
-            var brush = new SolidColorBrush(color);
+            var brush = new SolidColorBrush(pair.Value);
             brush.Freeze();
-            Resources[key] = brush;
+            Resources[pair.Key] = brush;
         }
-
-        // The WPF bootstrap has already loaded. Child processes use their normal .NET cache.
-        const string cacheMarker = "CAMPUSLINK_SETUP_ORIGINAL_CACHE";
-        if (Environment.GetEnvironmentVariable(cacheMarker) is { Length: > 0 } cache && cache[0] == '=')
-        {
-            Environment.SetEnvironmentVariable("DOTNET_BUNDLE_EXTRACT_BASE_DIR", cache.Length == 1 ? null : cache[1..]);
-            Environment.SetEnvironmentVariable(cacheMarker, null);
-        }
-        MainWindow = new InstallerWindow(engine, language == "en", defaultParent, string.IsNullOrEmpty(existing) ? null : existing);
+        MainWindow = new InstallerWindow(e.Args[0], e.Args[1] == "en", e.Args[2], string.IsNullOrEmpty(e.Args[3]) ? null : e.Args[3]);
         MainWindow.Show();
     }
 

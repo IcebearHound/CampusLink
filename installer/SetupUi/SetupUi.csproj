@@ -1,10 +1,13 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net10.0-windows</TargetFramework>
+    <TargetFramework>net462</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <PlatformTarget>x64</PlatformTarget>
     <UseWPF>true</UseWPF>
     <AssemblyName>CampusLink.SetupUi</AssemblyName>
     <RootNamespace>CampusLink.Setup</RootNamespace>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>../../src/CampusLink.App/Assets/CampusLink.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>

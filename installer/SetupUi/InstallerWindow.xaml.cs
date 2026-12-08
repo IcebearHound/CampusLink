@@ -1,21 +1,24 @@
 using System.Diagnostics;
 using System.IO;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Input;
-using Microsoft.Win32;
+using System.Windows.Interop;
 
 namespace CampusLink.Setup;
 
 internal partial class InstallerWindow : Window
 {
     private enum Stage { Location, Installing, Ready }
-    private enum Failure { None, Occupied, Permissions, AlreadyInstalled, Running, Install, Launch }
+    private enum Failure { None, Occupied, Permissions, Unwritable, AlreadyInstalled, Running, Install, Launch, UacCancelled, Browse }
     private static readonly Version SetupVersion = typeof(InstallerWindow).Assembly.GetName().Version!;
     private readonly string engine;
     private readonly string? existing;
     private bool english;
+    private bool requestingAdmin;
     private Stage stage;
     private Failure failure;
     private string? destination, log;
@@ -54,24 +57,34 @@ internal partial class InstallerWindow : Window
         LocationStep.Text = L("01    安装位置", "01    Destination");
         CopyStep.Text = L("02    安装文件", "02    Installation");
         ReadyStep.Text = L("03    开始使用", "03    Get started");
-        foreach (var (step, index) in new[] { (LocationStep, Stage.Location), (CopyStep, Stage.Installing), (ReadyStep, Stage.Ready) })
+        MarkStep(LocationStep, Stage.Location);
+        MarkStep(CopyStep, Stage.Installing);
+        MarkStep(ReadyStep, Stage.Ready);
+        void MarkStep(System.Windows.Controls.TextBlock step, Stage index)
         {
             step.FontWeight = stage == index ? FontWeights.SemiBold : FontWeights.Normal;
             step.SetResourceReference(System.Windows.Controls.TextBlock.ForegroundProperty, stage == index ? "Text" : "Muted");
         }
 
-        (Heading.Text, Description.Text) = stage switch
+        Heading.Text = stage switch
         {
-            Stage.Installing => (L("正在安装 CampusLink", "Installing CampusLink"),
-                L("正在写入程序文件和开始菜单快捷方式，请稍候。", "Copying program files and creating a Start menu shortcut.")),
-            Stage.Ready => (L("安装完成", "Ready to go"),
-                L("启动 CampusLink，即可配对设备，发送文件和剪贴板。", "Launch CampusLink to pair a device and share files or clipboard text.")),
-            _ when existing is not null => (L("已安装 CampusLink", "CampusLink is already installed"),
-                L("请在 CampusLink 内打开「设置 → 软件更新」。若需手动重装，请先卸载。", "Open Settings → Software update in CampusLink. To reinstall manually, uninstall first.")),
-            _ => (L("选择安装位置", "Choose where to install"),
-                L("选择上级目录。安装程序会自动创建 CampusLink 子文件夹。", "Choose a parent folder. Setup adds a CampusLink subfolder automatically."))
+            Stage.Installing when requestingAdmin => L("等待管理员授权", "Waiting for administrator approval"),
+            Stage.Installing => L("正在安装 CampusLink", "Installing CampusLink"),
+            Stage.Ready => L("安装完成", "Ready to go"),
+            _ when existing is not null => L("已安装 CampusLink", "CampusLink is already installed"),
+            _ => L("选择安装位置", "Choose where to install")
+        };
+        Description.Text = stage switch
+        {
+            Stage.Installing when requestingAdmin => L("当前位置需要管理员权限。授权后将为这台电脑安装 CampusLink。", "This location needs administrator access. Approve the Windows prompt to install CampusLink for this PC."),
+            Stage.Installing => L("正在写入程序文件和快捷方式，请稍候。", "Copying program files and creating shortcuts."),
+            Stage.Ready => L("启动 CampusLink，即可配对设备，发送文件和剪贴板。", "Launch CampusLink to pair a device and share files or clipboard text."),
+            _ when existing is not null => L("请在 CampusLink 内打开「设置 → 软件更新」。若需手动重装，请先卸载。", "Open Settings → Software update in CampusLink. To reinstall manually, uninstall first."),
+            _ => L("选择上级目录。安装程序会自动创建 CampusLink 子文件夹。", "Choose a parent folder. Setup adds a CampusLink subfolder automatically.")
         };
         PathCard.Visibility = Show(stage == Stage.Location);
+        DesktopShortcut.Visibility = Show(stage == Stage.Location && existing is null);
+        DesktopShortcut.Content = L("创建桌面快捷方式", "Create a desktop shortcut");
         ProgressCard.Visibility = Show(stage == Stage.Installing);
         ReadyCard.Visibility = Show(stage == Stage.Ready);
         InstallProgress.IsIndeterminate = stage == Stage.Installing;
@@ -117,9 +130,10 @@ internal partial class InstallerWindow : Window
         if (!Regex.IsMatch(path, @"^[a-zA-Z]:\\") || path.IndexOfAny(Path.GetInvalidPathChars()) >= 0) return null;
         try
         {
-            var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
-            if (full[3..].Split('\\', StringSplitOptions.RemoveEmptyEntries)
-                .Any(part => part.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || part.EndsWith(' ') || part.EndsWith('.')))
+            var full = Path.GetFullPath(path);
+            if (full.Length > 3) full = full.TrimEnd('\\');
+            if (full.Substring(3).Split(new[] { '\\' }, StringSplitOptions.RemoveEmptyEntries)
+                .Any(part => part.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || part.EndsWith(" ", StringComparison.Ordinal) || part.EndsWith(".", StringComparison.Ordinal)))
                 return null;
             return Path.GetFileName(full).Equals("CampusLink", StringComparison.OrdinalIgnoreCase)
                 ? full : Path.Combine(full, "CampusLink");
@@ -137,9 +151,13 @@ internal partial class InstallerWindow : Window
 
     private void Browse(object sender, RoutedEventArgs args)
     {
-        var picker = new OpenFolderDialog { Title = L("选择程序安装的上级目录", "Choose the parent installation folder") };
-        if (Directory.Exists(ParentBox.Text)) picker.InitialDirectory = ParentBox.Text;
-        if (picker.ShowDialog(this) == true) ParentBox.Text = picker.FolderName;
+        try
+        {
+            var selected = FolderPicker.Pick(new WindowInteropHelper(this).Handle,
+                L("选择程序安装的上级目录", "Choose the parent installation folder"), ParentBox.Text);
+            if (selected is not null) ParentBox.Text = selected;
+        }
+        catch (COMException) { failure = Failure.Browse; Render(); }
     }
 
     private async void ContinueClick(object sender, RoutedEventArgs args)
@@ -160,49 +178,97 @@ internal partial class InstallerWindow : Window
             return;
         }
 
+        var createDesktopShortcut = DesktopShortcut.IsChecked == true;
         failure = Failure.None;
         log = null;
         stage = Stage.Installing;
         Render();
         try
         {
-            failure = await RunBackendAsync(path);
+            failure = await RunBackendAsync(path, createDesktopShortcut, elevated: false);
+            if (failure == Failure.Permissions)
+            {
+                requestingAdmin = true;
+                failure = Failure.None;
+                Render();
+                // Let the location/permission explanation paint before UAC takes focus.
+                await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
+                failure = await RunBackendAsync(path, createDesktopShortcut, elevated: true);
+            }
             if (failure == Failure.None) stage = Stage.Ready;
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or InvalidOperationException)
+        catch (Win32Exception error) when (requestingAdmin && error.NativeErrorCode == 1223)
+        { failure = Failure.UacCancelled; }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or Win32Exception or InvalidOperationException)
         { failure = Failure.Install; }
-        finally { if (stage == Stage.Installing) stage = Stage.Location; Render(); }
+        finally
+        {
+            requestingAdmin = false;
+            if (stage == Stage.Installing) stage = Stage.Location;
+            Render();
+        }
     }
 
-    private async Task<Failure> RunBackendAsync(string path)
+    private async Task<Failure> RunBackendAsync(string path, bool desktop, bool elevated)
     {
-        var job = Directory.CreateTempSubdirectory("CampusLinkSetup-");
-        var logPath = log = Path.Combine(job.FullName, "setup.log");
-        var start = new ProcessStartInfo(engine) { UseShellExecute = false, CreateNoWindow = true };
-        foreach (var arg in new[] { "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLINTERACTIVE=yes",
-            english ? "/LANG=en" : "/LANG=zh", $"/DIR={path}", $"/LOG={logPath}" })
-            start.ArgumentList.Add(arg);
+        var options = new List<string> { "/VERYSILENT", "/NORESTART", "/CLINTERACTIVE=yes", english ? "/LANG=en" : "/LANG=zh",
+            Quote($"/DIR={path}"), desktop ? "/TASKS=desktopicon" : "/MERGETASKS=!desktopicon" };
+        var start = new ProcessStartInfo(engine) { UseShellExecute = elevated, CreateNoWindow = !elevated };
+        DirectoryInfo? job = null;
+        string? logPath = null;
+        if (elevated)
+        {
+            start.Verb = "runas";
+            options.Add("/ALLUSERS");
+            options.Add("/LOG"); // Never supply a writable log path to the administrator process.
+        }
+        else
+        {
+            job = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "CampusLinkSetup-" + Guid.NewGuid().ToString("N")));
+            logPath = log = Path.Combine(job.FullName, "setup.log");
+            options.Add("/SUPPRESSMSGBOXES");
+            options.Add(Quote($"/LOG={logPath}"));
+        }
+        start.Arguments = string.Join(" ", options);
         using var process = Process.Start(start) ?? throw new InvalidOperationException();
-        await process.WaitForExitAsync();
+        if (elevated)
+        {
+            requestingAdmin = false;
+            Render();
+        }
+        await Task.Run(() => process.WaitForExit());
         if (process.ExitCode == 0 && File.Exists(Path.Combine(path, "CampusLink.exe")))
         {
-            try { File.Delete(logPath); job.Delete(); }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
-            log = null;
+            if (job is not null) DiscardLog(job);
             return Failure.None;
         }
-        if (!File.Exists(logPath)) return Failure.Install;
+        if (logPath is null || !File.Exists(logPath)) return elevated ? Failure.Permissions : Failure.Install;
         const string prefix = "CampusLink setup preflight: ";
-        var line = (await File.ReadAllLinesAsync(logPath)).LastOrDefault(line => line.Contains(prefix, StringComparison.Ordinal));
+        var line = File.ReadLines(logPath).LastOrDefault(entry => entry.IndexOf(prefix, StringComparison.Ordinal) >= 0);
         if (line is null) return Failure.Install;
-        var code = line[(line.IndexOf(prefix, StringComparison.Ordinal) + prefix.Length)..];
-        return Enum.TryParse<Failure>(code, out var result) && result != Failure.None ? result : Failure.Install;
+        var code = line.Substring(line.IndexOf(prefix, StringComparison.Ordinal) + prefix.Length);
+        if (!Enum.TryParse<Failure>(code, out var result) || result == Failure.None) return Failure.Install;
+        if (result == Failure.Permissions && job is not null) DiscardLog(job);
+        return result;
     }
+
+    private void DiscardLog(DirectoryInfo job)
+    {
+        try { File.Delete(log!); job.Delete(); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        log = null;
+    }
+
+    // These values are validated Windows file paths with no quotes or terminal separators.
+    private static string Quote(string argument) => "\"" + argument + "\"";
 
     private string FailureText() => failure switch
     {
         Failure.Occupied => L("目标目录非空或包含链接。请选择新目录或空目录。", "The destination is not empty or contains a link. Choose a new or empty folder."),
-        Failure.Permissions => L("当前账户无法写入该位置。请选择可写的目录。", "This location is not writable. Choose a folder you can write to."),
+        Failure.Permissions => L("管理员安装未完成。请检查所选位置，或换一个可写的目录。", "Administrator installation did not complete. Check the location or choose a writable folder."),
+        Failure.Unwritable => L("无法写入所选目录。请确认磁盘可写并检查安装路径。", "The selected location cannot be written to. Check the drive and installation path."),
+        Failure.UacCancelled => L("已取消管理员授权，程序文件没有写入。可重试，或选择个人可写的目录。", "Administrator approval was cancelled. No program files were written. Try again or choose a folder you can write to."),
+        Failure.Browse => L("未能打开文件夹选择器。可直接输入上级目录。", "Could not open the folder picker. Enter the parent folder directly."),
         Failure.AlreadyInstalled => L("已安装 CampusLink。请在应用内更新，手动重装前请先卸载。", "CampusLink is already installed. Update in the app or uninstall before reinstalling."),
         Failure.Running => L("请从系统托盘退出正在运行的 CampusLink，然后重试。", "Quit CampusLink from the system tray, then try again."),
         Failure.Launch => L("安装已完成。若无法自动启动，请从开始菜单打开 CampusLink。", "CampusLink is installed. Open it from Start if it does not launch automatically."),

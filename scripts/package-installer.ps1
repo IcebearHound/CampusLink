@@ -55,8 +55,7 @@ $Compiler = (Get-Item -LiteralPath $Compiler).FullName
 $template = Join-Path $repo 'installer/CampusLink.iss'
 $ui = Join-Path $staging 'setup-ui'
 $uiProject = Join-Path $repo 'installer/SetupUi/SetupUi.csproj'
-$publish = @('publish', $uiProject, '-c', 'Release', '-r', 'win-x64', '--self-contained', 'true', "-p:Version=$version",
-    '-p:PublishSingleFile=true', '-p:EnableCompressionInSingleFile=true', '-p:IncludeNativeLibrariesForSelfExtract=true',
+$publish = @('publish', $uiProject, '-c', 'Release', "-p:Version=$version",
     '-p:DebugType=None', '-p:DebugSymbols=false', '-o', $ui)
 & $Dotnet @publish | Out-Host
 if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath (Join-Path $ui 'CampusLink.SetupUi.exe') -PathType Leaf)) {

@@ -184,7 +184,12 @@ public partial class MainWindow
             if (working is not null) await working;
             if (error is { } failure)
             {
-                state.Say(failure is IOException or InvalidDataException ? failure.Message : "未能准备更新，当前版本仍可正常使用。");
+                state.Say(failure switch
+                {
+                    UnauthorizedAccessException => "无法写入更新目录。若安装在受保护的位置，请先退出 CampusLink，以管理员身份重新打开后再更新。",
+                    IOException or InvalidDataException => failure.Message,
+                    _ => "未能准备更新，当前版本仍可正常使用。"
+                });
                 return;
             }
             if (prepared is null || ct.IsCancellationRequested) return;

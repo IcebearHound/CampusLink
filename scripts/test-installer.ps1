@@ -1,15 +1,24 @@
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Installer)
+param([Parameter(Mandatory)][string]$Installer, [switch]$AllUsers)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $exe = (Get-Item -LiteralPath $Installer).FullName
-$receipt = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{867FCA6B-31DF-45E5-A079-6A612FE8DD1B}_is1'
+$receiptKey = '\Software\Microsoft\Windows\CurrentVersion\Uninstall\{867FCA6B-31DF-45E5-A079-6A612FE8DD1B}_is1'
+$personalReceipt = "HKCU:$receiptKey"
+$sharedReceipt = "HKLM:$receiptKey"
+$receipt = if ($AllUsers) { $sharedReceipt } else { $personalReceipt }
 $legacyReceipt = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\CampusLink'
-if ((Test-Path -LiteralPath $receipt) -or (Test-Path -LiteralPath $legacyReceipt)) {
+if ((Test-Path -LiteralPath $personalReceipt) -or (Test-Path -LiteralPath $sharedReceipt) -or (Test-Path -LiteralPath $legacyReceipt)) {
     throw 'Run this smoke test in an account without an existing CampusLink installation.'
 }
-$shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'CampusLink.lnk'
-if (Test-Path -LiteralPath $shortcut) { throw 'An existing CampusLink shortcut is not a test fixture.' }
+$scope = if ($AllUsers) { 'all users' } else { 'current user' }
+$programs = if ($AllUsers) { 'CommonPrograms' } else { 'Programs' }
+$desktop = if ($AllUsers) { 'CommonDesktopDirectory' } else { 'DesktopDirectory' }
+$startShortcut = Join-Path ([Environment]::GetFolderPath($programs, 'DoNotVerify')) 'CampusLink.lnk'
+$desktopShortcut = Join-Path ([Environment]::GetFolderPath($desktop, 'DoNotVerify')) 'CampusLink.lnk'
+if ((Test-Path -LiteralPath $startShortcut) -or (Test-Path -LiteralPath $desktopShortcut)) {
+    throw 'An existing CampusLink shortcut is not a test fixture.'
+}
 $test = Join-Path (Join-Path $repo 'artifacts') ('installer-test-' + [Guid]::NewGuid().ToString('N'))
 $parent = Join-Path $test 'Program Files'
 $app = Join-Path $parent 'CampusLink'
@@ -22,10 +31,12 @@ $appExe = Join-Path $app 'CampusLink.exe'
 $userFile = Join-Path $app 'personal-note.txt'
 $own = $null
 
-function InvokeTestSetup([string]$Destination, [string]$Log, [switch]$UiWorker) {
+function InvokeTestSetup([string]$Destination, [string]$Log, [switch]$UiWorker, [switch]$OmitDesktop) {
     $args = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-','/LANG=zh',
         ('/DIR="' + $Destination + '"'), ('/LOG="' + $Log + '"'))
     if ($UiWorker) { $args += '/CLINTERACTIVE=yes' }
+    if ($AllUsers) { $args += '/ALLUSERS' }
+    if ($OmitDesktop) { $args += '/MERGETASKS=!desktopicon' }
     return Start-Process -FilePath $exe -ArgumentList $args -WindowStyle Hidden -PassThru -Wait
 }
 
@@ -44,6 +55,24 @@ function RemoveTestInstall {
     if ($p.ExitCode -ne 0 -or (Test-Path -LiteralPath $receipt)) { throw 'Uninstall did not remove the test registration.' }
 }
 try {
+    if (!$AllUsers) {
+        $protected = Join-Path $parent 'Protected'
+        [IO.Directory]::CreateDirectory($protected) > $null
+        $originalAcl = Get-Acl -LiteralPath $protected
+        $acl = Get-Acl -LiteralPath $protected
+        $identity = [Security.Principal.WindowsIdentity]::GetCurrent().User
+        $rule = [Security.AccessControl.FileSystemAccessRule]::new($identity, 'CreateDirectories', 'Deny')
+        $acl.AddAccessRule($rule)
+        Set-Acl -LiteralPath $protected -AclObject $acl
+        try {
+            $denied = Join-Path $protected 'CampusLink'
+            AssertRejected $denied 'Permissions' -UiWorker
+            if ((Test-Path -LiteralPath $denied) -or (Test-Path -LiteralPath $receipt)) {
+                throw 'Write-denied preflight changed the installation or registration.'
+            }
+        } finally { Set-Acl -LiteralPath $protected -AclObject $originalAcl }
+        Write-Host 'PASS access denied is reported before writes (safe to request elevation)'
+    }
     $occupied = Join-Path $parent 'Occupied'
     [IO.Directory]::CreateDirectory($occupied) > $null
     $unlisted = Join-Path $occupied 'personal-note.txt'
@@ -56,7 +85,10 @@ try {
     $p = InvokeTestSetup $app $log -UiWorker
     if ($p.ExitCode -ne 0) { throw "Installation failed ($($p.ExitCode)). Setup log: $log" }
     if ((Get-ItemPropertyValue -LiteralPath $receipt -Name InstallLocation).TrimEnd('\') -ne $app -or
-        !(Test-Path -LiteralPath $shortcut) -or !(Test-Path -LiteralPath $uninstaller)) { throw 'Windows integration is incomplete.' }
+        !(Test-Path -LiteralPath $startShortcut) -or !(Test-Path -LiteralPath $desktopShortcut) -or
+        !(Test-Path -LiteralPath $uninstaller)) { throw "Windows integration is incomplete ($scope)." }
+    $shell = New-Object -ComObject WScript.Shell
+    if ($shell.CreateShortcut($desktopShortcut).TargetPath -ne $appExe) { throw 'The desktop shortcut points to the wrong target.' }
     $second = Join-Path $parent 'Second'
     AssertRejected $second 'AlreadyInstalled' -UiWorker
     if (Test-Path -LiteralPath $second) { throw 'A second installation directory was created.' }
@@ -71,15 +103,24 @@ try {
     $end = [DateTimeOffset]::UtcNow.AddSeconds(20)
     do { Start-Sleep -Milliseconds 350; $own.Refresh() } while (!$own.HasExited -and $own.MainWindowTitle -ne 'CampusLink' -and [DateTimeOffset]::UtcNow -lt $end)
     if ($own.HasExited -or $own.MainWindowTitle -ne 'CampusLink') { throw 'Installed executable did not open the desktop window.' }
-    Write-Host "PASS v$($manifest.version) install, Start menu, ARP registration, exact updater manifest and desktop launch"
+    Write-Host "PASS v$($manifest.version) install ($scope), Start menu, desktop icon, ARP registration, updater manifest and launch"
 
     if ($own.Path -eq $appExe) { Stop-Process -Id $own.Id; $own.WaitForExit() }
     [IO.File]::WriteAllText($userFile, 'retained user file')
     RemoveTestInstall
-    if ((Test-Path -LiteralPath $appExe) -or (Test-Path -LiteralPath $shortcut) -or
+    if ((Test-Path -LiteralPath $appExe) -or (Test-Path -LiteralPath $startShortcut) -or (Test-Path -LiteralPath $desktopShortcut) -or
         (Test-Path -LiteralPath $uninstaller) -or !(Test-Path -LiteralPath $settings) -or
         (Get-Content -Raw -LiteralPath $userFile) -ne 'retained user file') { throw 'Uninstall cleanup or data preservation failed.' }
     Write-Host 'PASS uninstall removes the application and shortcuts, not the profile or unlisted files'
+    if (!$AllUsers) {
+        Remove-Item -LiteralPath $userFile
+        $p = InvokeTestSetup $app (Join-Path $test 'opt-out.log') -UiWorker -OmitDesktop
+        if ($p.ExitCode -ne 0 -or !(Test-Path -LiteralPath $startShortcut) -or (Test-Path -LiteralPath $desktopShortcut)) {
+            throw 'Disabling the desktop shortcut also affected Start or failed to skip the desktop.'
+        }
+        RemoveTestInstall
+        Write-Host 'PASS desktop icon can be disabled without losing the Start menu shortcut'
+    }
 } finally {
     if ($own -and !$own.HasExited -and $own.Path -eq $appExe) { Stop-Process -Id $own.Id; $own.WaitForExit() }
     if (Test-Path -LiteralPath $receipt) { RemoveTestInstall }
