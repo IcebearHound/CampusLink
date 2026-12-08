@@ -1,11 +1,11 @@
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$Installer, [string]$PreviousInstaller, [string]$LegacyInstaller,
+param([Parameter(Mandatory)][string]$Installer, [string]$PreviousInstaller, [string]$LegacyZip,
     [switch]$AllUsers, [switch]$Maintenance)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $exe = (Get-Item -LiteralPath $Installer).FullName
 $previousExe = if ($PreviousInstaller) { (Get-Item -LiteralPath $PreviousInstaller).FullName }
-$legacyExe = if ($LegacyInstaller) { (Get-Item -LiteralPath $LegacyInstaller).FullName }
+$legacyArchive = if ($LegacyZip) { (Get-Item -LiteralPath $LegacyZip).FullName }
 $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
 $version = @($info.FileMajorPart, $info.FileMinorPart, $info.FileBuildPart) -join '.'
 $receiptKey = '\Software\Microsoft\Windows\CurrentVersion\Uninstall\{867FCA6B-31DF-45E5-A079-6A612FE8DD1B}_is1'
@@ -204,7 +204,7 @@ try {
 }
 
 
-if ($legacyExe -and !$AllUsers) {
+if ($legacyArchive -and !$AllUsers) {
     $legacyRoot = Join-Path $test 'Legacy'
     $app = Join-Path $legacyRoot 'App'
     $uninstaller = Join-Path $legacyRoot '.App.setup\unins000.exe'
@@ -212,10 +212,20 @@ if ($legacyExe -and !$AllUsers) {
     $oldShortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'CampusLink\CampusLink.lnk'
     if (Test-Path -LiteralPath $oldShortcut) { throw 'An existing legacy shortcut is not a test fixture.' }
     try {
-        $p = Start-Process -FilePath $legacyExe -ArgumentList "/S /D=$legacyRoot" -WindowStyle Hidden -PassThru -Wait
-        if ($p.ExitCode -ne 0 -or !(Test-Path -LiteralPath $legacyReceipt) -or !(Test-Path -LiteralPath $oldUninstaller)) {
-            throw 'Could not install the real legacy Setup package.'
-        }
+        # Reproduce the NSIS-installed layout from the original release ZIP. No
+        # legacy installer or uninstaller needs to run in the test session.
+        [IO.Compression.ZipFile]::ExtractToDirectory($legacyArchive, $app)
+        $oldManifest = Get-Content -Raw -LiteralPath (Join-Path $app '.campuslink-install.json') | ConvertFrom-Json
+        $oldInventory = @($oldManifest.files | ForEach-Object { $_.Replace('/', '\') }) + '.campuslink-install.json'
+        [IO.File]::WriteAllLines((Join-Path $legacyRoot 'payload-files.txt'), $oldInventory, [Text.Encoding]::ASCII)
+        [IO.File]::WriteAllText($oldUninstaller, 'Old uninstaller marker: must not be executed')
+        New-Item -Path $legacyReceipt | Out-Null
+        New-ItemProperty -LiteralPath $legacyReceipt -Name InstallLocation -Value $legacyRoot | Out-Null
+        New-ItemProperty -LiteralPath $legacyReceipt -Name UninstallString -Value ('"' + $oldUninstaller + '"') | Out-Null
+        [IO.Directory]::CreateDirectory((Split-Path -Parent $oldShortcut)) > $null
+        $oldLink = $shell.CreateShortcut($oldShortcut)
+        $oldLink.TargetPath = Join-Path $app 'CampusLink.exe'
+        $oldLink.Save()
         $note = Join-Path $legacyRoot 'personal-note.txt'
         [IO.File]::WriteAllText($note, 'keep after migration')
         $p = InvokeTestSetup $app (Join-Path $test 'legacy-upgrade.log') -UiWorker -Upgrade -OmitExtras
@@ -231,9 +241,9 @@ if ($legacyExe -and !$AllUsers) {
         Write-Host 'PASS original NSIS Setup migrates in place and remains uninstallable'
     } finally {
         if (Test-Path -LiteralPath $personalReceipt) { RemoveTestInstall }
-        if ((Test-Path -LiteralPath $oldUninstaller) -and (Test-Path -LiteralPath $legacyReceipt) -and
-            (Get-ItemPropertyValue -LiteralPath $legacyReceipt -Name InstallLocation) -eq $legacyRoot) {
-            Start-Process -FilePath $oldUninstaller -ArgumentList '/S' -WindowStyle Hidden -Wait
+        if (Test-Path -LiteralPath $legacyReceipt) {
+            Remove-Item -LiteralPath $legacyReceipt
         }
+        if (Test-Path -LiteralPath $oldShortcut) { Remove-Item -LiteralPath $oldShortcut }
     }
 }

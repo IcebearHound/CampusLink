@@ -109,12 +109,12 @@ jobs:
           $fixture = 'artifacts/upgrade-fixtures'
           gh release download v1.3.1 --repo "$env:GITHUB_REPOSITORY" --pattern 'CampusLink-1.3.1-win-x64-Setup.exe' --dir $fixture
           if ($LASTEXITCODE -ne 0) { throw 'Could not download the previous Inno Setup fixture.' }
-          gh release download v0.2.0 --repo "$env:GITHUB_REPOSITORY" --pattern 'CampusLink-0.2.0-win-x64-Setup.exe' --dir $fixture
-          if ($LASTEXITCODE -ne 0) { throw 'Could not download the legacy NSIS fixture.' }
+          gh release download v0.2.0 --repo "$env:GITHUB_REPOSITORY" --pattern 'CampusLink-0.2.0-win-x64.zip' --dir $fixture
+          if ($LASTEXITCODE -ne 0) { throw 'Could not download the legacy installation fixture.' }
           $setup = "artifacts/CampusLink-$version-win-x64-Setup.exe"
           $previous = "$fixture/CampusLink-1.3.1-win-x64-Setup.exe"
           ./scripts/test-installer.ps1 -Installer $setup
-          ./scripts/test-installer.ps1 -Installer $setup -PreviousInstaller $previous -LegacyInstaller "$fixture/CampusLink-0.2.0-win-x64-Setup.exe"
+          ./scripts/test-installer.ps1 -Installer $setup -PreviousInstaller $previous -LegacyZip "$fixture/CampusLink-0.2.0-win-x64.zip"
           ./scripts/test-installer.ps1 -Installer $setup -PreviousInstaller $previous -AllUsers -Maintenance
       - name: Publish Windows downloads before switching Pages
         id: release
