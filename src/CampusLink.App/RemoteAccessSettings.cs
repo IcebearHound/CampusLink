@@ -12,6 +12,8 @@ internal sealed class RemoteAccessSettings
     private readonly Window main;
     private readonly RemoteDesktop desktop;
     private readonly string targetsFile;
+    private readonly IReadOnlyList<RememberedDevice> known;
+    private readonly Action<RememberedDevice>? reconnect;
     private readonly ComboBox saved=new() { MinWidth=190,Margin=new(0,6,0,7),DisplayMemberPath=nameof(RemoteComputer.Name) };
     private readonly TextBox name=new() { MaxLength=48 }, host=new() { MaxLength=253 }, mac=new() { MaxLength=23 };
     private readonly StackPanel trusted=new();
@@ -19,9 +21,10 @@ internal sealed class RemoteAccessSettings
     private List<RemoteComputer> computers=[];
     private bool waking,loaded=true;
 
-    internal RemoteAccessSettings(Window main,string profileRoot,RemoteDesktop desktop)
+    internal RemoteAccessSettings(Window main,string profileRoot,RemoteDesktop desktop,
+        IReadOnlyList<RememberedDevice>? known=null,Action<RememberedDevice>? reconnect=null)
     {
-        this.main=main; this.desktop=desktop;
+        this.main=main; this.desktop=desktop; this.known=known ?? []; this.reconnect=reconnect;
         targetsFile=Path.Combine(profileRoot,"remote-computers.json");
     }
 
@@ -38,7 +41,10 @@ internal sealed class RemoteAccessSettings
         window.SetResourceReference(Window.ForegroundProperty,"Ink");
         window.SetResourceReference(Window.FontFamilyProperty,"BodyFont");
 
-        body.Children.Add(MainWindow.CardHeading("常用电脑","monitor"));
+        AddHistory(body,window);
+        var manual=new StackPanel {Margin=new(0,7,0,0)};
+        body.Children.Add(new Expander {Header="高级 · 手动配置",Content=manual,Margin=new(0,14,0,18)});
+        body=manual;
         Note(body,"同一局域网可发送网络唤醒。锁屏登录使用 Windows 远程桌面，请先在目标电脑开启，并通过局域网或 VPN 连接。");
         AutomationProperties.SetName(saved,"常用电脑");
         body.Children.Add(saved);
@@ -53,6 +59,7 @@ internal sealed class RemoteAccessSettings
         Add(actions,"保存",SaveComputer);
         Add(actions,"新增",()=> { saved.SelectedIndex=-1; name.Clear(); host.Clear(); mac.Clear(); name.Focus(); },"Quiet");
         Add(actions,"移除",RemoveComputer,"Quiet");
+        body=(StackPanel)scroll.Content;
         body.Children.Add(MainWindow.CardHeading("允许免确认的设备","check"));
         Note(body,"信任只能在对方发起协助、你第一次同意时授予。仅在 CampusLink 已连接、Windows 未锁屏并且权限未撤销时免确认。");
         body.Children.Add(trusted);
@@ -70,6 +77,65 @@ internal sealed class RemoteAccessSettings
         { loaded=false; status.Text="无法读取常用电脑记录，未覆盖原文件。"; }
         ShowTrust();
         window.ShowDialog();
+    }
+
+    private void AddHistory(Panel root,Window window)
+    {
+        root.Children.Add(MainWindow.CardHeading("常用电脑","monitor"));
+        if (known.Count==0)
+        {
+            Note(root,"完成一次新版 Windows 配对后，将自动补齐可用的唤醒和登录资料。");
+            return;
+        }
+
+        var devices=new ComboBox {ItemsSource=known,DisplayMemberPath="Device.Name",SelectedIndex=0,Margin=new(0,7,0,8)};
+        AutomationProperties.SetName(devices,"选择历史设备");
+        root.Children.Add(devices);
+        var detail=new TextBlock {TextWrapping=TextWrapping.Wrap,Margin=new(0,3,0,6)};
+        detail.SetResourceReference(FrameworkElement.StyleProperty,"Low");
+        root.Children.Add(detail);
+        var row=new WrapPanel();
+        root.Children.Add(row);
+        var connect=Add(row,"连接",()=>{
+            if (devices.SelectedItem is RememberedDevice selected && reconnect is not null)
+            { window.Close(); reconnect(selected); }
+        },"Primary");
+        var wake=Add(row,"唤醒",async ()=>{
+            if (waking || devices.SelectedItem is not RememberedDevice selected) return;
+            waking=true;
+            try
+            {
+                using var ct=new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                await LocalWake.WakeKnownAsync(selected.Device.Networks,ct.Token);
+                detail.Text="已向目标网卡发出唤醒信号。等电脑上线后再连接。";
+            }
+            catch (Exception ex) when (ex is IOException or OperationCanceledException or System.Net.NetworkInformation.NetworkInformationException)
+            { detail.Text=ex is IOException ? ex.Message : "目前无法发送唤醒信号。"; }
+            finally { waking=false; }
+        });
+        var login=Add(row,"Windows 登录",()=>{
+            if (devices.SelectedItem is not RememberedDevice selected || selected.Device.RdpPort<=0) return;
+            try
+            {
+                var info=selected.Device;
+                string target=LocalWake.NearbyAddress(info.Networks)?.ToString() ?? info.Computer;
+                if (info.RdpPort!=3389) target+=":"+info.RdpPort;
+                detail.Text=OpenWindowsLogin(target);
+            }
+            catch (System.Net.NetworkInformation.NetworkInformationException)
+            { detail.Text="无法读取当前网络。请检查局域网或 VPN。"; }
+        });
+        void Refresh()
+        {
+            var selected=(devices.SelectedItem as RememberedDevice)?.Device;
+            connect.IsEnabled=selected is not null && reconnect is not null;
+            wake.IsEnabled=selected?.Networks.Length>0;
+            login.IsEnabled=selected?.RdpPort>0;
+            detail.Text=selected?.RdpPort>0 ? "唤醒需同一局域网；Windows 登录需局域网或可信 VPN。" :
+                "上次连接时未检测到 Windows 远程桌面。若目标支持，开启后连接一次即可刷新。";
+        }
+        devices.SelectionChanged+=(_,_)=>Refresh();
+        Refresh();
     }
 
     private void ShowTrust()
@@ -118,15 +184,21 @@ internal sealed class RemoteAccessSettings
     {
         if (!TryAddress(host.Text,out var target))
         { status.Text="请填写有效的 Windows 远程桌面地址。"; host.Focus(); return; }
+        status.Text=OpenWindowsLogin(target);
+    }
+
+    private static string OpenWindowsLogin(string input)
+    {
+        if (!TryAddress(input,out var target)) return "没有有效的 Windows 远程桌面地址。";
         try
         {
-            var start=new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,"mstsc.exe")) { UseShellExecute=false };
+            var start=new ProcessStartInfo(Path.Combine(Environment.SystemDirectory,"mstsc.exe")) {UseShellExecute=false};
             start.ArgumentList.Add("/v:"+target);
             using var launched=Process.Start(start);
-            status.Text="请在 Windows 远程桌面窗口完成登录。";
+            return "请在 Windows 远程桌面窗口完成登录。";
         }
         catch (System.ComponentModel.Win32Exception)
-        { status.Text="无法打开 Windows 远程桌面连接。请检查系统是否提供此组件。"; }
+        { return "无法打开 Windows 远程桌面连接。请检查系统是否提供此组件。"; }
     }
 
     internal static bool TryAddress(string input,out string address)
@@ -209,11 +281,12 @@ internal sealed class RemoteAccessSettings
         label.SetResourceReference(FrameworkElement.StyleProperty,"Low");
         root.Children.Add(label);
     }
-    private static void Add(Panel root,string title,Action run,string? style=null)
+    private static Button Add(Panel root,string title,Action run,string? style=null)
     {
         var button=new Button { Content=title,Margin=new(0,0,6,4) };
         if (style is not null) button.SetResourceReference(FrameworkElement.StyleProperty,style);
         button.Click+=(_,_)=>run();
         root.Children.Add(button);
+        return button;
     }
 }

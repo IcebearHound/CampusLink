@@ -1,5 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { webApi, handleWebRoom } from "./web-api.mjs";
+import { knownApi, KnownMailbox } from "./known-api.mjs";
+
 
 const json = (body, status = 200) => Response.json(body, { status, headers: {
   "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff"
@@ -28,6 +30,7 @@ async function limitedJson(req, maxBytes) {
 export default {
   async fetch(req, env) {
     const path = new URL(req.url).pathname;
+    if (path.startsWith("/api/known/")) return knownApi(req, env, limitedJson);
     if (path.startsWith("/api/web/")) return webApi(req, env, limitedJson);
     if (path === "/api/health" && req.method === "GET") return json({ product: "CampusLink", protocol: 1 });
     return error(404, "未知接口。");
@@ -38,14 +41,21 @@ export class Lobby extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.sql = ctx.storage.sql;
-    this.sql.exec("CREATE TABLE IF NOT EXISTS rooms(id TEXT PRIMARY KEY, code TEXT UNIQUE, expires INTEGER NOT NULL, data TEXT NOT NULL)");
-    this.sql.exec("CREATE INDEX IF NOT EXISTS by_expiry ON rooms(expires)");
+    this.mailbox=new KnownMailbox(ctx);
     this.rates = new Map();
     this.waiters = new Map();
   }
 
+  ensureRooms() {
+    if (this.roomsReady) return;
+    this.sql.exec("CREATE TABLE IF NOT EXISTS rooms(id TEXT PRIMARY KEY, code TEXT UNIQUE, expires INTEGER NOT NULL, data TEXT NOT NULL)");
+    this.sql.exec("CREATE INDEX IF NOT EXISTS by_expiry ON rooms(expires)");
+    this.roomsReady=true;
+  }
+
   cleanup(now) { this.sql.exec("DELETE FROM rooms WHERE expires <= ?", now); }
   async alarm() {
+    this.ensureRooms();
     this.cleanup(Date.now());
     const row = this.sql.exec("SELECT MIN(expires) AS soonest FROM rooms").one();
     if (row.soonest !== null) await this.ctx.storage.setAlarm(row.soonest);
@@ -103,9 +113,14 @@ export class Lobby extends DurableObject {
 
   async fetch(req) {
     const path = new URL(req.url).pathname;
+    if (path==="/api/internal/known-socket" || path==="/api/internal/known-deliver") return this.mailbox.fetch(req);
     const data = await req.json();
     const now = Date.now();
     if (!this.rate(path, req.headers.get("X-Rate-Key") ?? "local", now)) return error(429, "请求过多，请稍后重试。");
+    if (path==="/api/internal/known-rate") return json({allowed:true});
+    this.ensureRooms();
     return handleWebRoom(this, path, data, now);
   }
+
+  webSocketMessage(ws) { ws.close(1003,"Receive only"); }
 }

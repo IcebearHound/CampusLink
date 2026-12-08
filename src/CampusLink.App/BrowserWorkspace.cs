@@ -61,6 +61,10 @@ internal sealed partial class BrowserWorkspace : IDisposable
         public BrowserInvitation? Manual;
         public CancellationTokenSource? DirectReceive;
         public BrowserPairTicket? Ticket;
+        public KnownDevice? SavedDevice;
+        public Guid SavedRequest;
+        public long KnownExpires;
+        public TaskCompletionSource<KnownSignal>? KnownReply;
         public bool OwnsTicket, Attached, Canceled, Offline, SwitchOffline;
     }
     public bool SessionBusy => attempt is not null || transfers.Peer is not null || sending is not null || room is not null || roomSending;
@@ -70,7 +74,8 @@ internal sealed partial class BrowserWorkspace : IDisposable
         this.main = main;
         desktop = new(main,main.ToastMessage,new DesktopTrustedDevices(main.LocalProfilePath));
         this.cache = cache;
-        transfers = new(cache.LegacyWebRoot, kind => TransferCache.NewPayload(cache.Root(kind != "file"), TransferCache.PartialName), main.SharedFiles);
+        known=new(main.LocalProfilePath);
+        transfers = new(cache.LegacyWebRoot, kind => TransferCache.NewPayload(cache.Root(kind != "file"), TransferCache.PartialName), main.SharedFiles,rememberDevices:true);
         transfers.IncomingChanged += row => main.Dispatcher.InvokeAsync(() => { if (!closed) { PaintIncoming(row); Refresh(); } });
         transfers.SentProgress += (row,n) => main.Dispatcher.InvokeAsync(() =>
         {
@@ -187,6 +192,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
         Show(choices,peer is null && room is null);
         Show(roomPanel,room is not null);
         choices.IsEnabled=attempt is null && sending is null;
+
         Show(currentPair,peer is not null);
         currentPeer.Text=peerName;
         disconnectButton.IsEnabled=attempt is null;
@@ -233,12 +239,13 @@ internal sealed partial class BrowserWorkspace : IDisposable
     private static string CloudFailure(string reason) =>
         reason + "请开启代理或切换到中国大陆以外的网络后重试。也可改用「离线配对」。";
 
-    private Attempt Begin(bool host,bool cloud=false)
+    private Attempt Begin(bool host,bool cloud=false,bool quiet=false)
     {
         if(SessionBusy) throw new InvalidOperationException("请先结束当前配对或连接。");
         var current=new Attempt(host);
         attempt=current;
-        Progress(cloud?CloudNetworkHint:"正在准备连接…",cloud);
+        if (quiet) { Status("正在恢复加密直连…"); Refresh(); }
+        else Progress(cloud?CloudNetworkHint:"正在准备连接…",cloud);
         return current;
     }
 
@@ -506,6 +513,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
         string? family=current.Rtc.AddressFamilyLabel();
         peerName = string.IsNullOrWhiteSpace(name) ? "对方设备" : name;
         desktopPeer=desktop.Track(transfers.Desktop,peerName);
+        _=LearnDeviceAsync(current.SavedDevice);
         if (ClipboardBinding is { } live)
         {
             string source = peerName;
@@ -875,7 +883,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
 
     public void Dispose()
     {
-        closed=true; desktop.Dispose(); LeaveRoom(); DismissDialog(); sending?.Cancel(); attempt?.Lifetime.Cancel();
+        closed=true; knownLifetime.Cancel(); desktop.Dispose(); LeaveRoom(); DismissDialog(); sending?.Cancel(); attempt?.Lifetime.Cancel();
         transfers.Dispose();
     }
 

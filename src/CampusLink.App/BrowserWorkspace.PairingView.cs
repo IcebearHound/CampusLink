@@ -79,6 +79,7 @@ internal sealed partial class BrowserWorkspace
         currentPeer.TextWrapping=TextWrapping.Wrap;
         info.Children.Add(currentPeer);
         Caption(info,"已建立加密直连");
+        AddKnownDevices(root);
         return root;
     }
 

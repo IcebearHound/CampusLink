@@ -120,3 +120,18 @@ test("WebRTC pairing uses separate credentials and requires approval", async () 
     assert.equal(rejected.status,403);
   } finally { await web("cancel",a); }
 });
+
+test("known device relay rejects missing credentials and does not queue messages for offline devices", async () => {
+  const endpoint = new URL("/api/known/send", root);
+  const protocol = await fetch(new URL("/api/known/protocol", root));
+  assert.equal(protocol.status, 200);
+  assert.deepEqual(await protocol.json(), {protocol:1});
+  const registered = { "Content-Type":"application/json", Authorization:"Bearer " + "e1".repeat(32) };
+  const body=JSON.stringify({to:"f3".repeat(32),sealed:"AQAA".repeat(24)});
+  const unauthorized=await fetch(endpoint,{method:"POST",headers:{"Content-Type":"application/json"},body});
+  assert.equal(unauthorized.status,401);
+  const invalid=await fetch(endpoint,{method:"POST",headers:registered,body:JSON.stringify({to:"incorrect",sealed:"invalid"})});
+  assert.equal(invalid.status,400);
+  const offline=await fetch(endpoint,{method:"POST",headers:registered,body});
+  assert.equal(offline.status,404);
+});

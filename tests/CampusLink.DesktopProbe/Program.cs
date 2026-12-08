@@ -30,7 +30,8 @@ internal static class Program
             try
             {
                 using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(40));
-                await TestAsync(args.FirstOrDefault(),limit.Token);
+                if (args.FirstOrDefault()=="--known-settings") await KnownSettingsProbe.RunAsync(args.ElementAtOrDefault(1),limit.Token);
+                else await TestAsync(args.FirstOrDefault(),limit.Token);
                 app.Shutdown(0);
             }
             catch (Exception ex) { Console.Error.WriteLine(ex); app.Shutdown(1); }

@@ -33,7 +33,7 @@ public sealed class BrowserIncoming(Guid id, Guid peer, string kind, string name
 }
 
 /// <summary>Web workspace v1 protocol. One file in each direction; receiver credits bound queued bytes.</summary>
-public sealed class BrowserTransfers(string directory, Func<string, string>? cachePayload = null, WorkspaceFiles? workspace = null, bool autoAccept = true, bool clipboardEnabled = true) : IDisposable
+public sealed class BrowserTransfers(string directory, Func<string, string>? cachePayload = null, WorkspaceFiles? workspace = null, bool autoAccept = true, bool clipboardEnabled = true, bool rememberDevices = false) : IDisposable
 {
     public const int Chunk = 16384, WindowBytes = 16 * Chunk;
     public const long MaxFile = 1L << 30, MaxText = 1L << 20, MaxImage = 12L << 20;
@@ -58,6 +58,15 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
     public object? Connection => current is { Peer: var p } link && p != Guid.Empty ? link : null;
     public CancellationToken ConnectionClosed => current?.Rtc.Closed ?? new CancellationToken(true);
     public bool SupportsPaths => current?.Paths == true;
+    public bool SupportsKnownDevices => current?.KnownDevices==true;
+
+    public async Task<KnownDevice?> ExchangeDeviceAsync(KnownDevice local,CancellationToken token)
+    {
+        if (current is not {KnownDevices:true} link || !local.IsValid()) return null;
+        using var linked=CancellationTokenSource.CreateLinkedTokenSource(token,link.Rtc.Closed);
+        Send(link,new {type="known-device",device=local});
+        return await link.Device.Task.WaitAsync(TimeSpan.FromSeconds(5),linked.Token).ConfigureAwait(false);
+    }
     public bool SupportsControls => current?.Controls == true;
     public event Action<Guid>? ResumeRequested;
     public event Action<Guid>? OutgoingCanceled;
@@ -72,7 +81,8 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
         public Guid Peer;
         public BrowserClipboard? Clipboard;
         public DesktopTransport? Desktop;
-        public bool Paths, Controls;
+        public bool Paths, Controls, KnownDevices;
+        public readonly TaskCompletionSource<KnownDevice> Device = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly TaskCompletionSource<Guid> Hello = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public BrowserIncoming? Receiving;
         public Sending? Sending;
@@ -93,7 +103,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
         _ = ReceiveAsync(link);
         try
         {
-            Send(link,new {type="hello",version=1,session,clipboard=clipboardEnabled ? 1 : 0,paths=workspace is not null,transferControl=1,desktop=rtc.Desktop is null ? 0 : 1,desktopText=rtc.Desktop is not null,desktopChallenge=rtc.Desktop?.LocalChallenge});
+            Send(link,new {type="hello",version=1,session,clipboard=clipboardEnabled ? 1 : 0,paths=workspace is not null,transferControl=1,desktop=rtc.Desktop is null ? 0 : 1,desktopText=rtc.Desktop is not null,desktopChallenge=rtc.Desktop?.LocalChallenge,knownDevices=rememberDevices?1:0});
             await link.Hello.Task.WaitAsync(TimeSpan.FromSeconds(8),token).ConfigureAwait(false);
         }
         catch { rtc.Dispose(); throw; }
@@ -335,6 +345,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
                 link.Desktop = desktop;
                 link.Rtc.StartDesktop();
             }
+            link.KnownDevices=rememberDevices && Number(obj,"knownDevices")==1;
             link.Peer = other;
             link.Controls = Number(obj,"transferControl") == 1;
             if (clipboardEnabled && Number(obj,"clipboard") == 1)
@@ -346,6 +357,18 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
                 };
             }
             link.Hello.TrySetResult(other);
+            return;
+        }
+        if (type=="known-device")
+        {
+            if (link.KnownDevices && !link.Device.Task.IsCompleted && obj.TryGetProperty("device",out var metadata))
+            {
+                try
+                {
+                    if (metadata.Deserialize<KnownDevice>(Json) is { } device && device.IsValid()) link.Device.TrySetResult(device);
+                }
+                catch (JsonException) { /* Optional metadata must not interrupt the established file connection. */ }
+            }
             return;
         }
         if (type?.StartsWith("clip-",StringComparison.Ordinal) == true)

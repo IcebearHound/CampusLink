@@ -1,0 +1,103 @@
+using System.Net;
+using System.Security.Cryptography;
+using System.Threading.Channels;
+using CampusLink.Core;
+
+internal static class KnownDeviceSmoke
+{
+    private const string Fixture="v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n";
+
+    internal static void Crypto()
+    {
+        using var a=ECDiffieHellman.Create(ECCurve.NamedCurves.nistP256);
+        using var b=ECDiffieHellman.Create(ECCurve.NamedCurves.nistP256);
+        var first=Device(a,RandomNumberGenerator.GetBytes(32),"设备 A");
+        var second=Device(b,RandomNumberGenerator.GetBytes(32),"设备 B");
+        var now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var message=new KnownSignal(Guid.NewGuid(),"offer",now+60000,Fixture);
+        var sealedOffer=KnownDeviceCrypto.Seal(a,second,first.Mailbox,message);
+        var envelope=new KnownEnvelope(first.Mailbox,sealedOffer);
+        if (!first.IsValid() || !second.IsValid() || KnownDeviceCrypto.Open(b,first,second.Mailbox,envelope,now)!=message ||
+            KnownDeviceCrypto.Open(b,first,second.Mailbox,envelope,now+70000) is not null ||
+            KnownDeviceCrypto.Open(b,first,first.Mailbox,envelope,now) is not null ||
+            KnownDeviceCrypto.Open(b,second,second.Mailbox,envelope,now) is not null)
+            throw new IOException("Known device signal is not pinned to a known peer, recipient and expiry.");
+        byte[] tampered=Convert.FromBase64String(sealedOffer);
+        tampered[^1]^=1;
+        if (KnownDeviceCrypto.Open(b,first,second.Mailbox,envelope with {Sealed=Convert.ToBase64String(tampered)},now) is not null)
+            throw new IOException("Tampered historical-device envelope was accepted.");
+        if (!LocalWake.SameSubnet(IPAddress.Parse("10.7.2.44"),IPAddress.Parse("10.7.3.22"),IPAddress.Parse("255.255.254.0")) ||
+            LocalWake.SameSubnet(IPAddress.Parse("10.7.2.44"),IPAddress.Parse("10.7.3.22"),IPAddress.Parse("255.255.255.0")))
+            throw new IOException("Saved wake information was not constrained to the active subnet.");
+        Console.WriteLine("PASS encrypted historical-device signaling, recipient binding, tampering, expiry and local wake eligibility");
+    }
+
+    internal static async Task RelayAsync(Uri origin,string root,CancellationToken outer)
+    {
+        using var timer=CancellationTokenSource.CreateLinkedTokenSource(outer);
+        timer.CancelAfter(TimeSpan.FromSeconds(50));
+        var ct=timer.Token;
+        using var a=ECDiffieHellman.Create(ECCurve.NamedCurves.nistP256);
+        using var b=ECDiffieHellman.Create(ECCurve.NamedCurves.nistP256);
+        byte[] asKey=RandomNumberGenerator.GetBytes(32), bsKey=RandomNumberGenerator.GetBytes(32);
+        var first=Device(a,asKey,"历史设备 A");
+        var second=Device(b,bsKey,"历史设备 B");
+
+        // First pairing learns metadata on the existing data connection without uploading it to the relay.
+        using (var host=new BrowserRtc(true,useStun:false))
+        using (var guest=new BrowserRtc(false,useStun:false))
+        using (var left=new BrowserTransfers(root,rememberDevices:true))
+        using (var right=new BrowserTransfers(root,rememberDevices:true))
+        {
+            guest.RemoteDescription(await host.LocalDescriptionAsync(true,ct),true);
+            host.RemoteDescription(await guest.LocalDescriptionAsync(false,ct),false);
+            await Task.WhenAll(left.AttachAsync(host,ct),right.AttachAsync(guest,ct));
+            var fromRight=left.ExchangeDeviceAsync(first,ct);
+            var fromLeft=right.ExchangeDeviceAsync(second,ct);
+            if (await fromRight is not { } savedRight || savedRight.Mailbox!=second.Mailbox || !savedRight.Networks.SequenceEqual(second.Networks) ||
+                await fromLeft is not { } savedLeft || savedLeft.PublicKey!=first.PublicKey || savedLeft.RdpPort!=first.RdpPort)
+                throw new IOException("Initial pairing did not exchange usable wake and RDP information.");
+            Console.WriteLine("PASS first native pairing learns the address, MAC, RDP port and saved peer key");
+        }
+
+        var inboxA=Channel.CreateUnbounded<KnownEnvelope>();
+        var inboxB=Channel.CreateUnbounded<KnownEnvelope>();
+        var clientA=new KnownDeviceRelay(origin,Convert.ToHexStringLower(asKey));
+        var clientB=new KnownDeviceRelay(origin,Convert.ToHexStringLower(bsKey));
+        var receiverA=clientA.ListenAsync(msg=>inboxA.Writer.TryWrite(msg),ct);
+        var receiverB=clientB.ListenAsync(msg=>inboxB.Writer.TryWrite(msg),ct);
+        try
+        {
+            await Task.WhenAll(clientA.WaitAsync(ct),clientB.WaitAsync(ct));
+            using var host=new BrowserRtc(true,useStun:false);
+            using var guest=new BrowserRtc(false,useStun:false);
+            using var left=new BrowserTransfers(root,rememberDevices:true);
+            using var right=new BrowserTransfers(root,rememberDevices:true);
+            long expires=DateTimeOffset.UtcNow.AddSeconds(70).ToUnixTimeMilliseconds();
+            var offer=new KnownSignal(Guid.NewGuid(),"offer",expires,await host.LocalDescriptionAsync(true,ct));
+            await clientA.SendAsync(second.Mailbox,KnownDeviceCrypto.Seal(a,second,first.Mailbox,offer),ct);
+            var received=KnownDeviceCrypto.Open(b,first,second.Mailbox,await inboxB.Reader.ReadAsync(ct),
+                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            if (received!=offer) throw new IOException("Saved-device offer was not authenticated by the receiver.");
+            guest.RemoteDescription(received!.Sdp!,true);
+            var answer=offer with {Kind="answer",Sdp=await guest.LocalDescriptionAsync(false,ct)};
+            await clientB.SendAsync(first.Mailbox,KnownDeviceCrypto.Seal(b,first,second.Mailbox,answer),ct);
+            var reply=KnownDeviceCrypto.Open(a,second,first.Mailbox,await inboxA.Reader.ReadAsync(ct),
+                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            if (reply!=answer) throw new IOException("Saved-device answer was not delivered over the encrypted relay.");
+            host.RemoteDescription(reply!.Sdp!,false);
+            await Task.WhenAll(left.AttachAsync(host,ct),right.AttachAsync(guest,ct));
+            if (left.Peer is null || right.Peer is null) throw new IOException("Saved devices did not establish a fresh direct connection.");
+            Console.WriteLine("PASS a fresh direct connection after disconnect, negotiated by saved identities without re-entering a code");
+        }
+        finally
+        {
+            timer.Cancel();
+            await Task.WhenAll(receiverA,receiverB);
+        }
+    }
+
+    private static KnownDevice Device(ECDiffieHellman key,byte[] secret,string name) =>
+        new(name,name.EndsWith('A') ? "Fixture-A" : "Fixture-B",KnownDeviceCrypto.Mailbox(secret),
+            Convert.ToBase64String(key.ExportSubjectPublicKeyInfo()),3390,[new("192.0.2.21","24D09B19AB04")]);
+}

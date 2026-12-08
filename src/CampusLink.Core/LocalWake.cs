@@ -32,6 +32,42 @@ public static class LocalWake
         return new([..value.Select((part,i)=>(byte)(part|~bits[i]))]);
     }
 
+    /// <summary>Use the saved MAC of the remote adapter only on the corresponding local subnet.</summary>
+    public static async Task WakeKnownAsync(IReadOnlyList<DeviceNetwork> networks,CancellationToken ct)
+    {
+        foreach (var (binding,_,saved) in OnLocalSubnet(networks))
+        {
+            if (!TryMac(saved.Mac,out var mac)) continue;
+            try
+            {
+                using var socket=new UdpClient(new IPEndPoint(binding.Address,0)) {EnableBroadcast=true};
+                await socket.SendAsync(Packet(mac),new IPEndPoint(Broadcast(binding.Address,binding.IPv4Mask),9),ct).ConfigureAwait(false);
+                return;
+            }
+            catch (SocketException) { }
+        }
+        throw new IOException("没有与目标唤醒网卡同网段的连接。请接入相同局域网后重试。");
+    }
+
+    public static IPAddress? NearbyAddress(IReadOnlyList<DeviceNetwork> networks) =>
+        OnLocalSubnet(networks).Select(row=>row.Remote).FirstOrDefault();
+
+    private static IEnumerable<(UnicastIPAddressInformation Binding,IPAddress Remote,DeviceNetwork Saved)> OnLocalSubnet(IReadOnlyList<DeviceNetwork> networks)
+    {
+        foreach (var binding in NetworkInterface.GetAllNetworkInterfaces()
+            .Where(a=>a.OperationalStatus==OperationalStatus.Up &&
+                a.NetworkInterfaceType is not (NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel))
+            .SelectMany(a=>a.GetIPProperties().UnicastAddresses)
+            .Where(a=>a.Address.AddressFamily==AddressFamily.InterNetwork && a.PrefixLength is >0 and <31))
+            foreach (var saved in networks)
+                if (IPAddress.TryParse(saved.Address,out var remote) && SameSubnet(binding.Address,remote,binding.IPv4Mask))
+                    yield return (binding,remote,saved);
+    }
+
+    internal static bool SameSubnet(IPAddress local,IPAddress remote,IPAddress mask) =>
+        remote.AddressFamily==AddressFamily.InterNetwork && !remote.Equals(local) &&
+        Broadcast(local,mask).Equals(Broadcast(remote,mask));
+
     // Do not forward across the Internet or configure the router/firewall.
     public static async Task<int> SendAsync(string mac,CancellationToken ct)
     {

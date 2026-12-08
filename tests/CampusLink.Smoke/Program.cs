@@ -37,6 +37,12 @@ try
         await BrowserSmoke.RunProbeAsync(sandbox,args.Contains("--cloud"),args.Contains("--join"),ct);
         return;
     }
+    KnownDeviceSmoke.Crypto();
+    if (args is ["--known-relay",var origin])
+    {
+        await KnownDeviceSmoke.RelayAsync(new Uri(origin),sandbox,ct);
+        return;
+    }
     DesktopSmoke.ValidateProtocol();
     if (args.Contains("--desktop-smoke"))
     {
