@@ -1,5 +1,7 @@
 using System.Buffers.Binary;
 using System.IO.Compression;
+using System.Net;
+using System.Security.Cryptography;
 using CampusLink.Core;
 
 internal static class DesktopSmoke
@@ -65,7 +67,14 @@ internal static class DesktopSmoke
             DesktopText.Read([0xc0,0xaf]) is not null || DesktopText.Encode("\t\r\n") is not null ||
             DesktopText.Encode(new string('文',DesktopText.MaxCharacters+1)) is not null)
             throw new IOException("IME Unicode text encoding or validation failed.");
-        Console.WriteLine("PASS desktop frame bounds, delta sequence, fragmentation, lossless pixels, input and IME text validation");
+        if (!LocalWake.TryMac("24-D0-9B-19-AB-04",out var mac) || LocalWake.TryMac("01:22:33:44:55:66",out _))
+            throw new IOException("Wake-on-LAN target validation failed.");
+        var packet=LocalWake.Packet(mac);
+        if (packet.Length!=102 || packet.Take(6).Any(b=>b!=255) ||
+            !packet.Skip(6).Chunk(6).All(copy=>copy.SequenceEqual(mac)) ||
+            !LocalWake.Broadcast(IPAddress.Parse("192.168.6.100"),IPAddress.Parse("255.255.252.0")).Equals(IPAddress.Parse("192.168.7.255")))
+            throw new IOException("Wake-on-LAN packet or local subnet broadcast was wrong.");
+        Console.WriteLine("PASS desktop frame bounds, lossless pixels, IME input, and local Wake-on-LAN packet");
     }
 
     internal static async Task NativeAsync(string root,CancellationToken token)
@@ -83,6 +92,17 @@ internal static class DesktopSmoke
         if (!left.SupportsTextInput || !right.SupportsTextInput) throw new IOException("IME text capability was not negotiated.");
 
         var id=Guid.NewGuid();
+        using var identity=ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var proof=right.CreateTrustProof(id,identity) ?? throw new IOException("Desktop trust capability was not negotiated.");
+        string expected=Convert.ToBase64String(identity.ExportSubjectPublicKeyInfo());
+        if (left.VerifyTrustProof(id,proof)!=expected || left.VerifyTrustProof(Guid.NewGuid(),proof) is not null ||
+            right.VerifyTrustProof(id,proof) is not null ||
+            DesktopTrustProof.Verify(proof,left.LocalChallenge,id,left.RemoteFingerprint!,new byte[32]) is not null)
+            throw new IOException("Trusted desktop proof is not bound to request, peer and negotiated DTLS connection.");
+        proof[^1]^=1;
+        if (left.VerifyTrustProof(id,proof) is not null) throw new IOException("Invalid signature was accepted.");
+        Console.WriteLine("PASS desktop trust proof bound to the request and DTLS connection");
+
         var received=new TaskCompletionSource<BrowserIncoming>(TaskCreationOptions.RunContinuationsAsynchronously);
         filesB.IncomingChanged+=item => { if (item.Status=="done") received.TrySetResult(item); };
         var file=Path.Combine(root,"desktop-concurrent.txt");

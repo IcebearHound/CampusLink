@@ -17,6 +17,8 @@ internal sealed partial class BrowserWorkspace
         }
     }
 
+    internal void OpenRemoteAccessSettings() => new RemoteAccessSettings(main,main.LocalProfilePath,desktop).Show();
+
     internal bool DesktopAvailable => DesktopPeers.Any();
 
     internal void OpenDesktop()

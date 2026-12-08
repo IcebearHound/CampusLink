@@ -1,0 +1,61 @@
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
+
+namespace CampusLink.Core;
+
+public static class LocalWake
+{
+    public static bool TryMac(string text,out byte[] address)
+    {
+        string hex=text.Trim().Replace(":", "",StringComparison.Ordinal).Replace("-", "",StringComparison.Ordinal);
+        address=[];
+        if (hex.Length!=12 || !hex.All(Uri.IsHexDigit)) return false;
+        var candidate=Convert.FromHexString(hex);
+        if ((candidate[0]&1)!=0 || candidate.All(b=>b==0)) return false;
+        address=candidate;
+        return true;
+    }
+
+    internal static byte[] Packet(byte[] address)
+    {
+        var bytes=new byte[102];
+        bytes.AsSpan(0,6).Fill(0xff);
+        for (int i=6;i<bytes.Length;i+=6) address.CopyTo(bytes,i);
+        return bytes;
+    }
+
+    internal static IPAddress Broadcast(IPAddress address,IPAddress mask)
+    {
+        var value=address.GetAddressBytes();
+        var bits=mask.GetAddressBytes();
+        return new([..value.Select((part,i)=>(byte)(part|~bits[i]))]);
+    }
+
+    // Do not forward across the Internet or configure the router/firewall.
+    public static async Task<int> SendAsync(string mac,CancellationToken ct)
+    {
+        if (!TryMac(mac,out var address)) throw new FormatException("请输入目标电脑的 6 字节网卡地址（MAC）。");
+        var bytes=Packet(address);
+        int sent=0;
+        foreach (var adapter in NetworkInterface.GetAllNetworkInterfaces())
+        {
+            if (adapter.OperationalStatus!=OperationalStatus.Up ||
+                adapter.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel) continue;
+            foreach(var part in adapter.GetIPProperties().UnicastAddresses)
+            {
+                if (part.Address.AddressFamily!=AddressFamily.InterNetwork || part.PrefixLength is <= 0 or >= 31) continue;
+                try
+                {
+                    using var socket=new UdpClient(new IPEndPoint(part.Address,0)) { EnableBroadcast=true };
+                    await socket.SendAsync(bytes,new IPEndPoint(Broadcast(part.Address,part.IPv4Mask),9),ct).ConfigureAwait(false);
+                    sent++;
+                }
+                catch (SocketException) { } // Other active local adapters can still reach the configured target.
+                if (sent>=4) return sent;
+            }
+        }
+        if (sent==0) throw new IOException("没有可发送唤醒信号的局域网 IPv4 网卡。");
+        return sent;
+    }
+}

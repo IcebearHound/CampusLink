@@ -38,19 +38,22 @@ internal sealed class RemoteDesktop : IDisposable
         public readonly DesktopFrameReader Frames = new();
         public HwndSource? Source;
         public bool Hotkey, Control;
+        public string? VerifiedKey;
     }
 
     private readonly Window main;
     private readonly Action<string> notify;
+    internal DesktopTrustedDevices? Trusted { get; }
     private volatile Session? session;
     private bool disposed;
     private static readonly TimeSpan ConsentTime = TimeSpan.FromSeconds(30);
     private const int StopHotkey = 0x3a19;
 
-    internal RemoteDesktop(Window main,Action<string> notify)
+    internal RemoteDesktop(Window main,Action<string> notify,DesktopTrustedDevices? trusted=null)
     {
         this.main = main;
         this.notify = notify;
+        Trusted=trusted;
         SystemEvents.SessionSwitch += SessionSwitch;
         SystemEvents.DisplaySettingsChanged += DisplayChanged;
     }
@@ -85,7 +88,12 @@ internal sealed class RemoteDesktop : IDisposable
         try
         {
             await s.Peer.Wire.WaitReadyAsync(s.Life.Token);
-            if (session==s) Send(s,DesktopMessage.Request);
+            if (session!=s) return;
+            byte[]? proof=null;
+            try { proof=Trusted?.Proof(s.Peer.Wire,s.Id); }
+            catch (Exception ex) when (ex is IOException or System.Security.Cryptography.CryptographicException)
+            { notify("无法加载信任设备身份。本次需要对方手动同意。"); }
+            Send(s,DesktopMessage.Request,proof ?? []);
         }
         catch (Exception ex) when (ex is OperationCanceledException or TimeoutException or IOException)
         { if (session==s) End(s,"无法建立远程桌面通道，请重新配对。",send:false); }
@@ -127,7 +135,11 @@ internal sealed class RemoteDesktop : IDisposable
                 var s=session;
                 if (kind==DesktopMessage.Request)
                 {
-                    if (body.IsEmpty) await main.Dispatcher.InvokeAsync(()=>Offer(peer,id));
+                    if (body.IsEmpty || body.Length==155)
+                    {
+                        string? key=body.IsEmpty ? null : peer.Wire.VerifyTrustProof(id,body.Span);
+                        if (body.IsEmpty || key is not null) await main.Dispatcher.InvokeAsync(()=>Offer(peer,id,key));
+                    }
                     continue;
                 }
                 if (s is null || s.Peer!=peer || s.Id!=id) continue;
@@ -243,15 +255,30 @@ internal sealed class RemoteDesktop : IDisposable
         else if (kind==DesktopMessage.End && body.IsEmpty) End(s,"对方已结束远程桌面。",send:false);
     }
 
-    private void Offer(Peer peer,Guid id)
+    private void Offer(Peer peer,Guid id,string? key)
     {
         if (disposed || peer.Wire.Closed.IsCancellationRequested) return;
         if (session is { Peer: var existing,Id: var activeId } && existing==peer && activeId==id) return;
         if (session is not null || (peer.LastRequest!=0 && Stopwatch.GetElapsedTime(peer.LastRequest)<TimeSpan.FromSeconds(8)))
         { TrySend(peer,id,DesktopMessage.Decline); return; }
         peer.LastRequest=Stopwatch.GetTimestamp();
-        var s=session=new(peer,id,Phase.Approval);
+        if (!DesktopInputTarget.IsInteractiveDesktop()) { TrySend(peer,id,DesktopMessage.Decline); return; }
+        var s=session=new(peer,id,Phase.Approval) { VerifiedKey=key };
         var monitors=Forms.Screen.AllScreens;
+        DesktopGrant? grant=null;
+        try { grant=Trusted?.Find(key); }
+        catch (IOException ex) { notify(ex.Message); }
+        if (grant is not null && monitors.FirstOrDefault(m=>DesktopInputTarget.MonitorIdentity(m)==grant.Display) is { } remembered &&
+            (!grant.Control || DesktopInputTarget.CanControl))
+        {
+            var status=s.Window=NewHostWindow("受信任的设备正在连接");
+            status.ShowActivated=false;
+            status.Closed+=(_,_)=> { if (session==s) End(s,close:false); };
+            status.Show();
+            _=Watch(s);
+            Accept(s,remembered,grant.Control,remember:false);
+            return;
+        }
         var window = s.Window = NewHostWindow("远程协助请求");
         var body=(StackPanel)window.Content;
         Heading(body,"远程协助请求");
@@ -270,11 +297,15 @@ internal sealed class RemoteDesktop : IDisposable
         allow.SetResourceReference(Control.ForegroundProperty,"Ink");
         body.Children.Add(allow);
         if (!allow.IsEnabled) Caption(body,"管理员模式仅支持观看。");
+        var remember=new CheckBox { Content="信任此设备，以后同一屏幕及权限无需再确认",
+            Margin=new(0,0,0,8),Visibility=Trusted is not null && key is not null ? Visibility.Visible : Visibility.Collapsed };
+        remember.SetResourceReference(Control.ForegroundProperty,"Ink");
+        body.Children.Add(remember);
         var buttons=Buttons(body);
         ActionButton(buttons,"拒绝",()=>End(s,decline:true));
         var accept=ActionButton(buttons,"开始共享",()=>
         {
-            if (picker.SelectedIndex>=0) Accept(s,monitors[picker.SelectedIndex],allow.IsChecked==true);
+            if (picker.SelectedIndex>=0) Accept(s,monitors[picker.SelectedIndex],allow.IsChecked==true,remember.IsChecked==true);
         },primary:true);
         accept.IsEnabled=monitors.Length!=0;
         window.Closed+=(_,_)=> { if (session==s) End(s,decline:s.Phase==Phase.Approval,close:false); };
@@ -283,7 +314,7 @@ internal sealed class RemoteDesktop : IDisposable
         _=Watch(s);
     }
 
-    private void Accept(Session s,Forms.Screen monitor,bool allow)
+    private void Accept(Session s,Forms.Screen monitor,bool allow,bool remember)
     {
         if (session!=s || s.Phase!=Phase.Approval || s.Window is not { } window) return;
         if (!DesktopInputTarget.IsInteractiveDesktop()) { End(s,"当前桌面不可共享。",decline:true); return; }
@@ -324,6 +355,16 @@ internal sealed class RemoteDesktop : IDisposable
         s.Phase=Phase.Hosting;
         var ct=s.Life.Token;
         if (!Send(s,DesktopMessage.Accept,[(byte)(allow ? 1 : 0)])) return;
+        if (remember && s.VerifiedKey is { } trustedKey)
+        {
+            try
+            {
+                if (DesktopInputTarget.MonitorIdentity(monitor) is not { } display)
+                    throw new IOException("无法识别此显示器。本次共享已开始，但未保存信任。");
+                Trusted?.Trust(new(trustedKey,s.Peer.Name,display,allow));
+            }
+            catch (IOException ex) { notify(ex.Message); }
+        }
         var area=monitor.Bounds;
         _=CaptureAsync(s,area,ct);
     }
@@ -426,6 +467,13 @@ internal sealed class RemoteDesktop : IDisposable
 
     private void DisplayChanged(object? sender, EventArgs e) =>
         _=main.Dispatcher.InvokeAsync(() => { if (session is { Phase:Phase.Hosting or Phase.Approval } s) End(s,"显示器配置已改变，请重新发起协助。"); });
+
+    internal void RevokeTrust(string key)
+    {
+        Trusted?.Revoke(key);
+        if (session is { VerifiedKey: var active } s && active==key)
+            End(s,"已取消此设备的信任并结束共享。");
+    }
 
     public void Dispose()
     {

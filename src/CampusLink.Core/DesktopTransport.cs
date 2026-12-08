@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Threading.Channels;
 
 namespace CampusLink.Core;
@@ -25,6 +26,17 @@ public sealed class DesktopTransport
 
     public CancellationToken Closed { get; }
     public bool SupportsTextInput { get; internal set; }
+
+    internal byte[]? LocalFingerprint,RemoteFingerprint;
+    internal Guid LocalChallenge { get; }=Guid.NewGuid();
+    internal Guid RemoteChallenge;
+    public bool SupportsTrust => LocalFingerprint is not null && RemoteFingerprint is not null && RemoteChallenge!=Guid.Empty;
+
+    public byte[]? CreateTrustProof(Guid request,ECDsa key) =>
+        request!=Guid.Empty && SupportsTrust ? DesktopTrustProof.Sign(key,RemoteChallenge,request,LocalFingerprint!,RemoteFingerprint!) : null;
+
+    public string? VerifyTrustProof(Guid request,ReadOnlySpan<byte> proof) =>
+        request!=Guid.Empty && SupportsTrust ? DesktopTrustProof.Verify(proof,LocalChallenge,request,RemoteFingerprint!,LocalFingerprint!) : null;
     public Task WaitReadyAsync(CancellationToken ct) => ready.Task.WaitAsync(TimeSpan.FromSeconds(8), ct);
     public IAsyncEnumerable<byte[]> ReadAsync(CancellationToken ct) => inbox.Reader.ReadAllAsync(ct);
     public int BufferedBytes => ready.Task.IsCompletedSuccessfully && !Closed.IsCancellationRequested &&

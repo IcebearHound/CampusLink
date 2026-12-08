@@ -91,6 +91,13 @@ internal sealed class DesktopInputTarget(Drawing.Rectangle monitor)
             monitor == Drawing.Rectangle.FromLTRB(info.Left,info.Top,info.Right,info.Bottom);
     }
 
+    internal static string? MonitorIdentity(Forms.Screen screen)
+    {
+        var display=new DisplayDevice { Size=Marshal.SizeOf<DisplayDevice>() };
+        if (!EnumDisplayDevices(screen.DeviceName,0,ref display,1) || string.IsNullOrWhiteSpace(display.Id)) return null;
+        return screen.DeviceName+"|"+display.Id+"|"+screen.Bounds.ToString();
+    }
+
     internal static bool IsInteractiveDesktop()
     {
         IntPtr handle = OpenInputDesktop(0,false,1);
@@ -131,6 +138,16 @@ internal sealed class DesktopInputTarget(Drawing.Rectangle monitor)
     }
     private static bool Submit(NativeInput[] inputs) => SendInput((uint)inputs.Length,inputs,Marshal.SizeOf<NativeInput>()) == inputs.Length;
 
+    [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)]
+    private struct DisplayDevice
+    {
+        public int Size;
+        [MarshalAs(UnmanagedType.ByValTStr,SizeConst=32)] public string Name;
+        [MarshalAs(UnmanagedType.ByValTStr,SizeConst=128)] public string Description;
+        public uint Flags;
+        [MarshalAs(UnmanagedType.ByValTStr,SizeConst=128)] public string Id;
+        [MarshalAs(UnmanagedType.ByValTStr,SizeConst=128)] public string RegistryKey;
+    }
     [StructLayout(LayoutKind.Sequential)] private struct NativePoint { public int X,Y; }
     [StructLayout(LayoutKind.Sequential)] private struct MonitorInfo
     {
@@ -150,6 +167,7 @@ internal sealed class DesktopInputTarget(Drawing.Rectangle monitor)
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr hwnd,uint flags);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern bool GetMonitorInfo(IntPtr monitor,ref MonitorInfo info);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern bool EnumDisplayDevices(string device,uint index,ref DisplayDevice display,uint flags);
     [DllImport("user32.dll")] private static extern bool GetCursorPos(out NativePoint point);
     [DllImport("user32.dll")] private static extern IntPtr OpenInputDesktop(uint flags,bool inherit,uint access);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern bool GetUserObjectInformation(IntPtr handle,int index,System.Text.StringBuilder value,int length,out int needed);

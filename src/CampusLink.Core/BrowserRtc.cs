@@ -104,6 +104,7 @@ public sealed partial class BrowserRtc : IDisposable
         var sdp=Read(buffer);
         if(!WebInvitationLink.IsDataDescription(sdp) || !sdp.Contains("a=candidate:",StringComparison.Ordinal))
             throw new IOException("未找到可用的 WebRTC 网络地址。请检查网络后再试。");
+        if (Desktop is { } desktop) desktop.LocalFingerprint=DesktopTrustProof.Fingerprint(sdp);
         return sdp;
     }
 
@@ -111,6 +112,7 @@ public sealed partial class BrowserRtc : IDisposable
     {
         if(!WebInvitationLink.IsDataDescription(sdp)) throw new FormatException("不是有效的 WebRTC 数据邀请。");
         Required(Native.rtcSetRemoteDescription(connection,sdp,offer ? "offer" : "answer"));
+        if (Desktop is { } desktop) desktop.RemoteFingerprint=DesktopTrustProof.Fingerprint(sdp);
     }
 
     public async Task WaitOpenAsync(CancellationToken token,TimeSpan? timeout=null)

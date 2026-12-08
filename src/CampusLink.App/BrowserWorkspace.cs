@@ -68,7 +68,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
     public BrowserWorkspace(MainWindow main, CacheLocations cache)
     {
         this.main = main;
-        desktop = new(main,main.ToastMessage);
+        desktop = new(main,main.ToastMessage,new DesktopTrustedDevices(main.LocalProfilePath));
         this.cache = cache;
         transfers = new(cache.LegacyWebRoot, kind => TransferCache.NewPayload(cache.Root(kind != "file"), TransferCache.PartialName), main.SharedFiles);
         transfers.IncomingChanged += row => main.Dispatcher.InvokeAsync(() => { if (!closed) { PaintIncoming(row); Refresh(); } });

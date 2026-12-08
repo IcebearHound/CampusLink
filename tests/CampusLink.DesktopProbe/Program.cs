@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -63,14 +64,17 @@ internal static class Program
             var peer=other.Desktop ?? throw new IOException("No desktop capability.");
             await peer.WaitReadyAsync(token);
             var notices = new List<string>();
-            using var remote = new RemoteDesktop(fixture, text=> { notices.Add(text); Console.WriteLine("NOTICE "+text); });
+            var trusted=new DesktopTrustedDevices(root.FullName);
+            using var remote = new RemoteDesktop(fixture, text=> { notices.Add(text); Console.WriteLine("NOTICE "+text); },trusted);
+            using var identity=ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            string identityKey=Convert.ToBase64String(identity.ExportSubjectPublicKeyInfo());
             var tracked = remote.Track(files.Desktop,"实验室电脑") ?? throw new IOException("No connected peer.");
             await using var incoming=peer.ReadAsync(token).GetAsyncEnumerator();
 
             var id=Guid.NewGuid();
             DesktopProtocol.Send(peer,DesktopMessage.Request,id);
             var consent=await WaitWindow("远程协助请求",token);
-            var checkbox=Elements<CheckBox>(consent).Single();
+            var checkbox=Elements<CheckBox>(consent).Single(b=>((string)b.Content).StartsWith("同时",StringComparison.Ordinal));
             if (checkbox.IsChecked==true) throw new IOException("Keyboard/mouse permission was enabled by default.");
             DesktopProtocol.Send(peer,DesktopMessage.Input,id,new DesktopInput(DesktopInputKind.KeyDown,Detail:0x47).Encode());
             Task<byte[]> firstMessage=Next();
@@ -240,9 +244,10 @@ internal static class Program
                 fixture.Show();
                 await Task.Delay(TimeSpan.FromSeconds(Math.Max(0,8.1-Stopwatch.GetElapsedTime(started).TotalSeconds)),token);
                 id=Guid.NewGuid();
-                DesktopProtocol.Send(peer,DesktopMessage.Request,id);
+                DesktopProtocol.Send(peer,DesktopMessage.Request,id,peer.CreateTrustProof(id,identity)!);
                 var allowControl=await WaitWindow("远程协助请求",token);
-                Elements<CheckBox>(allowControl).Single().IsChecked=true;
+                Elements<CheckBox>(allowControl).Single(b=>((string)b.Content).StartsWith("信任",StringComparison.Ordinal)).IsChecked=true;
+                Elements<CheckBox>(allowControl).Single(b=>((string)b.Content).StartsWith("同时",StringComparison.Ordinal)).IsChecked=true;
                 Click(allowControl,"开始共享");
                 var granted=await Next();
                 Verify(granted,id,DesktopMessage.Accept);
@@ -267,12 +272,62 @@ internal static class Program
                     throw new IOException("Authorized Unicode text did not reach the host's focused test window.");
                 Click(allowControl,"结束共享");
                 Console.WriteLine("PASS explicit consent, actual Windows keyboard and Chinese Unicode input (including a supplementary character)");
+                while (true)
+                {
+                    var m=await Next();
+                    if (DesktopProtocol.TryRead(m,out var k,out var s) && k==DesktopMessage.End && s==id) break;
+                }
+                if (new DesktopTrustedDevices(root.FullName).Find(identityKey) is not { Control:true })
+                    throw new IOException("The explicit remembered device grant was not saved.");
+
+                await Task.Delay(TimeSpan.FromSeconds(8.1),token);
+                id=Guid.NewGuid();
+                DesktopProtocol.Send(peer,DesktopMessage.Request,id,peer.CreateTrustProof(id,identity)!);
+                var auto=await Next();
+                Verify(auto,id,DesktopMessage.Accept);
+                if (auto[^1]!=1 || Application.Current.Windows.Cast<Window>().Any(w=>w.Title=="远程协助请求" && w.IsVisible))
+                    throw new IOException("Trusted connection required a second approval or lost its saved permission.");
+                remote.RevokeTrust(identityKey);
+                while (true)
+                {
+                    var m=await Next();
+                    if (DesktopProtocol.TryRead(m,out var k,out var s) && k==DesktopMessage.End && s==id) break;
+                }
+                if (new DesktopTrustedDevices(root.FullName).Find(identityKey) is not null)
+                    throw new IOException("Revocation did not remove the durable grant.");
+                Console.WriteLine("PASS saved trust grants one-click assistance, and revocation ends the active session");
             }
             else Console.WriteLine("SKIP real keyboard injection: run the probe without administrator privileges");
 
+            if (!RemoteAccessSettings.TryAddress("LAB-PC:3390",out var custom) || custom!="lab-pc:3390" ||
+                !RemoteAccessSettings.TryAddress("fd00::7",out var ip) || ip!="[fd00::7]" ||
+                RemoteAccessSettings.TryAddress("host /admin",out _) || RemoteAccessSettings.TryAddress("host:66000",out _))
+                throw new IOException("Windows Remote Desktop target validation failed.");
+            _=fixture.Dispatcher.InvokeAsync(()=>new RemoteAccessSettings(fixture,root.FullName,remote).Show());
+            var settings=await WaitWindow("远程访问 · CampusLink",token);
+            if (!Elements<Button>(settings).Any(b=>(string)b.Content=="Windows 登录") ||
+                !Elements<Button>(settings).Any(b=>(string)b.Content=="唤醒")) throw new IOException("Remote actions are not visible.");
+            if (preview is not null)
+            {
+                await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                var img=new RenderTargetBitmap((int)Math.Ceiling(settings.ActualWidth),(int)Math.Ceiling(settings.ActualHeight),96,96,PixelFormats.Pbgra32);
+                img.Render((Visual)settings.Content);
+                var png=new PngBitmapEncoder();
+                png.Frames.Add(BitmapFrame.Create(img));
+                using var output=File.Create(Path.ChangeExtension(preview,".settings.png"));
+                png.Save(output);
+            }
+            settings.Close();
+            Console.WriteLine("PASS native Windows login and network wake entry points; no actual sleep or OS sign-in on this fixture");
+
             async Task<byte[]> Next() => await incoming.MoveNextAsync() ? incoming.Current : throw new IOException("Desktop channel closed.");
         }
-        finally { fixture.Close(); root.Delete(); }
+        finally
+        {
+            fixture.Close();
+            foreach (string file in new[] { "remote-identity.dat","remote-identity.dat.tmp" }) File.Delete(Path.Combine(root.FullName,file));
+            root.Delete();
+        }
     }
 
     private static Grid Scene(int theme)

@@ -36,6 +36,7 @@ public partial class MainWindow : Window
     internal string DeviceDisplayName => browser.Connected ? browser.PeerName : "还未连接设备";
     internal bool CacheCleaning { get; private set; }
     internal string ReceiveDirectory => state.ReceiveDirectory;
+    internal string LocalProfilePath => state.DataDirectory;
     internal event Action? ConnectionViewChanged;
     internal event Action? WorkspaceContentsChanged;
     private App Program => (App)Application.Current;
@@ -108,6 +109,7 @@ public partial class MainWindow : Window
     { if (sender is FrameworkElement { Tag: string name }) Switch(name); }
     private void GoConnect(object sender, RoutedEventArgs e) => Switch("Connect");
     private void OpenDesktop(object sender, RoutedEventArgs e) => browser.OpenDesktop();
+    private void OpenRemoteAccess(object sender, RoutedEventArgs e) => browser.OpenRemoteAccessSettings();
 
     internal void RefreshConnectionView()
     {

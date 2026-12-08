@@ -93,7 +93,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
         _ = ReceiveAsync(link);
         try
         {
-            Send(link,new {type="hello",version=1,session,clipboard=clipboardEnabled ? 1 : 0,paths=workspace is not null,transferControl=1,desktop=rtc.Desktop is null ? 0 : 1,desktopText=rtc.Desktop is not null});
+            Send(link,new {type="hello",version=1,session,clipboard=clipboardEnabled ? 1 : 0,paths=workspace is not null,transferControl=1,desktop=rtc.Desktop is null ? 0 : 1,desktopText=rtc.Desktop is not null,desktopChallenge=rtc.Desktop?.LocalChallenge});
             await link.Hello.Task.WaitAsync(TimeSpan.FromSeconds(8),token).ConfigureAwait(false);
         }
         catch { rtc.Dispose(); throw; }
@@ -331,6 +331,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
             if (Number(obj,"desktop") == 1 && link.Rtc.Desktop is { } desktop)
             {
                 desktop.SupportsTextInput = obj.TryGetProperty("desktopText",out var textInput) && textInput.ValueKind==JsonValueKind.True;
+                if (Guid.TryParseExact(Value(obj,"desktopChallenge"),"D",out var challenge)) desktop.RemoteChallenge=challenge;
                 link.Desktop = desktop;
                 link.Rtc.StartDesktop();
             }
