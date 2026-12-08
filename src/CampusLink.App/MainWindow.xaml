@@ -10,7 +10,7 @@
   <Border Background="{DynamicResource Rail}" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1" MouseLeftButtonDown="MoveWindow">
    <Grid Margin="21,0,8,0">
     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" IsHitTestVisible="False">
-     <Image Source="Assets/CampusLink.png" Width="30" Height="30" Margin="0,0,10,0"/>
+     <Image Source="Assets/CampusLink.png" Width="30" Height="30" Margin="0,0,10,0" RenderOptions.BitmapScalingMode="HighQuality"/>
      <TextBlock Text="CampusLink" FontSize="19" FontWeight="SemiBold" VerticalAlignment="Center"/>
      <TextBlock Text="桌面 App" Style="{StaticResource Low}" FontSize="12" Margin="11,3,0,0" VerticalAlignment="Center"/>
     </StackPanel>

@@ -152,7 +152,7 @@ test("Workspace loading, retry, empty and saved states stay in place", async ({p
   });
   await page.goto("./");
   await expect(page.getByRole("progressbar",{name:"正在加载工作区"})).toBeVisible();
-  await expect(page.locator("#workspace-state")).toHaveCSS("background-color","rgb(33, 25, 44)");
+  await expect(page.locator("#workspace-state")).toHaveCSS("background-color","rgb(15, 26, 47)");
   await page.locator(".workspace-column").screenshot({path:info.outputPath("workspace-loading.png")});
   await page.evaluate(() => window.failWorkspaceLoad());
   await expect(page.locator("#workspace-state")).toContainText("暂时无法读取工作区");
@@ -166,12 +166,12 @@ test("Workspace loading, retry, empty and saved states stay in place", async ({p
   await page.locator(".workspace-column").screenshot({path:info.outputPath("workspace-saved.png")});
 });
 
-test("Dark appearance uses the generated mark in the header", async ({page}, info) => {
+test("Dark blue appearance uses the vector mark in the header", async ({page}, info) => {
   await page.emulateMedia({colorScheme:"dark"});
   await page.goto("./");
-  await expect(page.locator("body")).toHaveCSS("background-color","rgb(29, 23, 40)");
-  await expect(page.locator("#create .tile")).toHaveCSS("background-color","rgb(255, 186, 118)");
-  expect(await page.locator(".brand img").evaluate(img => img.complete && img.naturalWidth === 192)).toBe(true);
+  await expect(page.locator("body")).toHaveCSS("background-color","rgb(11, 20, 37)");
+  await expect(page.locator("#create .tile")).toHaveCSS("background-color","rgb(138, 184, 255)");
+  await expect(page.locator(".brand img")).toHaveJSProperty("naturalWidth",64);
   await page.screenshot({path:info.outputPath("dark.png"),fullPage:true});
 });
 

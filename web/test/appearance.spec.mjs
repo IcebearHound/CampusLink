@@ -10,7 +10,8 @@ test("Appearance follows the system until overridden and persists across pages",
   await name.fill("保留当前表单");
   await expect(theme).toHaveValue("system");
   await expect(root).toHaveAttribute("data-theme", "light");
-  await expect(page.locator("body")).toHaveCSS("background-color", "rgb(247, 243, 237)");
+  await expect(page.locator("body")).toHaveCSS("background-color", "rgb(244, 247, 252)");
+  await expect(page.locator("#create .tile")).toHaveCSS("background-color", "rgb(35, 89, 214)");
   await page.emulateMedia({ colorScheme: "dark" });
   await expect(root).toHaveAttribute("data-theme", "dark");
 
@@ -28,10 +29,39 @@ test("Appearance follows the system until overridden and persists across pages",
   await page.reload();
   await expect(theme).toHaveValue("dark");
   await expect(glyph).toHaveAttribute("href", "#i-moon");
-  await expect(page.locator("body")).toHaveCSS("background-color", "rgb(29, 23, 40)");
-  await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute("content", "#1d1728");
+  await expect(page.locator("body")).toHaveCSS("background-color", "rgb(11, 20, 37)");
+  await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute("content", "#0b1425");
   await theme.selectOption("system");
   await expect(root).toHaveAttribute("data-theme", "light");
+});
+
+test("Vector brand and the installed app icons load from the app shell", async ({ page, context }) => {
+  await page.goto("./");
+  await expect(page.locator(".brand img")).toHaveAttribute("src", "./campuslink.svg");
+  await expect(page.locator(".brand img")).toHaveJSProperty("naturalWidth", 64);
+  await page.evaluate(() => navigator.serviceWorker.ready);
+  await expect.poll(() => page.evaluate(() => Boolean(navigator.serviceWorker.controller))).toBe(true);
+  await context.setOffline(true);
+  try {
+    await page.reload();
+    await expect(page.locator(".brand img")).toHaveJSProperty("naturalWidth", 64);
+    const assets = await page.evaluate(async () => {
+      const manifest = await (await fetch("./manifest.webmanifest")).json();
+      const icons = [...manifest.icons, {
+        src: document.querySelector('link[rel="apple-touch-icon"]').getAttribute("href"), sizes: "180x180"
+      }];
+      return Promise.all(icons.map(async ({ src, sizes, purpose = "any" }) => {
+        const image = new Image();
+        image.src = src;
+        await image.decode();
+        return { size: image.naturalWidth + "x" + image.naturalHeight, expected: sizes, purpose };
+      }));
+    });
+    expect(assets.map(({ size, expected, purpose }) => [size, expected, purpose])).toEqual([
+      ["192x192", "192x192", "any"], ["512x512", "512x512", "any"],
+      ["512x512", "512x512", "maskable"], ["180x180", "180x180", "any"]
+    ]);
+  } finally { await context.setOffline(false); }
 });
 
 test("Narrow dark workspace keeps appearance and download accessible", async ({ page }, info) => {

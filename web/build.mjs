@@ -19,7 +19,8 @@ const index = (await readFile("public/index.html", "utf8")).replaceAll("__VERSIO
   .replace('id="windows" href="' + release + '"', 'id="windows" href="' + release + '/download/v' + version + '/CampusLink-' + version + '-win-x64-Setup.exe"')
   .replace('id="windows-portable" href="' + release + '"', 'id="windows-portable" href="' + release + '/download/v' + version + '/CampusLink-' + version + '-win-x64.zip"');
 await writeFile("dist/index.html", index);
-const files = ["index.html", asset, "style.css", "theme.js", "icon-192.png", "icon-512.png", "manifest.webmanifest"];
+const files = ["index.html", asset, "style.css", "theme.js", "campuslink.svg", "icon-180.png", "icon-192.png",
+  "icon-512.png", "icon-maskable-512.png", "manifest.webmanifest"];
 const cache = createHash("sha256");
 for (const file of files) cache.update(await readFile("dist/" + file));
 await writeFile("dist/sw.js", (await readFile("sw.js", "utf8")).replace('"__CACHE__"', JSON.stringify("campuslink-" + cache.digest("hex").slice(0,16)))

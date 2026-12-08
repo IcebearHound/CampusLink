@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "build": "node build.mjs",
+    "build:brand": "node build-brand.mjs",
     "test": "node --test test/unit.test.mjs",
     "test:browser": "playwright test"
   },

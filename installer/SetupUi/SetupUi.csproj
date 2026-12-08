@@ -12,6 +12,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Resource Include="../../src/CampusLink.App/Assets/CampusLink.ico" Link="Assets/CampusLink.ico" />
+    <Resource Include="../../web/public/icon-192.png" Link="Assets/CampusLink.png" />
     <Compile Include="../../ui/Glyph.cs" Link="UI/Glyph.cs" />
     <EmbeddedResource Include="../../ui/icons.svg" LogicalName="CampusLink.UI.icons.svg" />
     <EmbeddedResource Include="../../docs/licenses/CodexQuota-MIT.txt" />

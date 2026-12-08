@@ -15,7 +15,7 @@
   const apply = () => {
     const dark = preference === "dark" || (preference === "system" && system.matches);
     root.dataset.theme = dark ? "dark" : "light";
-    meta.content = dark ? "#1d1728" : "#f7f3ed";
+    meta.content = dark ? "#0b1425" : "#f4f7fc";
     if (picker) picker.value = preference;
     if (icon) icon.setAttribute("href", "#i-" + icons[preference]);
   };

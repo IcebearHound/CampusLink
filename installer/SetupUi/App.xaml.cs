@@ -15,14 +15,14 @@ public partial class App : Application
             return;
         }
 
-        // Match CodexQuota's solid monochrome installer, including the system theme preference.
+        // Use the CampusLink blue palette and keep Windows high-contrast colors authoritative.
         using var theme = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
         bool light = theme?.GetValue("AppsUseLightTheme") is int value && value != 0;
-        var background = Parse(light ? "#F3F4F6" : "#141518");
-        var surface = Parse(light ? "#FFFFFF" : "#202126");
-        var accent = Parse(light ? "#24262B" : "#F0F1F3");
-        var text = Parse(light ? "#191B1F" : "#F5F5F5");
-        var muted = Parse(light ? "#555A64" : "#B8BDC7");
+        var background = Parse(light ? "#F4F7FC" : "#0B1425");
+        var surface = Parse(light ? "#FFFFFF" : "#13213A");
+        var accent = Parse(light ? "#2359D6" : "#8AB8FF");
+        var text = Parse(light ? "#17263D" : "#F0F5FF");
+        var muted = Parse(light ? "#4C607A" : "#B7C8E3");
         var colors = new Dictionary<string, Color>
         {
             ["Background"] = background, ["Surface"] = surface, ["InputFill"] = surface,
@@ -34,7 +34,7 @@ public partial class App : Application
             ["SelectedFill"] = Mix(surface, accent, light ? .10 : .16),
             ["SidebarFill"] = Mix(background, surface, light ? .62 : .31),
             ["Error"] = Parse(light ? "#B4232B" : "#FF7180"),
-            ["ToggleThumb"] = light ? Colors.White : Colors.Black
+            ["ToggleThumb"] = Parse(light ? "#FFFFFF" : "#071832")
         };
         if (SystemParameters.HighContrast)
         {
