@@ -137,6 +137,24 @@ const until = async check => {
 };
 const row = service => [...service.rows.values()].at(-1);
 
+test("registers data-channel messages before open and sends hello only once", async () => {
+  const a = new Transfers(() => {},() => {},store), b = new Transfers(() => {},() => {},store);
+  const x = new Wire(), y = new Wire();
+  x.peer = y; y.peer = x;
+  x.readyState = "connecting";
+  const sent = [];
+  x.check = m => { sent.push(m.type); return true; };
+  try {
+    a.attach(x);
+    b.attach(y); // WebKit may deliver the peer's hello as the channel opens.
+    x.readyState = "open";
+    x.dispatchEvent(new Event("open"));
+    x.dispatchEvent(new Event("open"));
+    await until(() => a.link.peer && b.link.peer);
+    assert.deepEqual(sent,["hello"]);
+  } finally { x.close(); }
+});
+
 test("resume from a persisted nonzero offset, then cancel a new transfer before consent", async () => {
   const a = new Transfers(() => {},() => {},store), b = new Transfers(() => {},() => {},store);
   const [x,y] = attach(a,b);

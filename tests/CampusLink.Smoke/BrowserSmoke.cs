@@ -181,7 +181,26 @@ internal static class BrowserSmoke
         using var transfers=new BrowserTransfers(Path.Combine(sandbox,"browser-probe"),workspace:workspace);
         BrowserPairTicket? ticket=null;
         BrowserPairing? service=null;
-        if(join)
+        if(cloud && join)
+        {
+            var api=new BrowserPairing(new Uri(Environment.GetEnvironmentVariable("CAMPUSLINK_TEST_ORIGIN") ?? BrowserPairing.DefaultService));
+            Console.WriteLine("WAIT");
+            var code=await Console.In.ReadLineAsync(token) ?? throw new IOException("Browser code was not provided.");
+            var joined=await api.JoinAsync("Windows 原生测试",code,token);
+            int after=joined.Revision ?? -1;
+            while(true)
+            {
+                var state=await api.StatusAsync(joined,after,token);
+                if(state.Phase=="approved" && state.Sdp is { } offer)
+                {
+                    host.RemoteDescription(offer,true);
+                    await api.AnswerAsync(joined,await host.LocalDescriptionAsync(false,token),token);
+                    break;
+                }
+                after=state.Revision ?? throw new IOException("Expected a revision from the pairing service.");
+            }
+        }
+        else if(join)
         {
             Console.WriteLine("WAIT");
             var input=await Console.In.ReadLineAsync(token) ?? throw new IOException("Browser invite was not provided.");
@@ -193,16 +212,17 @@ internal static class BrowserSmoke
         }
         else if(cloud)
         {
-            var description=await host.LocalDescriptionAsync(true,token);
+            var description=host.LocalDescriptionAsync(true,token);
             service=new(new Uri(Environment.GetEnvironmentVariable("CAMPUSLINK_TEST_ORIGIN") ?? BrowserPairing.DefaultService));
-            ticket=await service.CreateAsync("Windows 原生测试",description,token);
+            ticket=await service.ReserveAsync("Windows 原生测试",token);
             Console.WriteLine("CODE "+ticket.Code);
+            int after=ticket.Revision ?? -1;
             while(true)
             {
-                var state=await service.StatusAsync(ticket,token);
-                if(state.Phase=="requested") await service.DecideAsync(ticket,true,token);
+                var state=await service.StatusAsync(ticket,after,token);
+                if(state.Phase=="requested") await service.ApproveAsync(ticket,await description,token);
                 if(state.Phase=="answered" && state.Sdp is { } answer) { host.RemoteDescription(answer,false); break; }
-                await Task.Delay(1000,token);
+                after=state.Revision ?? throw new IOException("Expected a revision from the pairing service.");
             }
         }
         else

@@ -1,0 +1,64 @@
+import { test, expect, devices } from "@playwright/test";
+
+// Keep real ICE and SCTP, but withhold the browser's candidates until after
+// both descriptions were posted, as can happen on a slow mobile network.
+function holdCandidates(useIndex) {
+  const ready = [];
+  let released = false;
+  const Peer = window.RTCPeerConnection;
+  window.RTCPeerConnection = class extends Peer {
+    set onicecandidate(handler) {
+      this.addEventListener("icecandidate", event => {
+        const c = event.candidate;
+        const deliver = () => handler(useIndex && c ? {candidate:{candidate:c.candidate,sdpMLineIndex:c.sdpMLineIndex}} : event);
+        if (released) deliver();
+        else ready.push(deliver);
+      });
+    }
+    get localDescription() {
+      const local = super.localDescription;
+      if (!local || released) return local;
+      return {type:local.type, sdp:local.sdp.replace(/^a=(?:candidate:.*|end-of-candidates)\r?\n/gm,"")};
+    }
+  };
+  window.releaseCampusIce = () => {
+    released = true;
+    ready.splice(0).forEach(deliver => deliver());
+  };
+}
+
+test("invite and approval don't wait for mobile candidates; late ICE opens both channels", async ({browser,baseURL},info) => {
+  const a = await browser.newPage({baseURL});
+  const b = await browser.newPage({baseURL,...devices["iPhone 13"],defaultBrowserType:undefined});
+  try {
+    await a.addInitScript(holdCandidates);
+    await b.addInitScript(holdCandidates,true);
+    await a.goto("./");
+    const create = a.waitForRequest("**/api/web/create");
+    await a.locator("#create").click();
+    expect((await create).postDataJSON()).toEqual({name:"我的设备",trickle:true});
+    const ticket = a.locator("#ticket-code");
+    await expect(ticket).toHaveText(/^[0-9A-Z]{8}$/,{timeout:3000});
+    await a.locator("#pair-dialog").screenshot({path:info.outputPath("fast-invite.png")});
+    await b.goto("./#code=" + await ticket.innerText());
+    await b.locator("#join").click();
+    await expect(b.locator("#pair-message")).toContainText("等待对方允许");
+    await expect(a.locator("#approve")).toBeVisible();
+    await b.locator("#pair-dialog").screenshot({path:info.outputPath("mobile-waiting.png")});
+    const decided = a.waitForRequest("**/api/web/decide");
+    const answered = b.waitForResponse(r => r.url().endsWith("/api/web/answer") && r.ok());
+    await a.locator("#approve").click();
+    expect((await decided).postDataJSON().sdp).not.toContain("a=candidate:");
+    expect((await answered).request().postDataJSON().sdp).not.toContain("a=candidate:");
+    const pushed = [
+      a.waitForResponse(r => r.url().endsWith("/api/web/candidates") && r.ok()),
+      b.waitForResponse(r => r.url().endsWith("/api/web/candidates") && r.ok())
+    ];
+    await Promise.all([a.evaluate(() => window.releaseCampusIce()), b.evaluate(() => window.releaseCampusIce())]);
+    await Promise.all(pushed);
+    await expect(b.locator("#connection")).toHaveText(/直连$/);
+    await expect(a.locator("#connection")).toHaveText(/直连$/);
+    await b.locator("#files").setInputFiles({name:"迟到地址.txt",mimeType:"text/plain",buffer:Buffer.from("direct")});
+    await expect(a.locator("#workspace-files")).toContainText("迟到地址.txt");
+  } finally { await Promise.all([a.close(),b.close()]); }
+});

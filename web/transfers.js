@@ -20,7 +20,12 @@ export class Transfers {
   attach(channel) {
     const link = { channel };
     this.link = link;
-    const guard = setTimeout(() => channel.close(), 8000);
+    let guard;
+    const hello = () => {
+      if (this.link !== link || channel.readyState !== "open") return;
+      guard = setTimeout(() => channel.close(), 8000);
+      this.send(link, {type:"hello", version:1, session:this.session, clipboard:this.clipboard ? 1 : 0, paths:!!this.commitFile});
+    };
     channel.addEventListener("close", () => {
       clearTimeout(guard);
       this.inbox = this.inbox.then(() => this.detach(link)).catch(console.error);
@@ -30,7 +35,8 @@ export class Transfers {
         if (this.link === link) await this.message(link, event.data, guard);
       }).catch(() => channel.close());
     });
-    this.send(link, {type:"hello", version:1, session:this.session, clipboard:this.clipboard ? 1 : 0, paths:!!this.commitFile});
+    if (channel.readyState === "open") hello();
+    else channel.addEventListener("open", hello, {once:true});
   }
 
   async detach(link) {

@@ -9,8 +9,8 @@ using System.Text.RegularExpressions;
 
 namespace CampusLink.Core;
 
-public sealed record BrowserPairTicket(string Code, string Key, long Expires);
-public sealed record BrowserPairStatus(string Phase, string? Name, string? Sdp);
+public sealed record BrowserPairTicket(string Code, string Key, long Expires, int? Revision = null);
+public sealed record BrowserPairStatus(string Phase, string? Name, string? Sdp, int? Revision = null);
 public sealed class BrowserCodeNotFound(string message) : IOException(message);
 
 public sealed class BrowserPairing(Uri origin)
@@ -40,13 +40,19 @@ public sealed class BrowserPairing(Uri origin)
 
     public Task<BrowserPairTicket> CreateAsync(string name, string sdp, CancellationToken token) =>
         Post<BrowserPairTicket>("create",new {name,sdp},token);
+    public Task<BrowserPairTicket> ReserveAsync(string name,CancellationToken token) =>
+        Post<BrowserPairTicket>("create",new {name},token);
     public Task<BrowserPairTicket> JoinAsync(string name, string code, CancellationToken token) =>
         Post<BrowserPairTicket>("join",new {name,code},token);
 
     public Task<BrowserPairStatus> StatusAsync(BrowserPairTicket ticket,CancellationToken token) =>
         Post<BrowserPairStatus>("status",new {ticket.Code,ticket.Key},token);
+    public Task<BrowserPairStatus> StatusAsync(BrowserPairTicket ticket,int after,CancellationToken token) =>
+        Post<BrowserPairStatus>("status",new {ticket.Code,ticket.Key,after},token);
     public Task<BrowserPairStatus> DecideAsync(BrowserPairTicket ticket,bool allow,CancellationToken token) =>
         Call("decide",new {ticket.Code,ticket.Key,allow},token);
+    public Task<BrowserPairStatus> ApproveAsync(BrowserPairTicket ticket,string sdp,CancellationToken token) =>
+        Call("decide",new {ticket.Code,ticket.Key,allow=true,sdp},token);
     public Task<BrowserPairStatus> AnswerAsync(BrowserPairTicket ticket,string sdp,CancellationToken token) =>
         Call("answer",new {ticket.Code,ticket.Key,sdp},token);
     public Task<BrowserPairStatus> CancelAsync(BrowserPairTicket ticket,CancellationToken token) =>

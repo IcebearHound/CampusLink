@@ -195,38 +195,45 @@ internal sealed partial class BrowserWorkspace : IDisposable
     {
         Attempt? current=null;
         string? failure=null;
+        Task<string>? offerTask=null;
         try
         {
             current=Begin(host, cloud:true);
             var ct=current.Lifetime.Token;
             string name=BrowserInvitation.NameFor(device.Text);
+            if(host) offerTask=current.Rtc.LocalDescriptionAsync(true,ct);
             current.Ticket=host
-                ? await signaling.CreateAsync(name,await current.Rtc.LocalDescriptionAsync(true,ct),ct)
+                ? await signaling.ReserveAsync(name,ct)
                 : await signaling.JoinAsync(name,shortCode!,ct);
             current.OwnsTicket=true;
             ct.ThrowIfCancellationRequested();
             current.Lifetime.CancelAfter(TimeSpan.FromMilliseconds(Math.Max(0,current.Ticket.Expires-DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())));
             if(host) ShowTicket(current.Ticket);
             else Progress("等待对方允许连接…");
-            bool decided=false;
+            int after=current.Ticket.Revision ?? -1;
             while(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()<current.Ticket.Expires)
             {
-                var reply=await signaling.StatusAsync(current.Ticket,ct);
+                var reply=await signaling.StatusAsync(current.Ticket,after,ct);
                 ct.ThrowIfCancellationRequested();
                 if(reply.Phase=="denied")
                 {
                     current.OwnsTicket=false;
                     throw new IOException("对方拒绝了配对。");
                 }
-                if(host && reply.Phase=="requested" && !decided)
+                if(host && reply.Phase=="requested")
                 {
                     var request=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                     ShowApproval(reply.Name,request);
                     bool accept=await request.Task.WaitAsync(ct);
-                    Progress(accept?"已允许，等待对方应答…":"正在拒绝连接…");
-                    await signaling.DecideAsync(current.Ticket,accept,ct);
-                    if(!accept) { current.OwnsTicket=false; failure="已拒绝连接。"; return; }
-                    decided=true;
+                    Progress(accept?"正在建立加密直连…":"正在拒绝连接…");
+                    if(accept) await signaling.ApproveAsync(current.Ticket,await offerTask!,ct);
+                    else
+                    {
+                        await signaling.DecideAsync(current.Ticket,false,ct);
+                        current.OwnsTicket=false;
+                        failure="已拒绝连接。";
+                        return;
+                    }
                 }
                 if(!host && reply.Phase=="approved" && reply.Sdp is { } offer)
                 {
@@ -244,7 +251,8 @@ internal sealed partial class BrowserWorkspace : IDisposable
                     await Connect(current,reply.Name);
                     return;
                 }
-                await Task.Delay(1400,ct);
+                if(reply.Revision is { } revision) after=revision;
+                else await Task.Delay(1400,ct);
             }
             failure="配对已过期，请重新创建。";
         }
@@ -264,6 +272,11 @@ internal sealed partial class BrowserWorkspace : IDisposable
             if(current is not null)
             {
                 await Finish(current,failure);
+                if(offerTask is not null)
+                {
+                    try { await offerTask; }
+                    catch(Exception ex) when(Expected(ex)) { /* The attempt has already ended. */ }
+                }
                 if(current.SwitchOffline && !current.Canceled && !closed && !SessionBusy && dialog is not null)
                     await ManualOffer();
             }

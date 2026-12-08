@@ -7,7 +7,8 @@ const json = (body, status = 200) => Response.json(body, { status, headers: {
 const error = (status, message) => json({ error: message }, status);
 
 async function limitedJson(req, maxBytes) {
-  if (!req.body || !/^application\/json(?:\s*;|$)/i.test(req.headers.get("Content-Type") ?? "")) return null;
+  const mime = (req.headers.get("Content-Type") ?? "").split(";", 1)[0].trim().toLowerCase();
+  if (!req.body || (mime !== "application/json" && mime !== "text/plain")) return null;
   const reader = req.body.getReader();
   const codec = new TextDecoder("utf-8", { fatal: true });
   let text = "", bytes = 0;
@@ -40,6 +41,7 @@ export class Lobby extends DurableObject {
     this.sql.exec("CREATE TABLE IF NOT EXISTS rooms(id TEXT PRIMARY KEY, code TEXT UNIQUE, expires INTEGER NOT NULL, data TEXT NOT NULL)");
     this.sql.exec("CREATE INDEX IF NOT EXISTS by_expiry ON rooms(expires)");
     this.rates = new Map();
+    this.waiters = new Map();
   }
 
   cleanup(now) { this.sql.exec("DELETE FROM rooms WHERE expires <= ?", now); }
@@ -54,7 +56,33 @@ export class Lobby extends DurableObject {
       : "SELECT data FROM rooms WHERE id=? AND expires>?", value, Date.now()).toArray()[0];
     return row ? JSON.parse(row.data) : null;
   }
-  save(r) { this.sql.exec("UPDATE rooms SET data=? WHERE id=?", JSON.stringify(r), r.id); }
+  save(room) {
+    room.revision = (room.revision ?? 0) + 1;
+    this.sql.exec("UPDATE rooms SET data=? WHERE id=?", JSON.stringify(room), room.id);
+    this.wake(room.id);
+  }
+  remove(room) {
+    this.sql.exec("DELETE FROM rooms WHERE id=?", room.id);
+    this.wake(room.id);
+  }
+  wake(id) {
+    this.waiters.get(id + ":host")?.();
+    this.waiters.get(id + ":join")?.();
+  }
+  waitForChange(room, host) {
+    const slot = room.id + (host ? ":host" : ":join");
+    // At most one held status request per authenticated side.
+    this.waiters.get(slot)?.();
+    return new Promise(resolve => {
+      const done = () => {
+        clearTimeout(timer);
+        this.waiters.delete(slot);
+        resolve();
+      };
+      const timer = setTimeout(done, Math.max(0, Math.min(7000, room.expires - Date.now())));
+      this.waiters.set(slot, done);
+    });
+  }
   async ensureCleanup(expires) {
     const alarm = await this.ctx.storage.getAlarm();
     if (alarm === null || alarm > expires) await this.ctx.storage.setAlarm(expires);
@@ -62,7 +90,7 @@ export class Lobby extends DurableObject {
   rate(path, ip, now) {
     const bucket = Math.floor(now / 60_000);
     if (this.bucket !== bucket) { this.bucket = bucket; this.rates.clear(); }
-    const polling = path === "/api/web/status";
+    const polling = path === "/api/web/status" || path === "/api/web/candidates";
     const key = (polling ? "status:" : "change:") + ip;
     if (this.rates.size >= 3000 && !this.rates.has(key)) return false;
     const next = (this.rates.get(key) ?? 0) + 1;

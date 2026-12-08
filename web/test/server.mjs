@@ -9,11 +9,12 @@ const headers = { ".html":"text/html; charset=utf-8", ".js":"text/javascript; ch
 createServer(async (req,res) => {
   const path = new URL(req.url,"http://127.0.0.1").pathname;
   if (/^\/api\/web\/[a-z]+$/.test(path)) {
-    const proxy = request({hostname:"127.0.0.1",port:pairPort,path,method:req.method,headers:{"content-type":"application/json"}},result => {
+    const proxy = request({hostname:"127.0.0.1",port:pairPort,path,method:req.method,headers:{"content-type":req.headers["content-type"]}},result => {
       res.writeHead(result.statusCode,result.headers);
       result.pipe(res);
     });
     proxy.on("error",() => res.writeHead(502).end());
+    res.on("close",() => { if (!res.writableEnded) proxy.destroy(); });
     req.pipe(proxy);
     return;
   }

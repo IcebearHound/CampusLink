@@ -7,7 +7,11 @@ const codeOk = s => typeof s === "string" && /^[0-9A-HJKMNP-TV-Z]{8}$/.test(s);
 const nameOk = s => typeof s === "string" && s.trim() === s && s.length > 0 && s.length <= 48 && !/[\p{Cc}\p{Cf}]/u.test(s);
 const sdpOk = s => typeof s === "string" && s.length <= 12000 && /^v=0\r?\n/.test(s) && s.includes("m=application ") && !/^m=(?!application )/m.test(s);
 export const webOrigin = "https://icebearhound.github.io";
-const browserRoutes = /^\/api\/web\/(?:create|join|status|decide|answer|cancel)$/;
+const browserRoutes = /^\/api\/web\/(?:create|join|status|decide|answer|candidates|cancel)$/;
+const candidateOk = c => c && typeof c.candidate === "string" && c.candidate.length <= 512 &&
+  /^candidate:[ -~]+$/.test(c.candidate) &&
+  (typeof c.sdpMid === "string" ? /^[\w-]{1,32}$/.test(c.sdpMid) : c.sdpMLineIndex === 0);
+const maxCandidates = 64;
 const response = (body, status = 200) => Response.json(body, { status, headers: {
   "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff"
 }});
@@ -38,20 +42,21 @@ export async function webApi(req, env, readJson) {
   return new Response(result.body, { status: result.status, headers: { ...Object.fromEntries(result.headers), ...cors } });
 }
 
-export function handleWebRoom(lobby, path, data, now) {
+export async function handleWebRoom(lobby, path, data, now) {
   const sql = lobby.sql;
   const read = () => codeOk(data.code) ? lobby.get(data.code, "code") : null;
   const bad = () => fail(400, "请求格式无效。");
   const expired = () => fail(404, "配对码已过期、取消或不存在。");
   const conflict = () => fail(409, "此配对码已有配对请求，请创建新码。");
-  const ticket = (r, key) => response({ code: r.code, key, expires: r.expires });
+  const ticket = (r, key) => response({ code: r.code, key, expires: r.expires, revision: r.revision ?? 0 });
   if (path === "/api/web/create") {
-    if (!nameOk(data.name) || !sdpOk(data.sdp)) return bad();
+    if (!nameOk(data.name) || (data.sdp !== undefined && !sdpOk(data.sdp))) return bad();
     lobby.cleanup(now);
     if (sql.exec("SELECT COUNT(*) AS n FROM rooms").one().n >= 1000) return fail(503, "配对服务繁忙。可手动交换邀请。");
     let code = shortCode();
     while (lobby.get(code, "code")) code = shortCode();
-    const room = { id: hex(12), code, expires: now + ttl, phase: "waiting", host: { name: data.name, key: hex(16), sdp: data.sdp } };
+    const room = { id: hex(12), code, expires: now + ttl, phase: "waiting",
+      host: { name: data.name, key: hex(16), sdp: data.sdp, trickle: data.trickle === true } };
     sql.exec("INSERT INTO rooms VALUES(?,?,?,?)", room.id, room.code, room.expires, JSON.stringify(room));
     return lobby.ensureCleanup(room.expires).then(() => ticket(room, room.host.key));
   }
@@ -60,7 +65,7 @@ export function handleWebRoom(lobby, path, data, now) {
   if (path === "/api/web/join") {
     if (!nameOk(data.name)) return bad();
     if (room.phase !== "waiting") return conflict();
-    room.join = { name: data.name, key: hex(16) };
+    room.join = { name: data.name, key: hex(16), trickle: data.trickle === true };
     room.phase = "requested";
     lobby.save(room);
     return ticket(room, room.join.key);
@@ -68,23 +73,51 @@ export function handleWebRoom(lobby, path, data, now) {
   if (!keyOk(data.key)) return expired();
   const host = data.key === room.host.key;
   if (!host && data.key !== room.join?.key) return expired();
-  const peer = host ? room.join : room.host;
+  const trickle = room.host.trickle && room.join?.trickle;
   if (path === "/api/web/status") {
-    const result = { phase: room.phase, name: peer?.name };
-    if (room.phase === "approved" && !host) result.sdp = room.host.sdp;
-    if (room.phase === "answered") result.sdp = peer.sdp;
-    return response(result);
+    const revisions = Number.isSafeInteger(data.after);
+    if (!revisions || data.after !== (room.revision ?? 0)) return status(room, host, revisions);
+    await lobby.waitForChange(room, host);
+    const fresh = read();
+    return fresh?.id === room.id ? status(fresh, host, true) : expired();
   }
   if (path === "/api/web/cancel") {
-    sql.exec("DELETE FROM rooms WHERE id=?", room.id);
+    lobby.remove(room);
     return response({ phase: "canceled" });
   }
   if (path === "/api/web/decide" && host && room.phase === "requested" && typeof data.allow === "boolean") {
+    if (data.allow) {
+      if (data.sdp !== undefined && !sdpOk(data.sdp)) return bad();
+      room.host.sdp = data.sdp ?? room.host.sdp;
+      if (!room.host.sdp) return bad();
+    }
     room.phase = data.allow ? "approved" : "denied";
   } else if (path === "/api/web/answer" && !host && room.phase === "approved" && sdpOk(data.sdp)) {
     room.join.sdp = data.sdp;
     room.phase = "answered";
+  } else if (path === "/api/web/candidates" && trickle &&
+      (room.phase === "answered" || host && room.phase === "approved")) {
+    const batch = data.candidates;
+    if (!Array.isArray(batch) || !batch.length || batch.length > 12 || !batch.every(candidateOk)) return bad();
+    const side = host ? room.host : room.join;
+    if ((side.candidates?.length ?? 0) + batch.length > maxCandidates) return bad();
+    (side.candidates ??= []).push(...batch.map(({candidate,sdpMid}) =>
+      typeof sdpMid === "string" ? {candidate,sdpMid} : {candidate,sdpMLineIndex:0}));
   } else return conflict();
   lobby.save(room);
   return response({ phase: room.phase });
+}
+
+function status(room, host, revisions) {
+  const peer = host ? room.join : room.host;
+  const result = { phase: room.phase, name: peer?.name };
+  if (revisions) {
+    result.revision = room.revision ?? 0;
+    if (room.host.trickle && room.join?.trickle) result.trickle = true;
+  }
+  if ((room.phase === "approved" && !host) || room.phase === "answered") {
+    result.sdp = peer.sdp;
+    if (result.trickle && peer.candidates) result.candidates = peer.candidates;
+  }
+  return response(result);
 }

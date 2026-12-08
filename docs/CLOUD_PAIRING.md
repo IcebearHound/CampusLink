@@ -15,3 +15,5 @@ npm run dev -- --port 43137 --ip 127.0.0.1
 保持本地 Worker 运行，在另一个终端从同目录运行 `npm test`。通过后，用具有 Worker 发布权限的现有登录运行 `npm run deploy`。不需要重建 Durable Object。
 
 部署后设置 `$env:CAMPUSLINK_TEST_ORIGIN = 'https://campuslink-pairing.campuslink-pairing.workers.dev'`，再次运行 `npm test`：应能创建房间、等待批准并交换应答，历史双扫码页面和接口则应返回 404。
+
+发布 0.8.1 或更新的客户端前先更新 Worker。新版可在批准时才提交邀请，并等服务立即回传状态变化；支持增量 ICE 的两端可以继续交换迟到的网络地址。旧客户端仍可在创建时提交邀请并按原方式查询状态，无需一起升级。

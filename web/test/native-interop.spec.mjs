@@ -9,7 +9,7 @@ test.skip(!dll, "Requires the Windows .NET smoke binary and the native RTC libra
 
 function nativeProbe(mode) {
   const process = spawn(processEnv("CAMPUSLINK_DOTNET","dotnet"),
-    [resolve(dll),"--browser-probe",...(mode==="cloud"?["--cloud"]:mode==="join"?["--join"]:[])],
+    [resolve(dll),"--browser-probe",...(mode.startsWith("cloud")?["--cloud"]:[]),...(mode.endsWith("join")?["--join"]:[])],
     {windowsHide:true,stdio:["pipe","pipe","pipe"],env:{...globalThis.process.env,
       CAMPUSLINK_TEST_ORIGIN: processEnv("CAMPUSLINK_NATIVE_SIGNALING","http://127.0.0.1:" + processEnv("CAMPUSLINK_TEST_PAIR_PORT","43137"))}});
   const output=[], waiters=new Set();
@@ -39,7 +39,7 @@ function nativeProbe(mode) {
 }
 function processEnv(key,fallback) { return process.env[key] || fallback; }
 
-for (const mode of ["cloud","manual","join"]) test("Windows native WebRTC with Chromium: "+mode,async ({page,baseURL})=>{
+for (const mode of ["cloud","cloud-join","manual","join"]) test("Windows native WebRTC with Chromium: "+mode,async ({page,baseURL})=>{
   const native=nativeProbe(mode);
   try {
     await page.addInitScript(() => {
@@ -55,6 +55,15 @@ for (const mode of ["cloud","manual","join"]) test("Windows native WebRTC with C
       await page.goto(new URL("#code="+code,baseURL).href);
       await expect(page.locator("#code")).toHaveValue(code);
       await page.locator("#join").click();
+    } else if(mode==="cloud-join") {
+      await native.wait("WAIT");
+      await page.goto("./");
+      await page.locator("#create").click();
+      const code = page.locator("#ticket-code");
+      await expect(code).toHaveText(/^[0-9A-Z]{8}$/);
+      native.answer(await code.innerText());
+      await expect(page.locator("#pair-message")).toContainText("Windows 原生测试");
+      await page.locator("#approve").click();
     } else if(mode==="manual") {
       const link=new URL(await native.wait("LINK "));
       expect(link.hash).toMatch(/^#invite=z1\./);
