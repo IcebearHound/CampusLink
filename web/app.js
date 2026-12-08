@@ -360,7 +360,9 @@ function paint() {
     }
   }
   hidden("empty",recent.length !== 0);
-  hidden("incoming-link",!recent.some(({row}) => row.status === "waiting"));
+  const waiting = recent.filter(({row}) => row.status === "waiting");
+  text("incoming-link",waiting.some(({row})=>row.kind==="file") ? "有文件等待接收" : "有待查看的剪贴板");
+  hidden("incoming-link",!waiting.length);
   hidden("clear-history",!recent.some(({row}) => ["done","canceled","skipped"].includes(row.status)));
 }
 
@@ -615,7 +617,13 @@ function scheduleWorkspace() {
       else if (connected) addButton(actions,"发送",() => sendWorkspace([file],transfers.link).catch(e => note(e.message)));
       addButton(actions,"移除",async () => {
         if (!window.confirm("从本机工作区移除「" + file.path + "」？")) return;
-        try { await removeFile(file); workspace.delete(file.pathKey); focusLocation = true; scheduleWorkspace(); }
+        try {
+          await removeFile(file);
+          workspace.delete(file.pathKey);
+          lastImported = lastImported.filter(item=>item.pathKey!==file.pathKey);
+          hidden("room-import-send",!lastImported.length || !usablePeers().length);
+          focusLocation = true; scheduleWorkspace();
+        }
         catch (e) { note(e.message); }
       });
       body.append(label,size); li.append(tile,body,actions); return li;

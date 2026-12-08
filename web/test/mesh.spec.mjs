@@ -26,6 +26,8 @@ test("three web room members connect directly, send to one, broadcast, and survi
   };
   const accept=async (page,name,body)=>{
     const row=page.locator("#transfers li").filter({hasText:name});
+    await expect(page.locator("#incoming-link")).toHaveText("有文件等待接收");
+    await expect(page.locator("#incoming-link")).toBeVisible();
     await row.getByRole("button",{name:"接收",exact:true}).click();
     await expect(row).toContainText("已完成");
     const file=page.locator("#workspace-files li").filter({hasText:name});
