@@ -303,15 +303,12 @@ internal sealed partial class BrowserWorkspace
         recipients.Items.Add($"发给全部已直连设备（{peers.Length} 台）");
         foreach (var p in peers) recipients.Items.Add(p.Member.Name);
         recipients.SelectedIndex=0;
-        var body=new StackPanel { Margin=new(20) };
+        var body=new StackPanel { Margin=new(20,8,20,20) };
         Caption(body,sources.Count==1 ? sources[0].Relative : $"{sources.Count} 个文件");
         body.Children.Add(recipients);
-        var picker=new Window { Owner=owner ?? main, Title="发送文件", Content=body, Width=390, SizeToContent=SizeToContent.Height,
-            ShowInTaskbar=false, WindowStartupLocation=WindowStartupLocation.CenterOwner, ResizeMode=ResizeMode.NoResize };
-        picker.SetResourceReference(Window.BackgroundProperty,"Panel");
-        picker.SetResourceReference(Window.ForegroundProperty,"Ink");
+        var picker=new PopupWindow("发送文件",390,owner ?? main) { Content=body };
         var actions=Actions(body);
-        Button(actions,"取消",()=>picker.DialogResult=false);
+        Button(actions,"取消",()=>picker.DialogResult=false).IsCancel=true;
         var send=Button(actions,"发送",()=>picker.DialogResult=true,"transfer");
         send.IsDefault=true;
         send.IsEnabled=false;

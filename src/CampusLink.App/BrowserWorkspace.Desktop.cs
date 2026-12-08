@@ -51,17 +51,14 @@ internal sealed partial class BrowserWorkspace
             return;
         }
         if (peers.Length==1) { desktop.Request(peers[0]); return; }
-        var content=new StackPanel { Margin=new(20) };
+        var content=new StackPanel { Margin=new(20,8,20,20) };
         Caption(content,"选择要查看的 Windows 设备。对方同意后才会共享。");
         var choices=new ComboBox { Margin=new(0,8,0,6),MinWidth=250 };
         AutomationProperties.SetName(choices,"远程桌面设备");
         foreach (var peer in peers) choices.Items.Add(peer.Name);
         choices.SelectedIndex=0;
         content.Children.Add(choices);
-        var picker=new Window { Owner=main,Title="远程桌面",Content=content,Width=380,SizeToContent=SizeToContent.Height,
-            ShowInTaskbar=false,WindowStartupLocation=WindowStartupLocation.CenterOwner,ResizeMode=ResizeMode.NoResize };
-        picker.SetResourceReference(Window.BackgroundProperty,"Panel");
-        picker.SetResourceReference(Window.ForegroundProperty,"Ink");
+        var picker=new PopupWindow("远程桌面",380,main) { Content=content };
         var actions=Actions(content);
         Button(actions,"取消",()=>picker.DialogResult=false).IsCancel=true;
         Button(actions,"请求协助",()=>picker.DialogResult=true,"monitor").IsDefault=true;

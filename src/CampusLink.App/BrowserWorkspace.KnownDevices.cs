@@ -141,8 +141,7 @@ internal sealed partial class BrowserWorkspace
 
     private void ForgetKnown(RememberedDevice item)
     {
-        if (MessageBox.Show(main,$"忘记「{item.Device.Name}」后，需要重新配对才能连接。","忘记设备",
-            MessageBoxButton.OKCancel,MessageBoxImage.Question,MessageBoxResult.Cancel)!=MessageBoxResult.OK) return;
+        if (!PopupWindow.Confirm(main, "忘记设备", $"忘记「{item.Device.Name}」后，需要重新配对才能连接。", "忘记设备")) return;
         try
         {
             known.Forget(item.Device.Mailbox);

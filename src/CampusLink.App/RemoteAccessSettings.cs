@@ -32,16 +32,10 @@ internal sealed class RemoteAccessSettings
 
     internal void Show()
     {
-        var body=new StackPanel { Margin=new(20) };
+        var body=new StackPanel { Margin=new(20,8,20,20) };
         var scroll=new ScrollViewer { Content=body,VerticalScrollBarVisibility=ScrollBarVisibility.Auto };
-        scroll.SetResourceReference(Control.BackgroundProperty,"Panel");
-        var window=new Window { Title="远程访问 · CampusLink",Owner=main,Icon=main.Icon,Width=555,SizeToContent=SizeToContent.Height,
-            MaxHeight=Math.Max(410,SystemParameters.WorkArea.Height-35),WindowStartupLocation=WindowStartupLocation.CenterOwner,
-            ShowInTaskbar=false,ResizeMode=ResizeMode.NoResize,
-            Content=scroll };
-        window.SetResourceReference(Window.BackgroundProperty,"Panel");
-        window.SetResourceReference(Window.ForegroundProperty,"Ink");
-        window.SetResourceReference(Window.FontFamilyProperty,"BodyFont");
+        var window=new PopupWindow("远程访问 · CampusLink",555,main)
+        { MaxHeight=Math.Max(410,SystemParameters.WorkArea.Height-35), Content=scroll };
 
         window.Closed+=(_,_)=>lifetime.Cancel();
         AddHistory(body,window);

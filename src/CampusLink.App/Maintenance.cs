@@ -118,9 +118,9 @@ internal static class Maintenance
                     PublishResult(workspace, job, new(false, "更新未完成；原版本不受影响。请关闭占用程序目录的窗口后重试。"));
                     if (ExistingProcess(plan.ParentPid, plan.ParentStarted) is null) StartApp(workspace, plan, false).Dispose();
                 }
-                else MessageBox.Show($"更新未完成。保留以下恢复目录中的文件：\n{job}", "CampusLink 更新恢复");
+                else PopupWindow.Notice("CampusLink 更新恢复", $"更新未完成。保留以下恢复目录中的文件：\n{job}");
             }
-            catch (Exception error) when (Expected(error)) { MessageBox.Show($"更新中断。请保留此恢复目录：\n{job}", "CampusLink 更新恢复"); }
+            catch (Exception error) when (Expected(error)) { PopupWindow.Notice("CampusLink 更新恢复", $"更新中断。请保留此恢复目录：\n{job}"); }
         }
     }
 

@@ -70,7 +70,7 @@ public partial class App : Application
                 try { ownsInstance = instance.WaitOne(0); }
                 catch (AbandonedMutexException) { ownsInstance = true; }
                 if (!ownsInstance)
-                { MessageBox.Show("CampusLink 已在运行，可从系统托盘打开。", "CampusLink"); Shutdown(); return; }
+                { PopupWindow.Notice("CampusLink", "CampusLink 已在运行，可从系统托盘打开。"); Shutdown(); return; }
             }
             profile = new Profile(sandbox);
             state = new RelayState(profile);
@@ -100,8 +100,8 @@ public partial class App : Application
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException or System.Text.Json.JsonException)
         {
-            MessageBox.Show("本地设置无法读取。请备份本地 CampusLink 配置，再重新启动。\n" + ex.GetType().Name,
-                "CampusLink 无法启动", MessageBoxButton.OK, MessageBoxImage.Warning);
+            PopupWindow.Notice("CampusLink 无法启动",
+                "本地设置无法读取。请备份本地 CampusLink 配置，再重新启动。\n" + ex.GetType().Name);
             Shutdown(1);
         }
     }
@@ -194,7 +194,7 @@ public partial class App : Application
     {
         using var source = GetResourceStream(new Uri("Assets/CampusLink.ico", UriKind.Relative))!.Stream;
         tray = new Forms.NotifyIcon { Icon = new System.Drawing.Icon(source), Text = "CampusLink", Visible = true };
-        var menu = new Forms.ContextMenuStrip();
+        var menu = new TrayMenu();
         menu.Items.Add("打开 CampusLink", null, (_, _) => Dispatcher.Invoke(ShowMain));
         menu.Items.Add("显示 / 隐藏小组件", null, (_, _) => Dispatcher.Invoke(() => { if (widget?.IsVisible == true) HideWidget(); else ShowWidget(); }));
         menu.Items.Add("退出", null, (_, _) => Dispatcher.Invoke(Quit));
@@ -355,7 +355,7 @@ public partial class App : Application
             state.PropertyChanged -= ThemeChanged;
         }
         shortcuts?.Dispose();
-        if (tray is not null) { tray.Visible = false; tray.Icon?.Dispose(); tray.Dispose(); }
+        if (tray is not null) { tray.Visible = false; tray.ContextMenuStrip?.Dispose(); tray.Icon?.Dispose(); tray.Dispose(); }
         if (ownsInstance) instance?.ReleaseMutex();
         instance?.Dispose();
         base.OnExit(e);

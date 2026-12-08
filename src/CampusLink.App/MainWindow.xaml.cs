@@ -455,35 +455,15 @@ public partial class MainWindow : Window
         return tabs;
     }
 
-    private Window NewUtilityWindow(string title, double width)
-    {
-        var box = new Window
-        {
-            Owner = this, Title = title, Icon = Icon, Width = width, ShowInTaskbar = false,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner, SizeToContent = SizeToContent.Height,
-            ResizeMode = ResizeMode.NoResize, FontFamily = FontFamily,
-            Content = new StackPanel { Margin = new(24) }
-        };
-        box.SetResourceReference(BackgroundProperty, "Panel");
-        box.SetResourceReference(ForegroundProperty, "Ink");
-        ((StackPanel)box.Content).Children.Add(new TextBlock
-        { Text = title, FontSize = 23, FontWeight = FontWeights.SemiBold });
-        return box;
-    }
+    private Window NewUtilityWindow(string title, double width) => new PopupWindow(title, width, this)
+    { Content = new StackPanel { Margin = new(24,8,24,24) } };
 
     internal int Prompt(string title, string detail, (string Text, int Code)[] choices, CancellationToken ct = default, Window? owner = null)
     {
         if (ct.IsCancellationRequested || Program.Quitting) return 0;
         owner ??= Program.PromptOwner();
-        var window = new Window
-        {
-            Title = title, Icon = Icon, Owner = owner, ShowInTaskbar = false,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner, ResizeMode = ResizeMode.NoResize,
-            SizeToContent = SizeToContent.Height, Width = 465, FontFamily = FontFamily, Topmost = owner.Topmost
-        };
-        window.SetResourceReference(BackgroundProperty, "Panel"); window.SetResourceReference(ForegroundProperty, "Ink");
-        var stack = new StackPanel { Margin = new(22) }; window.Content = stack;
-        stack.Children.Add(new TextBlock { Text = title, FontSize = 21, FontWeight = FontWeights.SemiBold });
+        var stack = new StackPanel { Margin = new(22,8,22,22) };
+        var window = new PopupWindow(title, 465, owner) { Content = stack };
         var info = Label(stack, detail, 9); info.MaxHeight = 240;
         var actions = Actions(stack); actions.HorizontalAlignment = HorizontalAlignment.Right;
         int result = 0;
