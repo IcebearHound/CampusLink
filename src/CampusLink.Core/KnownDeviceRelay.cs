@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Net.NetworkInformation;
 using System.Net.WebSockets;
 using System.Text.Json;
 
@@ -12,6 +13,7 @@ public sealed class KnownDeviceRelay(Uri origin,string secret)
     private static readonly HttpClient Http=new(new HttpClientHandler {AllowAutoRedirect=false}) {
         Timeout=TimeSpan.FromSeconds(12),MaxResponseContentBufferSize=8192
     };
+    private static readonly HttpMessageInvoker WebSocketHttp=new(new SocketsHttpHandler {AllowAutoRedirect=false});
     private volatile TaskCompletionSource ready=Ready();
     private static TaskCompletionSource Ready() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -37,6 +39,12 @@ public sealed class KnownDeviceRelay(Uri origin,string secret)
             ws.Options.SetRequestHeader("Authorization","Bearer "+secret);
             ws.Options.KeepAliveInterval=TimeSpan.FromSeconds(45);
             ws.Options.KeepAliveTimeout=TimeSpan.FromSeconds(15);
+            void Rebind(object? sender,EventArgs args)
+            {
+                try { ws.Abort(); }
+                catch (ObjectDisposedException) { }
+            }
+            NetworkChange.NetworkAddressChanged+=Rebind;
             try
             {
                 var uri=new UriBuilder(new Uri(origin,"/api/known/socket")) {
@@ -45,7 +53,7 @@ public sealed class KnownDeviceRelay(Uri origin,string secret)
                 using (var connect=CancellationTokenSource.CreateLinkedTokenSource(ct))
                 {
                     connect.CancelAfter(TimeSpan.FromSeconds(9));
-                    await ws.ConnectAsync(uri.Uri,connect.Token).ConfigureAwait(false);
+                    await ws.ConnectAsync(uri.Uri,WebSocketHttp,connect.Token).ConfigureAwait(false);
                 }
                 retry=2;
                 ready.TrySetResult();
@@ -70,7 +78,11 @@ public sealed class KnownDeviceRelay(Uri origin,string secret)
                 }
             }
             catch (Exception ex) when (ex is WebSocketException or HttpRequestException or IOException or OperationCanceledException) { }
-            if (ready.Task.IsCompletedSuccessfully) ready=Ready();
+            finally
+            {
+                NetworkChange.NetworkAddressChanged-=Rebind;
+                if (ready.Task.IsCompletedSuccessfully) ready=Ready();
+            }
             if (ct.IsCancellationRequested) return;
             try { await Task.Delay(TimeSpan.FromSeconds(retry),ct).ConfigureAwait(false); }
             catch (OperationCanceledException) { return; }

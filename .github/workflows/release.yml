@@ -75,6 +75,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet run --project tests/CampusLink.Smoke -c Release --no-build
           exit $LASTEXITCODE
+      - name: Verify trusted reconnect against the live pairing service
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        run: dotnet run --project tests/CampusLink.Smoke -c Release --no-build -- --known-relay https://campuslink-pairing.campuslink-pairing.workers.dev
       - uses: actions/setup-node@v7
         with:
           node-version: '24'

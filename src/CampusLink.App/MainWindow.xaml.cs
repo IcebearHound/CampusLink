@@ -41,13 +41,15 @@ public partial class MainWindow : Window
     internal event Action? WorkspaceContentsChanged;
     private App Program => (App)Application.Current;
 
-    public MainWindow(RelayState state)
+    public MainWindow(RelayState state) : this(state,new Uri(BrowserPairing.DefaultService)) { }
+
+    internal MainWindow(RelayState state,Uri pairingService)
     {
         this.state = state;
         InitializeComponent();
         DataContext = state;
         cache = new(state);
-        browser = new(this,cache);
+        browser = new(this,cache,pairingService);
         workspaceFolder = new(SharedFiles.Root,state.DataDirectory,state.IsDefaultProfile,state.CacheKey);
         RetiredWorkspaceDrive.Remove(SharedFiles.Root);
         ConfigureWorkspace();

@@ -74,6 +74,29 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
     public event Action<BrowserIncoming>? IncomingChanged;
     public event Action<BrowserOutgoing,long>? SentProgress;
     public event Action? Disconnected;
+    public event Action<object,bool>? LinkEnded;
+
+    public void SetReconnectPermission(object connection,bool granted)
+    {
+        if (current is { KnownReconnect:true } link && ReferenceEquals(connection,link))
+            Send(link,new {type="known-permission",allowed=granted});
+    }
+
+    public async Task DisconnectByChoiceAsync()
+    {
+        if (current is not { } link) return;
+        if (link.KnownReconnect)
+        {
+            link.IntentionalClose=true;
+            try
+            {
+                Send(link,new {type="known-goodbye"});
+                await link.Goodbye.Task.WaitAsync(TimeSpan.FromSeconds(1),link.Rtc.Closed).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is TimeoutException or IOException or OperationCanceledException or ObjectDisposedException) { }
+        }
+        link.Rtc.Dispose();
+    }
 
     private sealed class Link(BrowserRtc rtc)
     {
@@ -81,7 +104,9 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
         public Guid Peer;
         public BrowserClipboard? Clipboard;
         public DesktopTransport? Desktop;
-        public bool Paths, Controls, KnownDevices;
+        public bool Paths, Controls, KnownDevices, KnownReconnect;
+        public volatile bool PeerAllowsReconnect, IntentionalClose;
+        public readonly TaskCompletionSource Goodbye = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly TaskCompletionSource<KnownDevice> Device = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly TaskCompletionSource<Guid> Hello = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public BrowserIncoming? Receiving;
@@ -98,12 +123,13 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
     public async Task AttachAsync(BrowserRtc rtc,CancellationToken token,TimeSpan? timeout=null)
     {
         await rtc.WaitOpenAsync(token,timeout).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
         var link = new Link(rtc);
         if (Interlocked.CompareExchange(ref current,link,null) is not null) throw new InvalidOperationException("已有跨平台连接。");
         _ = ReceiveAsync(link);
         try
         {
-            Send(link,new {type="hello",version=1,session,clipboard=clipboardEnabled ? 1 : 0,paths=workspace is not null,transferControl=1,desktop=rtc.Desktop is null ? 0 : 1,desktopText=rtc.Desktop is not null,desktopChallenge=rtc.Desktop?.LocalChallenge,knownDevices=rememberDevices?1:0});
+            Send(link,new {type="hello",version=1,session,clipboard=clipboardEnabled ? 1 : 0,paths=workspace is not null,transferControl=1,desktop=rtc.Desktop is null ? 0 : 1,desktopText=rtc.Desktop is not null,desktopChallenge=rtc.Desktop?.LocalChallenge,knownDevices=rememberDevices?1:0,knownReconnect=rememberDevices?1:0});
             await link.Hello.Task.WaitAsync(TimeSpan.FromSeconds(8),token).ConfigureAwait(false);
         }
         catch { rtc.Dispose(); throw; }
@@ -316,7 +342,11 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
                     Hold(link,item,"interrupted");
                 }
                 link.Clipboard?.Close();
-                if (Interlocked.CompareExchange(ref current,null,link) == link) Disconnected?.Invoke();
+                if (Interlocked.CompareExchange(ref current,null,link) == link)
+                {
+                    Disconnected?.Invoke();
+                    LinkEnded?.Invoke(link,link.KnownReconnect && link.PeerAllowsReconnect && !link.IntentionalClose);
+                }
             }
             finally
             {
@@ -346,6 +376,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
                 link.Rtc.StartDesktop();
             }
             link.KnownDevices=rememberDevices && Number(obj,"knownDevices")==1;
+            link.KnownReconnect=link.KnownDevices && Number(obj,"knownReconnect")==1;
             link.Peer = other;
             link.Controls = Number(obj,"transferControl") == 1;
             if (clipboardEnabled && Number(obj,"clipboard") == 1)
@@ -369,6 +400,19 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
                 }
                 catch (JsonException) { /* Optional metadata must not interrupt the established file connection. */ }
             }
+            return;
+        }
+        if (type is "known-permission" or "known-goodbye" or "known-goodbye-ack")
+        {
+            if (!link.KnownReconnect) return;
+            if (type=="known-permission" && obj.TryGetProperty("allowed",out var allowed))
+                link.PeerAllowsReconnect=allowed.ValueKind==JsonValueKind.True;
+            else if (type=="known-goodbye")
+            {
+                link.IntentionalClose=true;
+                Send(link,new {type="known-goodbye-ack"});
+            }
+            else if (type=="known-goodbye-ack") link.Goodbye.TrySetResult();
             return;
         }
         if (type?.StartsWith("clip-",StringComparison.Ordinal) == true)

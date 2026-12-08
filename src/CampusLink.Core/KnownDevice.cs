@@ -31,7 +31,7 @@ public sealed record KnownDevice(string Name,string Computer,string Mailbox,stri
     }
 }
 
-public sealed record KnownSignal(Guid Id,string Kind,long Expires,string? Sdp=null)
+public sealed record KnownSignal(Guid Id,string Kind,long Expires,string? Sdp=null,bool Automatic=false)
 {
     public bool IsValid(long now) =>
         Id!=Guid.Empty && Expires>=now && Expires<=now+120_000 &&
@@ -43,6 +43,7 @@ public sealed record KnownEnvelope(string From,string Sealed);
 public static class KnownDeviceCrypto
 {
     public const int MaxEnvelope=28000;
+    private const int MaxCiphertext=27000;
     internal static readonly JsonSerializerOptions Json=new(JsonSerializerDefaults.Web);
     private static readonly byte[] Domain="CampusLink known device v1"u8.ToArray();
 
@@ -59,6 +60,7 @@ public static class KnownDeviceCrypto
     public static string Seal(ECDiffieHellman local,KnownDevice remote,string from,KnownSignal signal)
     {
         byte[] message=JsonSerializer.SerializeToUtf8Bytes(signal,Json);
+        if (4*((message.Length+28+2)/3)>MaxCiphertext) throw new IOException("重连信令过大。");
         byte[] outbox=new byte[message.Length+28];
         RandomNumberGenerator.Fill(outbox.AsSpan(0,12));
         using var encryption=Cipher(local,remote);
@@ -68,7 +70,7 @@ public static class KnownDeviceCrypto
 
     public static KnownSignal? Open(ECDiffieHellman local,KnownDevice remote,string to,KnownEnvelope envelope,long now)
     {
-        if (remote.Mailbox!=envelope.From || envelope.Sealed is not {Length:>36 and <=27000}) return null;
+        if (remote.Mailbox!=envelope.From || envelope.Sealed is not {Length:>36 and <=MaxCiphertext}) return null;
         try
         {
             byte[] box=Convert.FromBase64String(envelope.Sealed);

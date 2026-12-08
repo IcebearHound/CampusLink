@@ -16,7 +16,8 @@ namespace CampusLink.App;
 internal sealed partial class BrowserWorkspace : IDisposable
 {
     private readonly BrowserTransfers transfers;
-    private readonly BrowserPairing signaling = new(new Uri(BrowserPairing.DefaultService));
+    private readonly Uri service;
+    private readonly BrowserPairing signaling;
     private readonly CacheLocations cache;
     private readonly List<SendJob> sendQueue = [];
     private sealed record SendJob(Guid Peer,string Name,Func<CancellationToken,Task<BrowserOutgoing>> Prepare,BrowserFolder? Group = null,string? Binding = null)
@@ -65,15 +66,17 @@ internal sealed partial class BrowserWorkspace : IDisposable
         public Guid SavedRequest;
         public long KnownExpires;
         public TaskCompletionSource<KnownSignal>? KnownReply;
-        public bool OwnsTicket, Attached, Canceled, Offline, SwitchOffline;
+        public bool OwnsTicket, Attached, Canceled, Offline, SwitchOffline, KnownIncoming, KnownAutomatic;
     }
     public bool SessionBusy => attempt is not null || transfers.Peer is not null || sending is not null || room is not null || roomSending;
 
-    public BrowserWorkspace(MainWindow main, CacheLocations cache)
+    public BrowserWorkspace(MainWindow main, CacheLocations cache, Uri service)
     {
         this.main = main;
         desktop = new(main,main.ToastMessage,new DesktopTrustedDevices(main.LocalProfilePath));
         this.cache = cache;
+        this.service = service;
+        signaling=new(service);
         known=new(main.LocalProfilePath);
         transfers = new(cache.LegacyWebRoot, kind => TransferCache.NewPayload(cache.Root(kind != "file"), TransferCache.PartialName), main.SharedFiles,rememberDevices:true);
         transfers.IncomingChanged += row => main.Dispatcher.InvokeAsync(() => { if (!closed) { PaintIncoming(row); Refresh(); } });
@@ -116,6 +119,8 @@ internal sealed partial class BrowserWorkspace : IDisposable
                 Refresh();
             }
         });
+
+        transfers.LinkEnded += (link,reconnect) => main.Dispatcher.InvokeAsync(() => { if (!closed) KnownLinkEnded(link,reconnect); });
 
         PairingPanel=BuildPairingPanel();
 
@@ -192,7 +197,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
         Show(choices,peer is null && room is null);
         Show(roomPanel,room is not null);
         choices.IsEnabled=attempt is null && sending is null;
-
+        RefreshKnownControls();
         Show(currentPair,peer is not null);
         currentPeer.Text=peerName;
         disconnectButton.IsEnabled=attempt is null;
@@ -239,13 +244,13 @@ internal sealed partial class BrowserWorkspace : IDisposable
     private static string CloudFailure(string reason) =>
         reason + "请开启代理或切换到中国大陆以外的网络后重试。也可改用「离线配对」。";
 
-    private Attempt Begin(bool host,bool cloud=false,bool quiet=false)
+    private Attempt Begin(bool host,bool cloud=false,bool knownConnection=false)
     {
         if(SessionBusy) throw new InvalidOperationException("请先结束当前配对或连接。");
+        if (!knownConnection) { CancelRecovery(); knownNotice.Text=""; }
         var current=new Attempt(host);
         attempt=current;
-        if (quiet) { Status("正在恢复加密直连…"); Refresh(); }
-        else Progress(cloud?CloudNetworkHint:"正在准备连接…",cloud);
+        if (!knownConnection) Progress(cloud?CloudNetworkHint:"正在准备连接…",cloud);
         return current;
     }
 
@@ -508,8 +513,11 @@ internal sealed partial class BrowserWorkspace : IDisposable
 
     private async Task Connect(Attempt current,string? name,TimeSpan? wait=null)
     {
-        await transfers.AttachAsync(current.Rtc,current.Lifetime.Token,wait);
+        var token=current.Lifetime.Token;
+        await transfers.AttachAsync(current.Rtc,token,wait);
+        token.ThrowIfCancellationRequested();
         current.Attached=true;
+        knownNotice.Text="";
         string? family=current.Rtc.AddressFamilyLabel();
         peerName = string.IsNullOrWhiteSpace(name) ? "对方设备" : name;
         desktopPeer=desktop.Track(transfers.Desktop,peerName);
@@ -541,7 +549,8 @@ internal sealed partial class BrowserWorkspace : IDisposable
         Status($"已与「{peerName}」建立加密直连。");
         DismissDialog();
         Refresh();
-        main.ShowWorkspaceAfterPairing();
+        if (!current.KnownIncoming && !current.KnownAutomatic &&
+            (current.SavedDevice is not null || !transfers.SupportsKnownDevices)) main.ShowWorkspaceAfterPairing();
     }
 
     private async Task Finish(Attempt current,string? failure)
@@ -553,7 +562,9 @@ internal sealed partial class BrowserWorkspace : IDisposable
         if(!current.Attached) current.DisposeRtc();
         if(!closed)
         {
-            if(current.Canceled || (failure is not null && dialog is null)) Status(current.Canceled?"配对已取消。":failure!);
+            if (current.SavedDevice is not null && dialog is null && (current.Canceled || failure is not null))
+                KnownStatus(current.Canceled?"已取消重连。":failure!);
+            else if(current.Canceled || (failure is not null && dialog is null)) Status(current.Canceled?"配对已取消。":failure!);
             else if(failure is not null)
             {
                 Status(failure);
@@ -577,7 +588,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
             current.Canceled=true;
             current.Lifetime.Cancel();
         }
-        else if(Connected || sending is not null) transfers.Disconnect();
+        else if(Connected || sending is not null) _=transfers.DisconnectByChoiceAsync();
     }
 
     internal async Task ShareAsync(IReadOnlyList<Source> sources)

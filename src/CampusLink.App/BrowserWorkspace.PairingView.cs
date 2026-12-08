@@ -315,7 +315,7 @@ internal sealed partial class BrowserWorkspace
 
     private void OpenDisconnect()
     {
-        var body=Present("disconnect","断开连接？","正在进行的传输会暂停。保留双方工作台，重新配对后可继续。","link");
+        var body=Present("disconnect","断开连接？","正在进行的传输会暂停，这次断开不会自动重连。保留双方工作台，重新连接后可继续。","link");
         var actions=Actions(body);
         actions.HorizontalAlignment=HorizontalAlignment.Right;
         DialogButton(actions,"保持连接","",DismissDialog);

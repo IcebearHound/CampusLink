@@ -1,6 +1,4 @@
-using System.Net.Http;
 using System.Security.Cryptography;
-using System.Windows.Automation;
 
 namespace CampusLink.App;
 
@@ -8,39 +6,59 @@ internal sealed partial class BrowserWorkspace
 {
     private readonly KnownDevicesStore known;
     private readonly CancellationTokenSource knownLifetime=new();
-    private readonly StackPanel knownList=new();
+    private readonly StackPanel knownList=new(), trustCurrent=new();
+    private readonly TextBlock knownNotice=new() {TextWrapping=TextWrapping.Wrap,Margin=new(0,4,0,5)};
+    private readonly Button stopRecovery=new();
+    private readonly List<Button> knownConnectButtons=[];
     private readonly Dictionary<(string Mailbox,Guid Id),long> seenKnown=[];
     private KnownDeviceRelay? knownRelay;
+    private (KnownDevice Peer,object Link)? rememberedLink;
+    private CancellationTokenSource? recovery;
 
     private void StartKnownRelay()
     {
-        if (closed || knownRelay is not null || known.Devices.Count==0) return;
-        var relay=knownRelay=new(new Uri(BrowserPairing.DefaultService),known.Secret);
-        _=relay.ListenAsync(envelope=>_ = main.Dispatcher.InvokeAsync(()=>ReceiveKnown(envelope)),knownLifetime.Token);
+        if (closed || knownRelay is not null) return;
+        var relay=knownRelay=new(service,known.Secret);
+        _=relay.ListenAsync(envelope=>_ = main.Dispatcher.InvokeAsync(async ()=>await ReceiveKnown(envelope)),knownLifetime.Token);
     }
 
     private void AddKnownDevices(Panel root)
     {
+        currentPair.Children.Add(trustCurrent);
+        knownNotice.SetResourceReference(FrameworkElement.StyleProperty,"Low");
+        root.Children.Add(knownNotice);
+        root.Children.Add(stopRecovery);
         root.Children.Add(knownList);
+        LabelButton(stopRecovery,"停止重连","close");
+        stopRecovery.Click+=(_,_)=> {
+            if (recovery is not null) CancelRecovery();
+            else Stop();
+            KnownStatus("已停止重连。");
+        };
         PaintKnownDevices();
-        try { StartKnownRelay(); }
-        catch (IOException ex) { Caption(knownList,ex.Message); }
+        try { if (known.Devices.Count>0) StartKnownRelay(); }
+        catch (IOException ex) { main.ToastMessage(ex.Message); }
     }
 
     private void PaintKnownDevices()
     {
+        trustCurrent.Children.Clear();
         knownList.Children.Clear();
-        string? error=null;
-        IReadOnlyList<RememberedDevice> items=[];
-        try { items=known.Devices; } catch (IOException ex) { error=ex.Message; }
-        var card=Card(knownList,"历史设备","history");
-        if (error is not null) { Caption(card,error); return; }
-        if (items.Count==0)
+        knownConnectButtons.Clear();
+        var card=Card(knownList,"已配对的设备","history");
+        IReadOnlyList<RememberedDevice> items;
+        try { items=known.Devices; }
+        catch (IOException ex) { Caption(card,ex.Message); return; }
+        if (rememberedLink is { } current && ReferenceEquals(current.Link,transfers.Connection) &&
+            items.FirstOrDefault(d=>d.Device.Mailbox==current.Peer.Mailbox) is { } active)
         {
-            Caption(card,"新版 Windows 之间首次配对后自动记住。下次点连接，不必交换配对码。");
-            return;
+            TrustToggle(trustCurrent,active);
+            Caption(trustCurrent,"允许这台设备在 CampusLink 运行时重新连接；不授予远程控制权限。");
+            Button(Actions(trustCurrent),"打开工作台",main.ShowWorkspaceAfterPairing,"arrow");
         }
-        Caption(card,"两台电脑保持 CampusLink 运行即可发起重连。自动重连只免去配对确认，不授予远程控制。");
+        if (items.Count==0) Caption(card,"首次与另一台 Windows 电脑配对后，可以允许它自动重连。");
+        else Caption(card,"连接已配对的设备不需要配对码。对方未授权自动重连时，仍需确认。");
+
         foreach (var item in items)
         {
             var line=new StackPanel {Margin=new(0,8,0,0)};
@@ -48,27 +66,69 @@ internal sealed partial class BrowserWorkspace
             block.SetResourceReference(FrameworkElement.StyleProperty,"WorkspaceState");
             card.Children.Add(block);
             line.Children.Add(new TextBlock {Text=item.Device.Name,FontWeight=FontWeights.SemiBold,TextWrapping=TextWrapping.Wrap});
-            Caption(line,"上次连接 · "+item.LastSeen.ToLocalTime().ToString("g"));
             var row=Actions(line);
-            Button(row,"连接",()=>Reconnect(item),"enter");
+            var connect=Button(row,"连接",()=>Reconnect(item),"enter");
+            knownConnectButtons.Add(connect);
             Button(row,"忘记",()=>ForgetKnown(item),"close");
-            var automatic=new CheckBox {Content="允许这台设备以后自动重连",IsChecked=item.AutoConnect,Margin=new(0,3,0,2)};
-            AutomationProperties.SetName(automatic,"允许 "+item.Device.Name+" 自动重连");
-            automatic.Click+=(_,_) =>
+            if (rememberedLink is not { } link || link.Peer.Mailbox!=item.Device.Mailbox)
+                TrustToggle(line,item);
+        }
+        RefreshKnownControls();
+    }
+
+    private void RefreshKnownControls()
+    {
+        Show(stopRecovery,recovery is not null || attempt is { SavedDevice:not null,KnownIncoming:false });
+        Show(knownNotice,knownNotice.Text.Length>0);
+        foreach (var button in knownConnectButtons) button.IsEnabled=!SessionBusy && recovery is null;
+    }
+
+    private void TrustToggle(Panel root,RememberedDevice item)
+    {
+        var toggle=new CheckBox {Content="信任此设备并自动重连",IsChecked=item.AutoConnect,Margin=new(0,7,0,2)};
+        System.Windows.Automation.AutomationProperties.SetName(toggle,$"信任 {item.Device.Name} 并自动重连");
+        toggle.Click+=(_,_) =>
+        {
+            try
             {
-                try { known.AllowAutomatic(item.Device.Mailbox,automatic.IsChecked==true); }
-                catch (IOException ex) { main.ToastMessage(ex.Message); PaintKnownDevices(); }
-            };
-            line.Children.Add(automatic);
+                bool allow=toggle.IsChecked==true;
+                known.AllowAutomatic(item.Device.Mailbox,allow);
+                if (allow) StartKnownRelay();
+                else CancelIncoming(item.Device.Mailbox);
+                if (rememberedLink is { } live && live.Peer.Mailbox==item.Device.Mailbox)
+                    transfers.SetReconnectPermission(live.Link,allow);
+            }
+            catch (Exception ex) when (Expected(ex) || ex is CryptographicException) { main.ToastMessage(Message(ex)); }
+            PaintKnownDevices();
+        };
+        root.Children.Add(toggle);
+    }
+
+    private void CancelIncoming(string mailbox)
+    {
+        if (attempt is { KnownIncoming:true, SavedDevice: { } active } current && active.Mailbox==mailbox)
+        {
+            current.Canceled=true;
+            current.Lifetime.Cancel();
         }
     }
 
     private void ForgetKnown(RememberedDevice item)
     {
-        if (MessageBox.Show(main,$"忘记「{item.Device.Name}」后，需要重新配对才能连接。","忘记历史设备",
+        if (MessageBox.Show(main,$"忘记「{item.Device.Name}」后，需要重新配对才能连接。","忘记设备",
             MessageBoxButton.OKCancel,MessageBoxImage.Question,MessageBoxResult.Cancel)!=MessageBoxResult.OK) return;
-        try { known.Forget(item.Device.Mailbox); PaintKnownDevices(); }
-        catch (IOException ex) { main.ToastMessage(ex.Message); }
+        try
+        {
+            known.Forget(item.Device.Mailbox);
+            CancelIncoming(item.Device.Mailbox);
+            if (rememberedLink is { } live && live.Peer.Mailbox==item.Device.Mailbox)
+            {
+                rememberedLink=null;
+                transfers.SetReconnectPermission(live.Link,false);
+            }
+            PaintKnownDevices();
+        }
+        catch (Exception ex) when (Expected(ex)) { main.ToastMessage(Message(ex)); }
     }
 
     private async Task LearnDeviceAsync(KnownDevice? expected)
@@ -76,70 +136,138 @@ internal sealed partial class BrowserWorkspace
         if (!transfers.SupportsKnownDevices || transfers.Connection is not { } connection) return;
         try
         {
-            var advertisement=known.Advertise(device.Text);
-            var profile=await transfers.ExchangeDeviceAsync(advertisement,knownLifetime.Token);
+            var profile=await transfers.ExchangeDeviceAsync(known.Advertise(device.Text),knownLifetime.Token);
             if (closed || !ReferenceEquals(connection,transfers.Connection) || profile is null) return;
             if (expected is not null && (profile.Mailbox!=expected.Mailbox || profile.PublicKey!=expected.PublicKey))
-                throw new IOException("对方的历史设备身份未匹配，本次未更新设备记录。");
+                throw new IOException("对方的设备身份未匹配，本次未更新设备记录。");
             known.Remember(profile);
-            PaintKnownDevices();
+            rememberedLink=(profile,connection);
+            bool granted=known.Find(profile.Mailbox)?.AutoConnect==true;
             StartKnownRelay();
+            transfers.SetReconnectPermission(connection,granted);
+            PaintKnownDevices();
         }
         catch (OperationCanceledException) { }
-        catch (TimeoutException) { main.ToastMessage("未收到设备资料；本次连接和传输仍可使用。"); }
-        catch (Exception ex) when (ex is IOException or ArgumentException or CryptographicException or
-            System.Net.NetworkInformation.NetworkInformationException)
-        { if (!closed) main.ToastMessage(ex.Message); }
+        catch (TimeoutException) { if (!closed) main.ToastMessage("未交换设备身份，本次连接和传输仍可使用。"); }
+        catch (Exception ex) when (Expected(ex) || ex is CryptographicException)
+        { if (!closed) main.ToastMessage(Message(ex)); }
     }
 
+    private void KnownLinkEnded(object connection,bool shouldReconnect)
+    {
+        if (rememberedLink is not { } previous || !ReferenceEquals(connection,previous.Link)) return;
+        rememberedLink=null;
+        PaintKnownDevices();
+        if (closed || !shouldReconnect || transfers.Connection is not null || attempt is not null || room is not null) return;
+        if (recovery is null) _=RecoverKnown(previous.Peer.Mailbox);
+    }
+
+    private void CancelRecovery()
+    {
+        recovery?.Cancel();
+        recovery=null;
+        if (attempt is { KnownAutomatic:true,KnownIncoming:false } current)
+        {
+            current.Canceled=true;
+            current.Lifetime.Cancel();
+        }
+    }
+
+    private async Task RecoverKnown(string mailbox)
+    {
+        using var run=CancellationTokenSource.CreateLinkedTokenSource(knownLifetime.Token);
+        recovery=run;
+        int delay=2;
+        try
+        {
+            while (!closed && transfers.Peer is null && room is null)
+            {
+                Status("直连已中断，正在自动重连…");
+                Refresh();
+                await Task.Delay(TimeSpan.FromSeconds(delay),run.Token);
+                if (transfers.Peer is not null || room is not null) break;
+                if (!SessionBusy && !await Reconnect(mailbox,true)) break;
+                delay=Math.Min(20,delay*2);
+            }
+        }
+        catch (OperationCanceledException) { }
+        finally
+        {
+            if (ReferenceEquals(recovery,run))
+            {
+                recovery=null;
+                if (!closed) Refresh();
+            }
+        }
+    }
+
+    // The remote-access shortcut shares the saved-device path; it still asks if the peer has not granted trust.
     private async Task Reconnect(RememberedDevice selected)
     {
-        if (SessionBusy) { main.ToastMessage("请先结束当前连接或配对。"); return; }
+        CancelRecovery();
+        await Reconnect(selected.Device.Mailbox,false);
+    }
+
+    // An explicit refusal is terminal; offline or busy peers may recover.
+    private async Task<bool> Reconnect(string mailbox,bool automatic)
+    {
+        if (SessionBusy || closed) return false;
         Attempt? current=null;
         string? failure=null;
         bool posted=false;
         try
         {
-            var target=known.Find(selected.Device.Mailbox)?.Device ??
-                throw new IOException("此设备已被忘记，请重新配对。");
+            if (known.Find(mailbox) is not { } selected)
+            {
+                failure="此设备已被忘记，请重新配对。";
+                return false;
+            }
+            var target=selected.Device;
             StartKnownRelay();
-            var relay=knownRelay ?? throw new IOException("历史设备信令尚未启动。");
-            current=Begin(true);
+            var relay=knownRelay ?? throw new IOException("可信设备信令尚未启动。");
+            current=Begin(true,knownConnection:true);
             current.SavedDevice=target;
+            current.KnownAutomatic=automatic;
             current.SavedRequest=Guid.NewGuid();
-            current.KnownExpires=DateTimeOffset.UtcNow.AddSeconds(95).ToUnixTimeMilliseconds();
+            current.KnownExpires=DateTimeOffset.UtcNow.AddSeconds(50).ToUnixTimeMilliseconds();
             current.KnownReply=new(TaskCreationOptions.RunContinuationsAsynchronously);
-            current.Lifetime.CancelAfter(TimeSpan.FromSeconds(95));
+            current.Lifetime.CancelAfter(TimeSpan.FromSeconds(50));
             var ct=current.Lifetime.Token;
-            Progress($"正在联系「{target.Name}」…");
+            KnownStatus($"正在联系「{target.Name}」…");
             await relay.WaitAsync(ct);
             var sdp=await current.Rtc.LocalDescriptionAsync(true,ct);
-            await SendKnown(target,new(current.SavedRequest,"offer",current.KnownExpires,sdp),ct);
+            await SendKnown(target,new(current.SavedRequest,"offer",current.KnownExpires,sdp,Automatic:automatic),ct);
             posted=true;
-            Progress($"等待「{target.Name}」接受重连…");
+            if (!automatic) KnownStatus($"等待「{target.Name}」接受连接…");
             var reply=await current.KnownReply.Task.WaitAsync(ct);
-            if (reply.Kind=="deny") throw new IOException("对方拒绝了重连。");
+            if (reply.Kind=="deny")
+            {
+                failure="对方未允许此设备自动连接，请重新配对或让对方开启信任。";
+                return false;
+            }
             if (reply.Kind=="busy") throw new IOException("对方正有其他连接，请稍后再试。");
             if (reply.Kind!="answer" || reply.Sdp is null) throw new IOException("没有收到有效的重连应答。");
-            Progress("正在恢复加密直连…");
+            KnownStatus("正在恢复加密直连…");
             current.Rtc.RemoteDescription(reply.Sdp,false);
             await Connect(current,target.Name);
+            return false;
         }
-        catch (TimeoutException) { failure="无法访问历史设备信令。请检查网络，或使用离线配对。"; }
+        catch (TimeoutException) { failure="可信设备信令暂不可用。请检查两台电脑能否访问配对服务。"; }
         catch (Exception ex) when (Expected(ex) || ex is CryptographicException) { failure=Message(ex); }
         finally
         {
             if (current is not null)
             {
                 await Finish(current,failure);
-                if (posted && !closed && current.Canceled && current.SavedDevice is { } target)
+                if (posted && !current.Attached && !closed && current.SavedDevice is { } target)
                     _=TrySendKnown(target,new(current.SavedRequest,"cancel",current.KnownExpires));
             }
-            else if (failure is not null && !closed) main.ToastMessage(failure);
+            else if (failure is not null && !closed) KnownStatus(failure);
         }
+        return current?.Canceled!=true;
     }
 
-    private void ReceiveKnown(KnownEnvelope envelope)
+    private async Task ReceiveKnown(KnownEnvelope envelope)
     {
         if (closed) return;
         try
@@ -148,17 +276,25 @@ internal sealed partial class BrowserWorkspace
             if (msg.Kind!="offer")
             {
                 if (attempt is not { SavedDevice: { } active } a ||
-                    active.Mailbox!=peer.Device.Mailbox || a.SavedRequest!=msg.Id) return;
-                if (msg.Kind=="cancel" && a.KnownReply is null) { Stop(); DismissDialog(); }
+                    active.Mailbox!=peer.Device.Mailbox || a.SavedRequest!=msg.Id || a.KnownExpires!=msg.Expires) return;
+                if (msg.Kind=="cancel" && a.KnownIncoming) { a.Canceled=true; a.Lifetime.Cancel(); }
                 else if (msg.Kind is "answer" or "busy" or "deny") a.KnownReply?.TrySetResult(msg);
                 return;
             }
             var id=(envelope.From,msg.Id);
             long now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             foreach (var expired in seenKnown.Where(row=>row.Value<now).Select(row=>row.Key).ToArray()) seenKnown.Remove(expired);
-            if (seenKnown.Count>=64 || !seenKnown.TryAdd(id,msg.Expires)) return;
+            if (seenKnown.Count>=96 || !seenKnown.TryAdd(id,msg.Expires)) return;
+            if (msg.Automatic && !peer.AutoConnect) { _=TrySendKnown(peer.Device,msg with {Kind="deny",Sdp=null}); return; }
+            if (attempt is { SavedDevice: { } other,KnownIncoming:false } crossed && other.Mailbox==peer.Device.Mailbox)
+            {
+                // If both sides dial after the same drop, only the lower mailbox remains the offerer.
+                if (string.CompareOrdinal(known.Mailbox,peer.Device.Mailbox)<0) return;
+                crossed.Canceled=true;
+                await Finish(crossed,null);
+            }
             if (SessionBusy) { _=TrySendKnown(peer.Device,msg with {Kind="busy",Sdp=null}); return; }
-            _=AcceptKnown(peer,msg);
+            await AcceptKnown(peer,msg);
         }
         catch (Exception ex) when (Expected(ex) || ex is CryptographicException) { }
     }
@@ -167,34 +303,37 @@ internal sealed partial class BrowserWorkspace
     {
         Attempt? current=null;
         string? failure=null;
-        bool answered=false;
+        bool answered=false, refused=false;
         try
         {
-            if (!peer.AutoConnect)
-            {
-                if (!main.IsVisible) main.Show();
-                if (main.WindowState==WindowState.Minimized) main.WindowState=WindowState.Normal;
-                main.Activate();
-            }
-            current=Begin(false,quiet:peer.AutoConnect);
+            current=Begin(false,knownConnection:true);
+            current.KnownIncoming=true;
             current.SavedDevice=peer.Device;
             current.SavedRequest=offer.Id;
             current.KnownExpires=offer.Expires;
             current.Lifetime.CancelAfter(TimeSpan.FromMilliseconds(Math.Max(0,offer.Expires-DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())));
             var ct=current.Lifetime.Token;
-            if (!peer.AutoConnect)
+            bool needsConsent=!peer.AutoConnect;
+            if (needsConsent)
             {
-                var approve=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-                ShowApproval(peer.Device.Name,approve);
-                if (!await approve.Task.WaitAsync(ct))
-                {
-                    DismissDialog();
-                    return;
-                }
+                if (!main.IsVisible) main.Show();
+                if (main.WindowState==WindowState.Minimized) main.WindowState=WindowState.Normal;
+                main.Activate();
+                var decision=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                ShowApproval(peer.Device.Name,decision);
+                if (!await decision.Task.WaitAsync(ct)) { refused=true; return; }
+                DismissDialog();
             }
-            if (!peer.AutoConnect) Progress($"正在与「{peer.Device.Name}」恢复加密直连…");
+            KnownStatus($"正在与「{peer.Device.Name}」恢复加密直连…");
             current.Rtc.RemoteDescription(offer.Sdp!,true);
             string sdp=await current.Rtc.LocalDescriptionAsync(false,ct);
+            var remembered=known.Find(peer.Device.Mailbox);
+            if (remembered is null || (!needsConsent && !remembered.AutoConnect))
+            {
+                refused=true;
+                throw new IOException("此设备的重连授权已撤销。");
+            }
+            ct.ThrowIfCancellationRequested();
             await SendKnown(peer.Device,offer with {Kind="answer",Sdp=sdp},ct);
             answered=true;
             await Connect(current,peer.Device.Name);
@@ -202,13 +341,20 @@ internal sealed partial class BrowserWorkspace
         catch (Exception ex) when (Expected(ex) || ex is CryptographicException) { failure=Message(ex); }
         finally
         {
-            if (current is not null) await Finish(current,failure);
-            if (!answered && !closed) _=TrySendKnown(peer.Device,offer with {Kind="deny",Sdp=null});
+            if (current is not null && ReferenceEquals(attempt,current))
+            {
+                if (dialogScene=="approve" && (failure is null || current.Canceled)) DismissDialog();
+                await Finish(current,failure);
+            }
+            if (!answered && !closed)
+                _=TrySendKnown(peer.Device,offer with {Kind=refused ? "deny" : "busy",Sdp=null});
         }
     }
 
+    private void KnownStatus(string message) { knownNotice.Text=message; Status(message); Refresh(); }
+
     private Task SendKnown(KnownDevice peer,KnownSignal msg,CancellationToken ct) =>
-        (knownRelay ?? throw new IOException("历史设备信令未启动。")).SendAsync(peer.Mailbox,known.Seal(peer,msg),ct);
+        (knownRelay ?? throw new IOException("可信设备信令未启动。")).SendAsync(peer.Mailbox,known.Seal(peer,msg),ct);
 
     private async Task TrySendKnown(KnownDevice peer,KnownSignal msg)
     {
