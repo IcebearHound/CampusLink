@@ -132,7 +132,7 @@ internal sealed partial class BrowserWorkspace
                         // Room transfers are opt-in, even when the one-to-one workspace auto-receives.
                         var engine=new BrowserTransfers(cache.LegacyWebRoot,
                             kind=>TransferCache.NewPayload(cache.Root(kind!="file"),TransferCache.PartialName),
-                            main.SharedFiles,autoAccept:false,clipboardEnabled:false);
+                            main.SharedFiles,autoAccept:false,clipboardEnabled:false,desktopClipboardOnly:true);
                         p=new RoomPeer(member,engine);
                         var owner=p;
                         engine.IncomingChanged+=row=>main.Dispatcher.InvokeAsync(()=>{
@@ -237,7 +237,25 @@ internal sealed partial class BrowserWorkspace
             await meshApi.ConnectPeerAsync(current.Ticket!,p.Member.Id,rtc,offer,p.Answer.Task,ct);
             await p.Engine.AttachAsync(rtc,ct);
             if (p.Ended || room!=current) return;
-            p.Desktop=desktop.Track(p.Engine.Desktop,p.Member.Name);
+            if (p.Engine.Clipboard is { } live)
+            {
+                live.Changed += () => main.Dispatcher.InvokeAsync(() =>
+                {
+                    if (closed) return;
+                    if (p.Upload is { } upload && upload.Jobs.FirstOrDefault()?.Binding is { } binding &&
+                        !p.Engine.CanSendClipboard(binding))
+                    {
+                        upload.Cancel?.Cancel();
+                        CancelRoomUpload(p,upload);
+                        p.Upload = null;
+                        PaintRoomUpload(p,upload,"abandoned","剪贴板绑定已解除，大剪贴板未发送。");
+                    }
+                    main.RefreshClipboardBinding();
+                });
+                live.Received += (revision,kind,bytes) => main.Dispatcher.InvokeAsync(
+                    () => main.ApplyBoundClipboard(live,revision,kind,bytes,p.Member.Name));
+            }
+            p.Desktop=desktop.Track(p.Engine.Desktop,p.Member.Name,p.Engine.Clipboard);
             var family=rtc.AddressFamilyLabel();
             p.State=family is null ? "已直连" : family+" 直连";
         }
@@ -324,16 +342,21 @@ internal sealed partial class BrowserWorkspace
             try { jobs=BuildShareJobs(sources,peer.Engine,peerId); }
             catch (Exception ex) when (Expected(ex)) { errors.Add(peer.Member.Name+"："+Message(ex)); return; }
             if (jobs.Count > 5000) { errors.Add(peer.Member.Name+"：一次最多发送 5000 项。"); return; }
-            var pane = new StackPanel();
-            var border=new Border { Child=pane, Margin=new(0,8,0,0) };
-            border.SetResourceReference(FrameworkElement.StyleProperty,"WorkspaceState");
-            var status = new TextBlock { TextWrapping=TextWrapping.Wrap };
-            pane.Children.Add(status);
-            var upload=peer.Upload=new(jobs,status,Actions(pane));
-            roomOutgoingList.Children.Add(border);
-            await RunRoomUpload(peer,upload);
+            await StartRoomUpload(peer,jobs);
         }));
         if (errors.Count != 0 && !closed) main.ToastMessage(string.Join("；",errors));
+    }
+
+    private Task StartRoomUpload(RoomPeer peer,List<SendJob> jobs)
+    {
+        var pane = new StackPanel();
+        var border=new Border { Child=pane, Margin=new(0,8,0,0) };
+        border.SetResourceReference(FrameworkElement.StyleProperty,"WorkspaceState");
+        var status = new TextBlock { TextWrapping=TextWrapping.Wrap };
+        pane.Children.Add(status);
+        var upload=peer.Upload=new(jobs,status,Actions(pane));
+        roomOutgoingList.Children.Add(border);
+        return RunRoomUpload(peer,upload);
     }
 
     private void PaintRoomUpload(RoomPeer peer,RoomUpload upload,string stage,string detail)
@@ -410,6 +433,7 @@ internal sealed partial class BrowserWorkspace
                     { "paused"=>"已暂停发送", "canceled"=>"已取消发送", _=>"连接已断开" } : Message(ex))+" · "+job.Name;
             }
             finally { upload.Cancel=upload.Pause=null; }
+            if (peer.Upload!=upload) return;
             PaintRoomUpload(peer,upload,stage,message);
             if (!closed) Refresh();
             bool resume=upload.ResumeRequested;

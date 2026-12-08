@@ -54,13 +54,28 @@ test("Cloud pair, two-way verified transfers, clipboard, folder, mobile layout",
     await received.getByRole("link",{name:"保存文件"}).click();
     expect(await readFile(await (await saved).path())).toEqual(payload);
 
+    const consent = b.getByRole("dialog",{name:"同意绑定剪贴板？"});
     await a.locator("#clip-toggle").click();
-    await expect(a.locator("#clip-status")).toContainText("等待对方开启绑定");
+    await expect(a.locator("#clip-status")).toContainText("等待对方同意");
+    await expect(consent).toContainText("发送设备");
+    await expect(b.locator("#clip-input")).toBeHidden();
     await expect(a.locator("#clip-records li")).toHaveCount(0);
+    await consent.screenshot({path:info.outputPath("clipboard-consent-mobile.png")});
+    await consent.getByRole("button",{name:"拒绝"}).click();
+    await expect(consent).toBeHidden();
+    await expect(a.locator("#clip-status")).toContainText("对方拒绝了绑定请求");
+    await expect(b.locator("#clip-status")).toContainText("未绑定");
+
+    await a.locator("#clip-toggle").click();
+    await expect(consent).toBeVisible();
+    await a.locator("#clip-toggle").click();
+    await expect(consent).toBeHidden();
+
+    await a.locator("#clip-toggle").click();
     await b.evaluate(() => {
       Object.defineProperty(navigator.permissions,"query",{value:async () => ({state:"denied"})});
     });
-    await b.locator("#clip-toggle").click();
+    await consent.getByRole("button",{name:"同意绑定"}).click();
     await expect(b.locator("#clip-input")).toBeVisible();
     await b.locator("#clip-input").evaluate(input => {
       const dt = new DataTransfer();
@@ -83,7 +98,8 @@ test("Cloud pair, two-way verified transfers, clipboard, folder, mobile layout",
     await expect(screenshot.getByRole("img",{name:"剪贴板图片"})).toBeVisible();
     await b.screenshot({path:info.outputPath("clipboard-mobile.png"),fullPage:true});
     await a.locator("#clip-toggle").click();
-    await expect(b.locator("#clip-status")).toContainText("等待对方开启绑定");
+    await expect(b.locator("#clip-status")).toContainText("未绑定");
+    await expect(consent).toBeHidden();
 
     // FileList with relative paths, equivalent to the directory picker's change event.
     await a.locator("#folders").evaluate(input => {
@@ -386,7 +402,7 @@ test("large folder and clipboard requests need a receiver decision; receiver con
 
     await a.locator("#clip-toggle").click();
     await b.evaluate(() => Object.defineProperty(navigator.permissions,"query",{value:async () => ({state:"denied"})}));
-    await b.locator("#clip-toggle").click();
+    await b.getByRole("dialog",{name:"同意绑定剪贴板？"}).getByRole("button",{name:"同意绑定"}).click();
     await expect(b.locator("#clip-input")).toBeVisible();
     await b.locator("#clip-input").evaluate(input => {
       const dt = new DataTransfer();

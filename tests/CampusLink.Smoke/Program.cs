@@ -49,6 +49,7 @@ try
         return;
     }
     DesktopSmoke.ValidateProtocol();
+    BrowserSmoke.ValidateClipboardBinding();
     if (args.Contains("--desktop-smoke"))
     {
         await DesktopSmoke.NativeAsync(sandbox,ct);

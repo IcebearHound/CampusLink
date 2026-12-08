@@ -15,10 +15,11 @@ namespace CampusLink.App;
 /// <summary>One locally authorized desktop session across both paired devices and mesh rooms.</summary>
 internal sealed class RemoteDesktop : IDisposable
 {
-    internal sealed class Peer(DesktopTransport wire,string name)
+    internal sealed class Peer(DesktopTransport wire,string name,BrowserClipboard? clipboard)
     {
         public readonly DesktopTransport Wire = wire;
         public readonly string Name = name;
+        public readonly BrowserClipboard? Clipboard = clipboard?.SupportsDesktop == true ? clipboard : null;
         public long LastRequest;
     }
 
@@ -44,6 +45,7 @@ internal sealed class RemoteDesktop : IDisposable
     private readonly Window main;
     private readonly Action<string> notify;
     internal DesktopTrustedDevices? Trusted { get; }
+    internal event Action<Peer,bool>? ClipboardSessionChanged;
     private volatile Session? session;
     private bool disposed;
     private static readonly TimeSpan ConsentTime = TimeSpan.FromSeconds(30);
@@ -58,10 +60,10 @@ internal sealed class RemoteDesktop : IDisposable
         SystemEvents.DisplaySettingsChanged += DisplayChanged;
     }
 
-    internal Peer? Track(DesktopTransport? wire,string name)
+    internal Peer? Track(DesktopTransport? wire,string name,BrowserClipboard? clipboard)
     {
         if (wire is null || wire.Closed.IsCancellationRequested) return null;
-        var peer = new Peer(wire,name);
+        var peer = new Peer(wire,name,clipboard);
         _ = Task.Run(() => ReadAsync(peer));
         return peer;
     }
@@ -248,6 +250,7 @@ internal sealed class RemoteDesktop : IDisposable
             s.Control=body.Span[0]==1;
             Interlocked.Exchange(ref s.LastHeard,Stopwatch.GetTimestamp());
             s.Phase=Phase.Viewing;
+            SetClipboardSession(s, true);
             s.Viewer?.Accepted(s.Peer.Name,s.Control,s.Peer.Wire.SupportsTextInput);
         }
         else if (kind==DesktopMessage.Decline && s.Phase==Phase.Requesting && body.IsEmpty)
@@ -283,6 +286,7 @@ internal sealed class RemoteDesktop : IDisposable
         var body=(StackPanel)window.Content;
         Heading(body,"远程协助请求");
         Caption(body,"「"+peer.Name+"」想查看你的屏幕。只同意你信任的设备，开始前先关闭敏感内容。");
+        if (peer.Clipboard is not null) Caption(body,"开始共享后，两端新复制的文本和图片会在远程期间自动同步。");
         var picker=new ComboBox { Margin=new(0,12,0,10) };
         AutomationProperties.SetName(picker,"要共享的显示器");
         for (int i=0;i<monitors.Length;i++)
@@ -344,6 +348,7 @@ internal sealed class RemoteDesktop : IDisposable
         // Keep the active sharing window discoverable even when the main window is hidden.
         Heading(body,allow ? "正在共享屏幕 · 键鼠已授权" : "正在共享屏幕 · 仅观看");
         Caption(body,"「"+s.Peer.Name+"」正在观看。"+(shortcut is not null ? $"按 {shortcut} 立即停止。" : ""));
+        if (s.Peer.Clipboard is not null) Caption(body,"本次远程会话会自动绑定剪贴板，可在「剪贴板」中解除。");
         ActionButton(Buttons(body),"结束共享",()=>End(s),primary:true);
         window.SizeToContent=SizeToContent.WidthAndHeight;
         window.Left=SystemParameters.WorkArea.Right-466;
@@ -355,6 +360,7 @@ internal sealed class RemoteDesktop : IDisposable
         s.Phase=Phase.Hosting;
         var ct=s.Life.Token;
         if (!Send(s,DesktopMessage.Accept,[(byte)(allow ? 1 : 0)])) return;
+        SetClipboardSession(s, true);
         if (remember && s.VerifiedKey is { } trustedKey)
         {
             try
@@ -445,10 +451,19 @@ internal sealed class RemoteDesktop : IDisposable
         catch (IOException) { return false; }
     }
 
+    private void SetClipboardSession(Session s, bool active)
+    {
+        if (s.Peer.Clipboard is not { } clipboard) return;
+        try { clipboard.SetDesktopSession(active ? s.Id : null); }
+        catch (IOException) { } // Desktop cleanup must still run if the file channel has already closed.
+        ClipboardSessionChanged?.Invoke(s.Peer, active);
+    }
+
     private void End(Session s,string? notice=null,bool decline=false,bool send=true,bool close=true)
     {
         if (session!=s) return;
         session=null;
+        if (s.Phase is Phase.Hosting or Phase.Viewing) SetClipboardSession(s, false);
         s.Life.Cancel();
         s.Input?.Release();
         if (s.Hotkey && s.Source is { IsDisposed:false } source) UnregisterHotKey(source.Handle,StopHotkey);

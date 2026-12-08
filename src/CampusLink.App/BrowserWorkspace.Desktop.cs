@@ -6,6 +6,17 @@ internal sealed partial class BrowserWorkspace
 {
     private readonly RemoteDesktop desktop;
     private RemoteDesktop.Peer? desktopPeer;
+    private RoomPeer? desktopClipboardRoomPeer;
+    private RoomPeer? DesktopClipboardRoomPeer => desktopClipboardRoomPeer is { Ended:false } peer ? peer : null;
+    private BrowserTransfers ClipboardEngine => DesktopClipboardRoomPeer?.Engine ?? transfers;
+
+    private void DesktopClipboardChanged(RemoteDesktop.Peer peer, bool active)
+    {
+        if (closed) return;
+        if (active) desktopClipboardRoomPeer = ReadyRoomPeers.FirstOrDefault(p => p.Desktop == peer);
+        else if (desktopClipboardRoomPeer?.Desktop == peer) desktopClipboardRoomPeer = null;
+        main.RefreshClipboardBinding();
+    }
 
     private IEnumerable<RemoteDesktop.Peer> DesktopPeers
     {

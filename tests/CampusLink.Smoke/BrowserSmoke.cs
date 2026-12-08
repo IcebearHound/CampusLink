@@ -2,9 +2,94 @@ using CampusLink.Core;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using System.Text.Json;
 
 internal static class BrowserSmoke
 {
+    internal static void ValidateClipboardBinding()
+    {
+        var left = Guid.NewGuid();
+        var right = Guid.NewGuid();
+        var pendingA = new Queue<object>();
+        var pendingB = new Queue<object>();
+        var a = new BrowserClipboard(left,right,pendingA.Enqueue,_ => {},desktop:true);
+        var b = new BrowserClipboard(right,left,pendingB.Enqueue,_ => {},desktop:true);
+        static void Flush(Queue<object> pending, BrowserClipboard to)
+        {
+            while (pending.TryDequeue(out var message))
+            {
+                var json = JsonSerializer.SerializeToElement(message);
+                to.Read(json.GetProperty("type").GetString(),json);
+            }
+        }
+        static void Expect(bool ok,string message)
+        {
+            if (!ok) throw new IOException(message);
+        }
+
+        a.Enable(true);
+        Flush(pendingA,b);
+        var denied = b.IncomingRequest ?? throw new IOException("A unilateral request was not offered for approval.");
+        Expect(!a.Active && !b.Active && !b.Publish("text","private"u8.ToArray()),"Unapproved clipboard was readable.");
+        b.Respond(denied,false);
+        Flush(pendingB,a);
+        Expect(a.Declined && !a.Enabled && !b.Enabled && b.IncomingRequest is null,"Decline did not clear the request on both ends.");
+        a.Enable(true);
+        Flush(pendingA,b);
+        b.Respond(denied,true);
+        Expect(!b.Active,"Stale approval bound a replacement request.");
+        b.Respond(b.IncomingRequest!,true);
+        Flush(pendingB,a);
+        Expect(a.Active && b.Active && !a.Automatic,"A single approval did not bind both peers.");
+
+        var first = Guid.NewGuid();
+        var manualConsent = a.CaptureConsent();
+        a.SetDesktopSession(first);
+        Flush(pendingA,b);
+        b.SetDesktopSession(first);
+        Flush(pendingB,a);
+        a.SetDesktopSession(null);
+        Flush(pendingA,b);
+        b.SetDesktopSession(null);
+        Flush(pendingB,a);
+        Expect(a.Active && b.Active && a.CaptureConsent()==manualConsent,"Remote session changed an independently approved binding.");
+        b.Enable(false);
+        Flush(pendingB,a);
+        Expect(!a.Enabled && !b.Enabled && a.IncomingRequest is null,"Unbind left unilateral permission behind.");
+
+        var second = Guid.NewGuid();
+        a.SetDesktopSession(second);
+        Flush(pendingA,b);
+        Expect(!a.Active && !b.Active && b.IncomingRequest is null,"A peer's desktop announcement bypassed local authorization.");
+        b.SetDesktopSession(Guid.NewGuid());
+        Flush(pendingB,a);
+        Expect(!a.Active && !b.Active,"Different desktop sessions bound the clipboard.");
+        b.SetDesktopSession(second);
+        Flush(pendingB,a);
+        Expect(a.Automatic && b.Automatic && a.IncomingRequest is null && b.IncomingRequest is null,
+            "Matching approved desktop sessions did not auto-bind.");
+        var automaticToken = a.TransferToken(a.CaptureConsent()!.Value);
+        Expect(b.AuthorizesTransfer(automaticToken,false),"Remote binding did not authorize the same transfer scope on both peers.");
+        b.Enable(false);
+        Flush(pendingB,a);
+        Expect(!a.Active && !b.Active && !a.AuthorizesTransfer(automaticToken,true),"Explicit unbind did not revoke the remote grant.");
+        a.SetDesktopSession(null);
+        b.SetDesktopSession(null);
+        Flush(pendingA,b);
+        Flush(pendingB,a);
+
+        var third = Guid.NewGuid();
+        a.SetDesktopSession(third);
+        Flush(pendingA,b);
+        b.SetDesktopSession(third);
+        Flush(pendingB,a);
+        Expect(a.Automatic && b.Automatic,"The next desktop session did not get a fresh grant.");
+        a.SetDesktopSession(null);
+        Flush(pendingA,b);
+        Expect(!a.Active && !b.Active && !b.Enabled,"Ending desktop sharing left its automatic binding active.");
+        Console.WriteLine("PASS clipboard request, decline, stale approval, unbind, and session-scoped automatic binding");
+    }
+
     private static async Task<T> WithResponse<T>(string request, string status, string json,
         Func<BrowserPairing, Task<T>> call, CancellationToken token)
     {
@@ -305,7 +390,6 @@ internal static class BrowserSmoke
         var clipboard = transfers.Clipboard ?? throw new IOException("Browser did not advertise clipboard binding.");
         var back = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
         clipboard.Received += (_,kind,payload) => { if (kind == "text") back.TrySetResult(payload); };
-        clipboard.Enable(true);
         var bytes=Enumerable.Repeat((byte)37,708001).ToArray();
         var path=Path.Combine(sandbox,"native-offer.bin");
         await File.WriteAllBytesAsync(path,bytes,token);
@@ -314,6 +398,7 @@ internal static class BrowserSmoke
         if (workspace.Relative(shared.Path) != "网页/嵌套/回传.txt" ||
             await File.ReadAllTextAsync(shared.Path,token) != "browser file")
             throw new IOException("Browser file did not land in the Windows workspace.");
+        clipboard.Enable(true);
         Console.WriteLine("SHARED");
         if(Encoding.UTF8.GetString(await back.Task.WaitAsync(TimeSpan.FromSeconds(30),token)) != "来自浏览器的文本")
             throw new IOException("Browser clipboard contents differ.");

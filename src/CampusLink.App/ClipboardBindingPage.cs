@@ -13,13 +13,14 @@ public partial class MainWindow
     private readonly StackPanel clipRows = new();
     private Button? bindingToggle, clearClips;
     private string? clipboardProblem;
+    private (BrowserClipboard Live, string Request, CancellationTokenSource Stop)? clipboardPrompt;
     private static readonly UTF8Encoding StrictUtf8 = new(false,true);
     private ClipboardHistory History => clipHistory ??= new(cache);
 
     private void AddClipboardBinding(Panel page)
     {
-        var card = Card(page,"绑定剪贴板","两端都开启后，新复制的文本和图片可自动同步。超过 100 MB 时，由对方在传输活动中确认接收。","clipboard");
-        bindingToggle = Action(Actions(card),"开启绑定",ToggleClipboardBinding,true,"link");
+        var card = Card(page,"绑定剪贴板","一方请求，对方同意后，新复制的文本和图片会双向同步。远程桌面会话期间自动绑定。超过 100 MB 仍需确认接收。","clipboard");
+        bindingToggle = Action(Actions(card),"请求绑定",ToggleClipboardBinding,true,"link");
         bindingStatus.Margin = new(0,5,0,1);
         bindingStatus.SetResourceReference(TextBlock.ForegroundProperty,"Soft");
         card.Children.Add(bindingStatus);
@@ -40,7 +41,7 @@ public partial class MainWindow
         if (browser.ClipboardBinding is not { } live) return;
         clipboardProblem = null;
         try { live.Enable(!live.Enabled); }
-        catch (IOException) { clipboardProblem = "连接已断开，未能更改绑定。"; }
+        catch (IOException) { ToastMessage("连接已断开，未能更改绑定。"); }
         RefreshClipboardBinding();
     }
 
@@ -48,14 +49,49 @@ public partial class MainWindow
     {
         if (bindingToggle is null) return;
         var live = browser.ClipboardBinding;
-        if (live?.Active != true) clipboardProblem = null;
-        bindingToggle.Content = live?.Enabled == true ? "解除绑定" : "开启绑定";
-        Glyph.SetIcon(bindingToggle, live?.Enabled == true ? "close" : "link");
-        bindingToggle.IsEnabled = live is not null;
+        bool enabled = live?.Enabled == true, active = live?.Active == true;
+        if (!active) clipboardProblem = null;
+        bindingToggle.Content = enabled ? (active ? "解除绑定" : "取消请求") : "请求绑定";
+        Glyph.SetIcon(bindingToggle, enabled ? "close" : "link");
+        bindingToggle.IsEnabled = live is not null && (enabled || live.ManualAvailable);
         bindingStatus.Text = clipboardProblem ?? (live is null
-            ? browser.Connected ? "对方版本不支持绑定，请更新两端。" : "先配对设备，再开启绑定。"
-            : live.Active ? $"已与「{browser.PeerName}」绑定 · 正在双向同步"
-            : live.Enabled ? "等待对方开启绑定。暂未共享剪贴板。" : "未开启 · 不读取新的复制内容");
+            ? browser.InRoom ? "房间内只与当前远程桌面的设备自动绑定。"
+                : browser.Connected ? "对方版本不支持绑定，请更新两端。" : "先配对设备，再请求绑定。"
+            : active ? $"已与「{browser.ClipboardPeerName}」{(live.Automatic ? "自动绑定 · 远程会话期间" : "绑定 · 正在双向同步")}"
+            : live.StartingWithDesktop ? "正在绑定本次远程会话。"
+            : enabled ? "等待对方同意。暂未共享剪贴板。"
+            : live.Declined ? "对方拒绝了绑定请求。" : "未绑定 · 不读取新的复制内容");
+        UpdateClipboardPrompt(live);
+    }
+
+    private void UpdateClipboardPrompt(BrowserClipboard? live)
+    {
+        var request = live?.IncomingRequest;
+        if (clipboardPrompt is { } current)
+        {
+            if (current.Live != live || current.Request != request) current.Stop.Cancel();
+            return;
+        }
+        if (live is null || request is null) return;
+        var stop = new CancellationTokenSource();
+        clipboardPrompt = (live,request,stop);
+        _ = Dispatcher.InvokeAsync(() =>
+        {
+            try
+            {
+                int answer = Prompt("同意绑定剪贴板？",
+                    $"「{browser.ClipboardPeerName}」请求绑定剪贴板。同意后，两端新复制的文本和图片会自动同步，任一方都可解除。",
+                    [("拒绝",0),("同意绑定",1)],stop.Token);
+                if (!stop.IsCancellationRequested && live == browser.ClipboardBinding) live.Respond(request,answer == 1);
+            }
+            catch (IOException) { ToastMessage("连接已断开，未能回复绑定请求。"); }
+            finally
+            {
+                clipboardPrompt = null;
+                stop.Dispose();
+                if (!Program.Quitting) RefreshClipboardBinding();
+            }
+        });
     }
 
     private void ClipboardFeedback(string message)
@@ -128,7 +164,7 @@ public partial class MainWindow
     {
         clipRows.Children.Clear();
         clearClips!.IsEnabled = History.Items.Count > 0;
-        if (History.Items.Count == 0) Label(clipRows,"开启绑定后，新复制或同步的内容会出现在这里。",4);
+        if (History.Items.Count == 0) Label(clipRows,"绑定后，新复制或同步的内容会出现在这里。",4);
         foreach (var item in History.Items)
         {
             var row = new Border { CornerRadius = new(9), Padding = new(12,8,12,7), Margin = new(0,4,0,4) };

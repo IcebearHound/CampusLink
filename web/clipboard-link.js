@@ -9,19 +9,29 @@ export const clipValid = (kind, length) => Number.isInteger(length) && length > 
 export class ClipboardLink {
   constructor(session, peer, send, changed, receive) {
     this.tie = session > peer;
-    Object.assign(this, {send, changed, receive, clock:0, local:null, remote:null});
+    Object.assign(this, {send, changed, receive, clock:0, local:null, remote:null, declined:false});
     this.reset();
   }
   get enabled() { return !!this.local; }
   get active() { return !!(this.local && this.remote); }
+  get incomingRequest() { return this.local ? null : this.remote; }
   canApply(rev) { return this.active && this.fromPeer && this.latest === rev; }
   reset() { Object.assign(this,{out:null, queued:null, incoming:null, latest:0, fromPeer:false}); }
   close() { this.local = this.remote = null; this.reset(); this.changed(); }
   enable(value) {
     if (this.enabled === value) return;
-    this.local = value ? crypto.randomUUID() : null;
+    this.bind(this.remote,value);
+  }
+  respond(request, allow) {
+    if (!request || this.incomingRequest !== request) return;
+    this.bind(request,allow);
+  }
+  bind(reply, allow) {
+    this.declined = false;
+    this.local = allow ? crypto.randomUUID() : null;
+    if (!allow) this.remote = null;
     this.reset();
-    this.send({type:"clip-bind", token:this.local});
+    this.send({type:"clip-bind", token:this.local, ...(reply ? {reply} : {})});
     this.changed();
   }
   publish(kind, bytes) {
@@ -34,8 +44,16 @@ export class ClipboardLink {
   control(m) {
     if (m.type === "clip-bind") {
       if (m.token !== null && (typeof m.token !== "string" || !idPattern.test(m.token))) return;
-      if (this.remote === m.token) return;
-      this.remote = m.token;
+      if ("reply" in m && (!this.local || m.reply !== this.local)) return;
+      if (m.token === null) {
+        if (!this.remote && !("reply" in m)) return;
+        this.declined = !!this.local && !this.remote;
+        this.local = this.remote = null;
+      } else {
+        if (this.remote === m.token) return;
+        this.declined = false;
+        this.remote = m.token;
+      }
       this.reset();
       this.changed();
       return;

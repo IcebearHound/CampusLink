@@ -72,7 +72,9 @@ internal static class Program
             using var remote = new RemoteDesktop(fixture, text=> { notices.Add(text); Console.WriteLine("NOTICE "+text); },trusted);
             using var identity=ECDsa.Create(ECCurve.NamedCurves.nistP256);
             string identityKey=Convert.ToBase64String(identity.ExportSubjectPublicKeyInfo());
-            var tracked = remote.Track(files.Desktop,"实验室电脑") ?? throw new IOException("No connected peer.");
+            var localClipboard = files.Clipboard ?? throw new IOException("No clipboard capability.");
+            var peerClipboard = other.Clipboard ?? throw new IOException("No peer clipboard capability.");
+            var tracked = remote.Track(files.Desktop,"实验室电脑",localClipboard) ?? throw new IOException("No connected peer.");
             await using var incoming=peer.ReadAsync(token).GetAsyncEnumerator();
 
             var id=Guid.NewGuid();
@@ -86,11 +88,16 @@ internal static class Program
                 throw new IOException("Screen or state was sent before explicit consent.");
 
             long started = Stopwatch.GetTimestamp();
+            peerClipboard.SetDesktopSession(id);
+            if (localClipboard.Active) throw new IOException("Clipboard started before the host accepted desktop sharing.");
             Click(consent,"开始共享");
             byte[] accept=await firstMessage;
             Verify(accept,id,DesktopMessage.Accept);
             if (accept.AsSpan(DesktopProtocol.HeaderSize).SequenceEqual(new byte[] { 0 })==false)
                 throw new IOException("View-only approval enabled control.");
+            while (!localClipboard.Active || !peerClipboard.Active) await Task.Delay(15,token);
+            if (!localClipboard.Automatic || !peerClipboard.Automatic)
+                throw new IOException("Approved view-only desktop session did not auto-bind the clipboard.");
             var animation=((Grid)fixture.Content).Children.OfType<Border>().Last();
             int samples=0;
             EventHandler tick=(_,_)=>animation.Background=new SolidColorBrush(Color.FromRgb((byte)(50+samples++%100),92,148));
@@ -150,6 +157,9 @@ internal static class Program
             }
             finally { CompositionTarget.Rendering-=tick; }
             Click(consent,"结束共享");
+            while (peerClipboard.Active) await Task.Delay(15,token);
+            if (localClipboard.Active) throw new IOException("Clipboard remained active after ending desktop sharing.");
+            peerClipboard.SetDesktopSession(null);
             while (true)
             {
                 var message=await Next();

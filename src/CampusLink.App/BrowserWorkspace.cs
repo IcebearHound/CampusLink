@@ -44,7 +44,8 @@ internal sealed partial class BrowserWorkspace : IDisposable
     private string peerName = "", channel = "", detail = "";
     public FrameworkElement PairingPanel { get; }
     public FrameworkElement ActivityPanel { get; }
-    internal BrowserClipboard? ClipboardBinding => transfers.Clipboard;
+    internal BrowserClipboard? ClipboardBinding => ClipboardEngine.Clipboard;
+    internal string ClipboardPeerName => DesktopClipboardRoomPeer?.Member.Name ?? peerName;
     public bool HasActivity => incoming.Count != 0 || sent.Text.Length != 0 || roomOutgoingList.Children.Count != 0;
     public object? FileConnection => transfers.Connection;
     public bool Connected => transfers.Peer is not null || RoomConnected;
@@ -75,6 +76,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
     {
         this.main = main;
         desktop = new(main,main.ToastMessage,new DesktopTrustedDevices(main.LocalProfilePath));
+        desktop.ClipboardSessionChanged += DesktopClipboardChanged;
         this.cache = cache;
         this.service = service;
         signaling=new(service);
@@ -521,9 +523,9 @@ internal sealed partial class BrowserWorkspace : IDisposable
         knownNotice.Text="";
         string? family=current.Rtc.AddressFamilyLabel();
         peerName = string.IsNullOrWhiteSpace(name) ? "对方设备" : name;
-        desktopPeer=desktop.Track(transfers.Desktop,peerName);
+        desktopPeer=desktop.Track(transfers.Desktop,peerName,transfers.Clipboard);
         _=LearnDeviceAsync(current.SavedDevice);
-        if (ClipboardBinding is { } live)
+        if (transfers.Clipboard is { } live)
         {
             string source = peerName;
             live.Changed += () => main.Dispatcher.InvokeAsync(async () =>
@@ -646,25 +648,39 @@ internal sealed partial class BrowserWorkspace : IDisposable
 
     internal async Task ShareClipboardAsync(string kind, byte[] bytes, int consent)
     {
-        if (transfers.Peer is not { } peer || transfers.ClipboardTransferToken(consent) is not { } binding ||
-            !transfers.CanSendClipboard(binding))
+        var target = DesktopClipboardRoomPeer;
+        var engine = ClipboardEngine;
+        if (engine.Peer is not { } peer || engine.ClipboardTransferToken(consent) is not { } binding ||
+            !engine.CanSendClipboard(binding))
         { main.ToastMessage("对方版本不支持大剪贴板接收确认，请先更新。"); return; }
         if (main.CacheCleaning) { main.ToastMessage("正在清理缓存，请重新复制大剪贴板。"); return; }
+        if (target?.Upload is not null) { main.ToastMessage("请先处理发给此设备的传输，再重新复制大剪贴板。"); return; }
         if (sendQueue.Count >= 5000) { main.ToastMessage("发送队列已满，请稍后重新复制。"); return; }
         string name = kind == "text" ? "剪贴板文本.txt" : "剪贴板图片.png";
         clipboardWrites++;
         try
         {
             var path = cache.NewOutgoing(true,name);
-            using var stop = CancellationTokenSource.CreateLinkedTokenSource(transfers.ConnectionClosed);
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(engine.ConnectionClosed);
             try { await File.WriteAllBytesAsync(path,bytes,stop.Token); }
             catch
             {
                 try { File.Delete(path); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
                 throw;
             }
-            if (closed || !transfers.CanSendClipboard(binding)) { File.Delete(path); return; }
-            sendQueue.Add(new(peer,name,token => transfers.PrepareAsync(path,"clipboard-"+kind,name,token,binding:binding),Binding:binding));
+            if (closed || engine != ClipboardEngine || !engine.CanSendClipboard(binding)) { File.Delete(path); return; }
+            var job = new SendJob(peer,name,token => engine.PrepareAsync(path,"clipboard-"+kind,name,token,binding:binding),Binding:binding);
+            if (target is not null)
+            {
+                if (target.Upload is null) await StartRoomUpload(target,[job]);
+                else
+                {
+                    File.Delete(path);
+                    main.ToastMessage("请先处理发给此设备的传输，再重新复制大剪贴板。");
+                }
+                return;
+            }
+            sendQueue.Add(job);
             main.ToastMessage("大剪贴板已加入传输队列，等待对方接收。");
             if (outgoing is null) _ = RunSending();
         }

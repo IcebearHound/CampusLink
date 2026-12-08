@@ -25,7 +25,8 @@ function validate(row) {
 export function clipboardPanel(link, peerName, sendLarge) {
   const $ = id => document.getElementById(id);
   let active, last, pending, largeReady = false, initialized = false, canRead = false, reading = false, writing = false;
-  let warning = "", generation = 0, writeVersion = 0;
+  let warning = "", generation = 0, writeVersion = 0, offer;
+  const consentDialog = $("clip-consent");
   const rows = [], urls = [];
   const focused = () => document.visibilityState === "visible" && document.hasFocus();
 
@@ -39,17 +40,28 @@ export function clipboardPanel(link, peerName, sendLarge) {
       warning = "";
     }
     $("clip-toggle").disabled = !live;
-    $("clip-toggle-label").textContent = live?.enabled ? "解除绑定" : "开启绑定";
+    $("clip-toggle-label").textContent = live?.enabled ? (active ? "解除绑定" : "取消请求") : "请求绑定";
     $("clip-toggle").querySelector("use").setAttribute("href", live?.enabled ? "#i-close" : "#i-link");
     $("clip-status").textContent = warning || (!live ? "配对支持绑定的设备后即可开启。"
-      : !live.enabled ? "未开启 · 不读取剪贴板"
-      : !active ? "等待对方开启绑定。暂未共享剪贴板。"
+      : live.declined ? "对方拒绝了绑定请求。"
+      : !live.enabled ? "未绑定 · 不读取剪贴板"
+      : !active ? "等待对方同意。暂未共享剪贴板。"
       : canRead && initialized ? "已绑定 · 页面在前台时自动同步"
       : canRead ? "已绑定 · 正在准备浏览器剪贴板"
       : "已绑定 · 浏览器未开放自动读取，可在下面粘贴新内容。");
     $("clip-input").hidden = !active || canRead;
     $("clip-send-large").hidden = !active || !largeReady;
     $("clip-apply").hidden = !pending || !active?.canApply(pending.rev);
+    const request = live?.incomingRequest;
+    if (!request) {
+      offer = null;
+      if (consentDialog.open) consentDialog.close();
+    } else if (offer?.live !== live || offer.request !== request) {
+      offer = {live,request};
+      $("clip-consent-message").textContent =
+        "「" + (peerName() || "对方设备") + "」请求绑定剪贴板。同意后，两端新复制的文本和图片会自动同步，任一方都可解除。";
+      if (!consentDialog.open) consentDialog.showModal();
+    }
   };
 
   const paint = () => {
@@ -169,24 +181,40 @@ export function clipboardPanel(link, peerName, sendLarge) {
     } finally { reading = false; update(); }
   }
 
-  $("clip-toggle").onclick = async () => {
+  async function enableRead(live) {
+    const token = live.local;
+    let granted = false;
+    try {
+      const permission = await navigator.permissions.query({name:"clipboard-read"});
+      if (permission.state !== "denied" && navigator.clipboard && link() === live && live.local === token) {
+        // This read obtains browser permission; the first active poll establishes the baseline.
+        await sample();
+        granted = true;
+      }
+    } catch {}
+    if (link() !== live || live.local !== token) return;
+    canRead = granted;
+    update();
+    void poll();
+  }
+  $("clip-toggle").onclick = () => {
     const live = link();
     if (!live) return;
     if (live.enabled) { live.enable(false); return; }
-    $("clip-toggle").disabled = true;
     canRead = false;
-    try {
-      const permission = await navigator.permissions.query({name:"clipboard-read"});
-      if (permission.state !== "denied" && navigator.clipboard) {
-        // Read only to obtain permission; never publish or record an item that predated binding.
-        await sample();
-        canRead = true;
-      }
-    } catch {}
-    if (link() !== live) return;
     live.enable(true);
-    void poll();
+    void enableRead(live);
   };
+  function respond(allow) {
+    if (!offer || offer.live !== link() || offer.live.incomingRequest !== offer.request) return;
+    const {live,request} = offer;
+    canRead = false;
+    live.respond(request,allow);
+    if (allow) void enableRead(live);
+  }
+  $("clip-accept").onclick = () => respond(true);
+  $("clip-decline").onclick = () => respond(false);
+  consentDialog.addEventListener("cancel", e => { e.preventDefault(); respond(false); });
   async function offerLarge(row, version) {
     if (row.blob.size > maxClipboard) { warning = "大剪贴板单项最多 256 MiB，未发送。"; update(); return; }
     if (row.kind === "text" && privateText(await row.blob.text())) {

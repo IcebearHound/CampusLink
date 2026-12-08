@@ -81,8 +81,9 @@ internal static class DesktopSmoke
     {
         using var a=new BrowserRtc(true,useStun:false,desktopEnabled:true);
         using var b=new BrowserRtc(false,useStun:false,desktopEnabled:true);
-        using var filesA=new BrowserTransfers(Path.Combine(root,"desktop-a"));
-        using var filesB=new BrowserTransfers(Path.Combine(root,"desktop-b"),workspace:new(Path.Combine(root,"desktop-shared")));
+        using var filesA=new BrowserTransfers(Path.Combine(root,"desktop-a"),clipboardEnabled:false,desktopClipboardOnly:true);
+        using var filesB=new BrowserTransfers(Path.Combine(root,"desktop-b"),workspace:new(Path.Combine(root,"desktop-shared")),
+            clipboardEnabled:false,desktopClipboardOnly:true);
         b.RemoteDescription(await a.LocalDescriptionAsync(true,token),true);
         a.RemoteDescription(await b.LocalDescriptionAsync(false,token),false);
         await Task.WhenAll(filesA.AttachAsync(a,token),filesB.AttachAsync(b,token));
@@ -115,6 +116,15 @@ internal static class DesktopSmoke
         if (!await controls.MoveNextAsync() || !DesktopProtocol.TryRead(controls.Current,out var m,out var s) ||
             m!=DesktopMessage.Request || s!=id) throw new IOException("Remote request did not arrive on the desktop channel.");
         DesktopProtocol.Send(left,DesktopMessage.Accept,id,[1]);
+        var hostClip = filesA.Clipboard ?? throw new IOException("Missing room desktop clipboard.");
+        var viewerClip = filesB.Clipboard ?? throw new IOException("Missing peer room desktop clipboard.");
+        if (hostClip.ManualAvailable || viewerClip.ManualAvailable)
+            throw new IOException("Room desktop enabled general clipboard requests.");
+        var bindHost = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var bindViewer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        hostClip.Changed += () => { if (hostClip.Automatic) bindHost.TrySetResult(); };
+        viewerClip.Changed += () => { if (viewerClip.Automatic) bindViewer.TrySetResult(); };
+        hostClip.SetDesktopSession(id);
 
         // Spread one frame across many native messages; use an opaque fixture to hold chunk boundaries stable.
         var blob=new byte[143021];
@@ -143,6 +153,18 @@ internal static class DesktopSmoke
         }
 
         if (!shown) throw new IOException("No assembled desktop frame reached the controller.");
+        viewerClip.SetDesktopSession(id);
+        await Task.WhenAll(bindHost.Task,bindViewer.Task).WaitAsync(TimeSpan.FromSeconds(5),token);
+        var synced = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        viewerClip.Received += (_,_,bytes) => synced.TrySetResult(bytes);
+        if (!hostClip.Publish("text","远程会话剪贴板"u8.ToArray()) ||
+            !(await synced.Task.WaitAsync(TimeSpan.FromSeconds(5),token)).AsSpan().SequenceEqual("远程会话剪贴板"u8))
+            throw new IOException("Room clipboard did not arrive through the paired file channel.");
+        var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        viewerClip.Changed += () => { if (!viewerClip.Active) stopped.TrySetResult(); };
+        hostClip.SetDesktopSession(null);
+        await stopped.Task.WaitAsync(TimeSpan.FromSeconds(5),token);
+        if (viewerClip.Publish("text","must not sync"u8.ToArray())) throw new IOException("Clipboard still active after remote stop.");
         await sending.WaitAsync(TimeSpan.FromSeconds(10),token);
         var row=await received.Task.WaitAsync(TimeSpan.FromSeconds(8),token);
         if (await File.ReadAllTextAsync(row.Path,token)!=payload) throw new IOException("Desktop traffic interfered with file transfer.");
