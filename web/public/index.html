@@ -53,32 +53,21 @@
       </section>
 
       <section class="card connect" aria-labelledby="connect-title">
-        <div class="card-title connect-title"><div class="inline-title"><span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-devices"/></svg></span><div><span class="kicker">开始传输</span><h2 id="connect-title">配对设备</h2></div></div><span id="connection" class="status" role="status">未连接</span></div>
+        <div class="card-title connect-title"><h2 id="connect-title">配对设备</h2><span id="connection" class="status" role="status">未连接</span></div>
         <div id="pair-form">
-          <label>本机名称<input id="name" maxlength="48" autocomplete="off" autocapitalize="off"></label>
-          <div class="join-field"><label>对方的配对码或链接<input id="code" placeholder="8 位码或链接" maxlength="46000" spellcheck="false" autocomplete="off" autocapitalize="off"></label><button type="button" class="primary" id="join">加入 <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></button></div>
-          <p id="target-hint" class="notice" role="status" hidden></p>
-          <div class="pair-actions">
-            <div class="actions"><button id="create"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>创建配对</button><button class="flat" id="manual-open"><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg>离线配对（复制链接）</button></div>
+          <div class="pair-options">
+            <button type="button" class="pair-option featured" id="create"><span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-qr"/></svg></span><span class="option-copy"><strong>创建配对</strong><small>让对方扫码，或分享配对码和链接</small></span><svg class="icon option-arrow" aria-hidden="true"><use href="#i-arrow"/></svg></button>
+            <button type="button" class="pair-option" id="join-open"><span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-enter"/></svg></span><span class="option-copy"><strong>加入配对</strong><small>输入对方的配对码，或粘贴链接</small></span><svg class="icon option-arrow" aria-hidden="true"><use href="#i-arrow"/></svg></button>
+          </div>
+          <div class="pair-meta">
+            <button type="button" id="manual-open" class="flat"><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg>离线配对</button>
+            <label class="device-name">本机名称<input id="name" maxlength="48" autocomplete="off" autocapitalize="off"></label>
           </div>
         </div>
-        <div id="pair-live" hidden>
-          <p id="pair-message" role="status"></p>
-          <div id="ticket" hidden>
-            <img id="qr" alt="打开 CampusLink 配对链接的二维码" width="128" height="128">
-            <div><strong id="ticket-code"></strong><p>让对方扫码，或在网页或 App 里输入配对码。</p><div class="actions"><button id="copy-ticket"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg>复制配对链接</button></div></div>
-          </div>
-          <label id="ticket-link-field" hidden>配对链接<input id="ticket-link" type="text" readonly></label>
-          <div class="actions" id="approval" hidden><button id="approve" class="primary"><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>允许连接</button><button id="deny">拒绝</button></div>
-          <section id="manual" hidden aria-label="交换离线邀请">
-            <label><span id="manual-output-label">本机的邀请</span><textarea id="manual-output" rows="2" readonly></textarea></label>
-            <div class="actions"><button id="copy-manual"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg>复制链接</button></div>
-            <form id="manual-form"><label><span id="manual-input-label">对方的邀请链接</span><textarea id="manual-input" rows="2" spellcheck="false"></textarea></label><button type="submit" id="manual-apply">接收邀请</button></form>
-          </section>
-          <div class="actions pair-controls">
-            <button id="cloud-offline" hidden><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg>离线配对（复制链接）</button>
-            <button id="stop" class="flat"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg><span id="stop-label">取消配对</span></button>
-          </div>
+        <div class="current-pair" id="connected-pair" hidden>
+          <span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg></span>
+          <div><strong id="peer-name"></strong><p>已建立加密直连</p></div>
+          <button type="button" id="stop">断开连接</button>
         </div>
         <p id="pair-error" class="error" role="alert" hidden></p>
         <div id="incoming-alert" aria-live="polite"><a id="incoming-link" href="#activity-title" hidden>有等待接收的传输</a></div>
@@ -144,11 +133,51 @@
       <div>
         <p>推荐用新版 Safari、Chrome、Edge 或 Firefox。连不上时，先让两台设备接入同一个 Wi-Fi，再试一次。没有云配对服务时，可以交换离线邀请。</p>
         <p>文件和剪贴板通过 WebRTC 加密直传，浏览器会选择可达的 IPv6 或 IPv4 路径。若能识别地址类型，连接状态会显示 IPv6 或 IPv4。配对服务只协商连接，不中继文件。传输时请保持页面打开，手机不要锁屏。</p>
-        <p>浏览器允许读取时，网页在前台可自动同步剪贴板。权限受限时，可以在绑定区粘贴新内容或复制最新内容。网页端不能接入旧版 Windows 专用邀请。</p>
+        <p>浏览器允许读取时，网页在前台可自动同步剪贴板。权限受限时，可以在绑定区粘贴新内容或复制最新内容。</p>
         <p class="windows-help">Windows 安装包只为当前用户安装。使用便携 ZIP 时，完整解压后再运行 CampusLink.exe。</p>
       </div>
     </details>
   </main>
-  <footer class="wrap"><span>CampusLink <span class="version">__VERSION__</span></span><a href="https://github.com/IcebearHound/CampusLink">GitHub <svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a></footer>
+  <dialog id="pair-dialog" aria-labelledby="pair-title" aria-describedby="pair-message">
+    <div class="dialog-head">
+      <span class="tile dialog-tile"><svg class="icon" aria-hidden="true"><use id="pair-icon" href="#i-qr"/></svg></span>
+      <button class="flat icon-button" id="close-pair" type="button" aria-label="关闭配对弹窗"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+    </div>
+    <h2 id="pair-title" tabindex="-1"></h2>
+    <p id="pair-message" class="pair-message" role="status"></p>
+    <div id="pair-progress" class="pair-progress" aria-hidden="true" hidden></div>
+    <div id="cloud-alternative" class="dialog-actions" hidden><button type="button" id="cloud-offline"><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg>改用离线配对</button></div>
+    <form id="join-form" hidden>
+      <label>对方的配对码或链接<input id="code" placeholder="输入 8 位码，或粘贴链接" maxlength="46000" spellcheck="false" autocomplete="off" autocapitalize="off"></label>
+      <p id="target-hint" class="notice" role="status" hidden></p>
+      <div class="dialog-actions"><button type="button" id="paste-target"><svg class="icon" aria-hidden="true"><use href="#i-clipboard"/></svg>粘贴</button>
+        <button type="submit" class="primary" id="join">加入 <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></button></div>
+    </form>
+    <div id="ticket" hidden>
+      <div class="qr-frame"><img id="qr" alt="扫码打开 CampusLink 配对邀请" width="148" height="148"></div>
+      <div class="ticket-detail"><span class="kicker">8 位配对码</span><strong id="ticket-code"></strong>
+        <p class="ticket-time"><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg><span id="ticket-time"></span></p></div>
+      <div class="dialog-actions ticket-actions"><button type="button" id="copy-code"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg>复制配对码</button><button type="button" id="copy-ticket" class="primary"><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg>复制配对链接</button></div>
+    </div>
+    <label id="ticket-link-field" hidden><span id="copy-label">手动复制</span><input id="ticket-link" readonly></label>
+    <div class="dialog-actions" id="approval" hidden><button type="button" id="deny">拒绝</button><button type="button" id="approve" class="primary"><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>允许连接</button></div>
+    <section id="manual" hidden aria-label="交换离线邀请">
+      <div class="manual-step"><span class="step-number" id="manual-number">1</span><div><strong id="manual-output-label"></strong><p id="manual-output-help"></p></div></div>
+      <button type="button" id="copy-manual"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span id="copy-manual-label"></span></button>
+      <textarea id="manual-output" rows="2" aria-label="要手动复制的链接" readonly hidden></textarea>
+      <form id="manual-form">
+        <div class="manual-step"><span class="step-number">2</span><label for="manual-input">收到对方的应答后，粘贴到这里</label></div>
+        <input id="manual-input" placeholder="粘贴应答链接" maxlength="46000" spellcheck="false" autocomplete="off" autocapitalize="off">
+        <div class="dialog-actions"><button type="button" id="paste-answer"><svg class="icon" aria-hidden="true"><use href="#i-clipboard"/></svg>粘贴</button>
+          <button type="submit" class="primary" id="manual-apply">连接 <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></button></div>
+      </form>
+    </section>
+    <div id="disconnect-actions" class="dialog-actions" hidden><button type="button" id="keep-connected">保持连接</button><button type="button" id="disconnect" class="primary">断开连接</button></div>
+    <div id="failure-actions" class="dialog-actions" hidden><button type="button" id="try-offline">离线配对</button><button type="button" id="return-options" class="primary">返回</button></div>
+    <p id="dialog-error" class="error" role="alert" hidden></p>
+    <p id="pair-feedback" class="notice" role="status"></p>
+    <div class="dialog-foot" id="dialog-foot" hidden><span><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>只向你信任的人分享邀请</span><button type="button" id="cancel-pair" class="flat">取消配对</button></div>
+  </dialog>
+  <footer class="wrap"><span>CampusLink <span class="version">__VERSION__</span></span><a href="https://github.com/IcebearHound/CampusLink">GitHub <span aria-hidden="true">↗</span></a></footer>
 </body>
 </html>

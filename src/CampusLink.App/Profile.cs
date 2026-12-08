@@ -9,12 +9,6 @@ namespace CampusLink.App;
 public sealed class Preferences
 {
     public string ReceiveDirectory { get; set; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "CampusLink");
-    public List<Device> Devices { get; set; } = [];
-    public string? LastDevice { get; set; }
-    public string? ListenAddress { get; set; }
-    public int Port { get; set; } = 48620;
-    public bool AutoAccept { get; set; }
-    public bool AutoReconnect { get; set; } = true;
     public bool TrayOnClose { get; set; } = true;
     public bool WidgetPinned { get; set; } = true;
     public bool WidgetShown { get; set; }
@@ -24,20 +18,18 @@ public sealed class Preferences
     public string? ClipboardCacheFolder { get; set; }
     public List<string> PreviousCacheRoots { get; set; } = [];
     public int CacheRetentionDays { get; set; }
+    public string? CacheKey { get; set; }
     public WidgetKey? WidgetShowShortcut { get; set; } = WidgetKey.ShowDefault;
     public WidgetKey? WidgetPinShortcut { get; set; } = WidgetKey.PinDefault;
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? LightTheme { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public AppearanceMode? Appearance { get; set; }
-    public bool ClipText { get; set; } = true;
-    public bool ClipImage { get; set; } = true;
-    public bool ClipFiles { get; set; }
-    public int ClipDirection { get; set; }
-    public string? PairingService { get; set; }
     public bool AutoCheckUpdates { get; set; } = true;
     public bool UpdatePrompts { get; set; } = true;
     public DateTimeOffset? LastUpdateCheck { get; set; }
+    // Keep settings from an older or newer installation intact when saving this profile.
+    [JsonExtensionData] public Dictionary<string,JsonElement>? Unrecognized { get; set; }
 }
 
 public sealed record HistoryEntry(Guid Id, string Local, long Size, DateTimeOffset At, bool Temporary = false)
@@ -47,14 +39,12 @@ public sealed record HistoryEntry(Guid Id, string Local, long Size, DateTimeOffs
 
 public sealed class Profile
 {
-    private static readonly byte[] Entropy = "CampusLink.Windows.Profile.v1"u8.ToArray();
     private const string StartupKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     public string Root { get; }
     public Preferences Settings { get; }
     public List<HistoryEntry> History { get; }
-    public X509Certificate2 Identity { get; }
-    public string Pin { get; }
     public bool IsDefault { get; }
+    public string CacheKey { get; }
 
     public Profile(string? directory)
     {
@@ -63,25 +53,29 @@ public sealed class Profile
         Directory.CreateDirectory(Root);
         Settings = Read<Preferences>("settings.json") ?? new();
         History = Read<List<HistoryEntry>>("received.json") ?? [];
-        var identity = Path.Combine(Root, "identity.dat");
-        if (File.Exists(identity))
+        CacheKey = Settings.CacheKey ?? ReadCacheKey();
+        if (CacheKey.Length != 12 || !CacheKey.All(Uri.IsHexDigit))
+            throw new JsonException("缓存标识无效。");
+        if (Settings.CacheKey is null)
         {
-            var bytes = ProtectedData.Unprotect(File.ReadAllBytes(identity), Entropy, DataProtectionScope.CurrentUser);
-            try { Identity = X509CertificateLoader.LoadPkcs12(bytes, "", X509KeyStorageFlags.UserKeySet); }
-            finally { CryptographicOperations.ZeroMemory(bytes); }
+            Settings.CacheKey = CacheKey;
+            Save();
         }
-        else
+    }
+
+    private string ReadCacheKey()
+    {
+        // Existing cache folders use the old profile certificate's fingerprint prefix.
+        // Read it once to retain those paths; new profiles do not create certificates.
+        var path=Path.Combine(Root,"identity.dat");
+        if (!File.Exists(path)) return Guid.NewGuid().ToString("N")[..12].ToUpperInvariant();
+        byte[] bytes=ProtectedData.Unprotect(File.ReadAllBytes(path),"CampusLink.Windows.Profile.v1"u8.ToArray(),DataProtectionScope.CurrentUser);
+        try
         {
-            using var cert = Peer.NewIdentity();
-            var bytes = cert.Export(X509ContentType.Pfx, "");
-            try
-            {
-                Atomic("identity.dat", ProtectedData.Protect(bytes, Entropy, DataProtectionScope.CurrentUser));
-                Identity = X509CertificateLoader.LoadPkcs12(bytes, "", X509KeyStorageFlags.UserKeySet);
-            }
-            finally { CryptographicOperations.ZeroMemory(bytes); }
+            using var certificate=X509CertificateLoader.LoadPkcs12(bytes,"",X509KeyStorageFlags.EphemeralKeySet);
+            return certificate.GetCertHashString(HashAlgorithmName.SHA256)[..12];
         }
-        Pin = Peer.Pin(Identity);
+        finally { CryptographicOperations.ZeroMemory(bytes); }
     }
 
     private T? Read<T>(string file)

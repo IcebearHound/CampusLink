@@ -16,6 +16,5 @@
     <Resource Include="../../web/public/icon-192.png" Link="Assets/CampusLink.png" />
     <Compile Include="../../ui/Glyph.cs" Link="UI/Glyph.cs" />
     <EmbeddedResource Include="../../ui/icons.svg" LogicalName="CampusLink.UI.icons.svg" />
-    <None Update="pairing-service.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

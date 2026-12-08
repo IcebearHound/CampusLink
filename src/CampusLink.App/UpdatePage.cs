@@ -93,9 +93,9 @@ public partial class MainWindow
 
     private bool ShowUpdatePrompt(UpdateOffer offer)
     {
-        var dialog = NewPairWindow($"更新到 v{offer.Version}", 560);
+        var dialog = NewUtilityWindow($"更新到 v{offer.Version}", 560);
         var form = (StackPanel)dialog.Content;
-        Label(form, $"当前 v{Maintenance.Version}  →  v{offer.Version}   ·   {TransferRow.FormatSize(offer.Size)}");
+        Label(form, $"当前 v{Maintenance.Version}  →  v{offer.Version}   ·   {FileSize.Format(offer.Size)}");
         var notes = new ScrollViewer
         {
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = 290,
@@ -140,13 +140,13 @@ public partial class MainWindow
     private async Task RunUpdateAsync(UpdateOffer? offer)
     {
         if (applyingUpdate) return;
-        if (state.HasActive || WebSessionBusy) { state.Say("请先结束正在进行的传输或跨平台连接。"); return; }
+        if (WebSessionBusy) { state.Say("请先结束正在进行的传输或跨平台连接。"); return; }
         applyingUpdate = true;
         PreparedUpdate? prepared = null;
         try
         {
             var title = offer is null ? "准备回撤" : "下载并验证更新";
-            var dialog = NewPairWindow(title, 455);
+            var dialog = NewUtilityWindow(title, 455);
             var form = (StackPanel)dialog.Content;
             var note = Label(form, "准备程序目录…");
             var meter = new ProgressBar { Height = 6, Minimum = 0, Maximum = 100, IsIndeterminate = true, Margin = new(0, 8, 0, 10) };
@@ -193,7 +193,7 @@ public partial class MainWindow
                 return;
             }
             if (prepared is null || ct.IsCancellationRequested) return;
-            if (state.HasActive || WebSessionBusy) { state.Say("更新尚未应用。请先结束当前传输或跨平台连接。"); return; }
+            if (WebSessionBusy) { state.Say("更新尚未应用。请先结束当前传输或跨平台连接。"); return; }
             if (Program.RestartForUpdate(prepared)) prepared = null;
         }
         catch (Exception ex) when (Maintenance.Expected(ex))

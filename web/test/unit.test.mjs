@@ -40,7 +40,7 @@ test("one field distinguishes codes, universal links and unsupported Windows-onl
   const invite={v:1,id:crypto.randomUUID(),name:"对端",type:"offer",sdp,expires:Date.now()+300000};
   const link=inviteUrl(base,invite);
   assert.deepEqual(pairingTarget(link,base),{invite,link});
-  assert.throws(()=>pairingTarget("campuslink://pair/example",base),/Windows 专用邀请/);
+  assert.throws(()=>pairingTarget("campuslink://pair/example",base),/8 位配对码/);
   assert.throws(()=>pairingTarget("https://icebearhound.github.io.evil.test/CampusLink/#code=0123ABCD",base),/CampusLink/);
   assert.throws(()=>pairingTarget(base+"#code=0123ABCD "+link,base),/一条/);
 });

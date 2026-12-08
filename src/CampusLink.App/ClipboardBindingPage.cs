@@ -60,7 +60,6 @@ public partial class MainWindow
 
     private void ClipboardFeedback(string message)
     {
-        state.ClipboardNote = message;
         if (browser.ClipboardBinding?.Active != true) return;
         clipboardProblem = message;
         RefreshClipboardBinding();
@@ -75,7 +74,7 @@ public partial class MainWindow
             if (kind == "text")
             {
                 string value = StrictUtf8.GetString(bytes);
-                if (InvitationLink.MayContainInvite(value) || ClipboardBridge.IsShortCode(value)) return;
+                if (WebInvitationLink.MayContainInvite(value) || ClipboardBridge.IsShortCode(value)) return;
                 content.SetText(value);
             }
             else content.SetImage(await Task.Run(() => ClipboardBridge.DecodePng(bytes)));

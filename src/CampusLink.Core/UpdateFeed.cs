@@ -23,6 +23,8 @@ public static class UpdateFeed
 
     static UpdateFeed() => Http.DefaultRequestHeaders.UserAgent.ParseAdd("CampusLink-Update/1.0");
 
+    private static bool IsSha256Hex(string? value) => value is { Length: 64 } && value.All(Uri.IsHexDigit);
+
     public static async Task<UpdateOffer?> CheckAsync(Version current, CancellationToken ct)
     {
         var list = await Http.GetFromJsonAsync<Release[]>(
@@ -37,7 +39,7 @@ public static class UpdateFeed
             string expected = Root + tag + "/" + name;
             var asset = release.Assets?.FirstOrDefault(a => a.Name == name && a.Url == expected && a.State == "uploaded" && a.Size is > 0 and <= MaxBytes);
             if (asset?.Digest is not { Length: 71 } digest || !digest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase) ||
-                !Invitation.IsPin(digest[7..])) continue;
+                !IsSha256Hex(digest[7..])) continue;
             string summary = release.Body ?? "";
             if (summary.Length > 9000) summary = summary[..9000] + "…";
             best = new(version, summary, new(expected), asset.Size, digest[7..]);
@@ -48,7 +50,7 @@ public static class UpdateFeed
     public static async Task DownloadAsync(UpdateOffer offer, string path, IProgress<double>? progress, CancellationToken ct)
     {
         if (offer.Asset.AbsoluteUri != $"{Root}v{offer.Version}/CampusLink-{offer.Version}-win-x64.zip" ||
-            !Invitation.IsPin(offer.Sha256) || offer.Size is < 1 or > MaxBytes)
+            !IsSha256Hex(offer.Sha256) || offer.Size is < 1 or > MaxBytes)
             throw new InvalidDataException("更新源或发行版签入信息无效。");
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromMinutes(8));

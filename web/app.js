@@ -15,7 +15,10 @@ if (desktop) document.documentElement.dataset.embedded = "true";
 else setupWebInstall();
 let connected = false, ticketLink = "", folderBusy = false, clipboardPeer = "", transfers;
 const status = (value, on = false) => { text("connection",value); $("connection").dataset.on = on; };
-const error = message => { text("pair-error",message); hidden("pair-error",!message); };
+const error = message => {
+  const id = $("pair-dialog").open ? "dialog-error" : "pair-error";
+  text(id,message); hidden(id,!message);
+};
 const targetHint = message => { text("target-hint",message); hidden("target-hint",!message); };
 const note = message => text("notice",message);
 const clipboard = clipboardPanel(() => connected ? transfers?.link?.clipboard : null,() => clipboardPeer);
@@ -24,67 +27,122 @@ const workState = () => {
   $("choose-folder").disabled = !connected || folderBusy || !("webkitdirectory" in $("folders"));
   clipboard.changed();
 };
-const pairLive = (message, canSwitchOffline = false) => {
-  tellDesktop("active");
+const dialog = $("pair-dialog");
+let scene = "", ticketTimer, opener;
+let offlineAttempt = false;
+const dialogParts = ["join-form","ticket","ticket-link-field","approval","manual","disconnect-actions","failure-actions","pair-progress","dialog-foot","cloud-alternative"];
+const feedback = message => text("pair-feedback",message);
+function renderPair(next, title, message, icon, parts = []) {
+  const changed = scene !== next;
+  scene = next;
+  for (const id of dialogParts) hidden(id,!parts.includes(id));
+  if (next !== "ticket") {
+    clearInterval(ticketTimer);
+    $("qr").removeAttribute("src");
+    $("ticket-link").value = "";
+  }
+  if (next !== "offline-host" && next !== "offline-guest") {
+    $("manual-output").value = $("manual-input").value = "";
+    hidden("manual-output",true);
+  }
+  hidden("pair-error",true);
+  hidden("dialog-error",true);
+  text("pair-title", title);
+  text("pair-message", message);
+  $("pair-icon").setAttribute("href","#i-" + icon);
   error("");
+  if (changed) feedback("");
+  if (!dialog.open) {
+    opener = document.activeElement;
+    dialog.showModal();
+  }
+  if (changed) (next === "join" ? $("code") : $("pair-title")).focus();
+}
+function closePair() {
+  clearInterval(ticketTimer);
+  scene = "";
+  $("code").value = $("manual-output").value = $("manual-input").value = $("ticket-link").value = "";
+  $("qr").removeAttribute("src");
+  targetHint("");
+  if (dialog.open) dialog.close();
+  if (opener?.getClientRects().length) opener.focus();
+  opener = undefined;
+}
+function pairLive(message,canSwitchOffline = false) {
+  tellDesktop("active");
   status("配对中");
-  hidden("pair-form",true); hidden("pair-live",false);
-  hidden("manual",true); hidden("ticket",true); hidden("ticket-link-field",true); hidden("approval",true);
-  $("ticket-link").value = "";
-  text("pair-message",message);
-  hidden("cloud-offline",!canSwitchOffline);
-  text("stop-label","取消配对");
-};
-
+  const parts = ["pair-progress","dialog-foot"];
+  if (canSwitchOffline) parts.push("cloud-alternative");
+  renderPair("waiting","正在配对",message,"transfer",parts);
+}
+function openJoin(value = "", hint = "") {
+  $("code").value = value;
+  targetHint(hint);
+  renderPair("join","加入配对","输入另一台设备上的配对码，或粘贴对方发来的链接。","enter",["join-form"]);
+}
 const pairing = new Pairing({
-  live:pairLive,
+  live: pairLive,
   reset(message, wasConnected) {
     tellDesktop("idle");
     connected = false;
     clipboardPeer = "";
     status("未连接");
-    hidden("pair-form",false); hidden("pair-live",true);
-    $("manual-output").value = $("manual-input").value = "";
-    $("ticket-link").value = "";
+    hidden("pair-form",false);
+    hidden("connected-pair",true);
     ticketLink = "";
-    error(message);
-    if (wasConnected && !message) note("已断开。重新配对后可继续未完成的传输。");
+    if (message && dialog.open && !wasConnected) {
+      renderPair("failure","配对未完成",message,"alert",["failure-actions"]);
+      hidden("try-offline",offlineAttempt);
+    } else {
+      closePair();
+      error(message);
+      if (wasConnected && !message) note("已断开。重新配对后可继续未完成的传输。");
+    }
     workState();
     paint();
   },
-  ticket(code, link) {
-    pairLive("配对码 5 分钟内有效。");
+  ticket(code, link, expires) {
+    renderPair("ticket","邀请另一台设备","让对方用手机相机扫码，或在 CampusLink 中输入配对码。","qr",["ticket","dialog-foot"]);
     ticketLink = link;
-    $("ticket-link").value = link;
     text("ticket-code",code);
     const qr = qrcode(0,"M");
     qr.addData(link); qr.make();
     $("qr").src = qr.createDataURL(4,16);
-    hidden("ticket",false);
+    const tick = () => {
+      const left = Math.max(0,Math.ceil((expires-Date.now())/1000));
+      text("ticket-time", left ? "剩余 " + Math.floor(left/60) + ":" + String(left%60).padStart(2,"0") : "已到期");
+    };
+    clearInterval(ticketTimer);
+    tick();
+    ticketTimer = setInterval(tick,1000);
   },
   approve(name) {
-    pairLive("「" + name + "」请求连接。确认是你认识的设备后再允许。");
-    hidden("approval",false);
+    if (scene === "approve") return;
+    renderPair("approve","允许此设备连接？","「" + (name || "对方设备") + "」请求连接。只允许你认识的设备。","lock",["approval","dialog-foot"]);
   },
   manual(mode, link, name) {
     const host = mode === "manual-host";
-    pairLive(host ? "把邀请链接发给对方，再在这里接收对方的应答。也可以直接粘贴对方的邀请。" : "已接收「" + name + "」的邀请。把应答链接发回对方。");
+    renderPair(host ? "offline-host" : "offline-guest",host ? "离线配对" : "发送离线应答",
+      host ? "无需配对服务。交换邀请和应答即可直连，链接 5 分钟内有效。" : "来自「" + name + "」的邀请。保持此弹窗打开，等待直连。",
+      "link",["manual","dialog-foot"]);
     $("manual-output").value = link;
-    text("manual-output-label",host ? "本机的邀请链接" : "本机的应答链接");
-    text("manual-input-label","对方的邀请或应答链接");
-    hidden("manual",false); hidden("manual-form",!host);
-    if (host) $("manual-input").focus();
+    hidden("manual-output",true);
+    hidden("manual-form",!host);
+    text("manual-number",host ? "1" : "2");
+    text("manual-output-label",host ? "把邀请发给对方" : "把应答发回对方");
+    text("manual-output-help",host ? "请对方在 CampusLink 中打开邀请，并把应答发回来。" : "请对方把应答粘贴到原来的离线配对弹窗。");
+    text("copy-manual-label",host ? "复制邀请链接" : "复制应答链接");
   },
   connected(name) {
     connected = true;
     clipboardPeer = name || "";
     status("已直连",true);
-    hidden("approval",true); hidden("ticket",true); hidden("ticket-link-field",true); hidden("manual",true);
-    $("ticket-link").value = "";
-    $("manual-output").value = $("manual-input").value = "";
+    hidden("pair-form",true);
+    hidden("connected-pair",false);
+    text("peer-name",name || "对方设备");
     ticketLink = "";
-    text("pair-message","已与「" + (name || "对方设备") + "」建立加密直连。");
-    text("stop-label","断开连接");
+    closePair();
+    $("stop").focus();
     workState();
     note("");
     paint();
@@ -188,7 +246,6 @@ async function copy(value, field) {
   try { await navigator.clipboard.writeText(value); note("已复制。"); }
   catch {
     if (field?.select) {
-      if (field.id === "ticket-link") hidden("ticket-link-field",false);
       field.focus(); field.select();
     }
     else if (field) {
@@ -216,23 +273,70 @@ const deviceName = () => {
   try { localStorage.setItem("campuslink.name",name); } catch {}
   return name;
 };
-handle("create",() => pairing.cloud("host",deviceName()));
-handle("join",() => {
+function closeOrCancel() {
+  if (pairing.active && !connected) pairing.stop();
+  else closePair();
+}
+dialog.addEventListener("cancel", e => { e.preventDefault(); closeOrCancel(); });
+handle("close-pair",closeOrCancel);
+handle("cancel-pair",closeOrCancel);
+handle("create",() => { offlineAttempt = false; return pairing.cloud("host",deviceName()); });
+handle("join-open",() => openJoin());
+handle("join-form",e => {
+  e.preventDefault();
   const target = pairingTarget($("code").value,location.href);
-  if (target.code) return pairing.cloud("join",deviceName(),target.code);
-  if (target.invite.type === "answer") throw new Error("请把此应答链接粘贴回创建邀请的工作台。");
+  if (target.code) { offlineAttempt = false; return pairing.cloud("join",deviceName(),target.code); }
+  if (target.invite.type === "answer") throw new Error("请把应答粘贴到发起方的离线配对弹窗。");
+  offlineAttempt = true;
   return pairing.manual(deviceName(),target.invite);
-});
-$("code").addEventListener("keydown",e => { if (e.key === "Enter") $("join").click(); });
-$("code").addEventListener("input",() => targetHint(""));
+},"submit");
+$("code").addEventListener("input",() => { targetHint(""); error(""); feedback(""); });
+$("manual-input").addEventListener("input",() => { error(""); feedback(""); });
 handle("approve",() => pairing.decide(true));
 handle("deny",() => pairing.decide(false));
-handle("stop",() => pairing.stop());
-handle("manual-open",() => pairing.manual(deviceName()));
-handle("cloud-offline",() => { pairing.stop(); return pairing.manual(deviceName()); });
-handle("manual-form",e => { e.preventDefault(); return pairing.apply(deviceName(),$("manual-input").value); },"submit");
-handle("copy-ticket",() => copy(ticketLink,$("ticket-link")), "click", note);
-handle("copy-manual",() => copy($("manual-output").value,$("manual-output")), "click", note);
+handle("stop",() => renderPair("disconnect","断开连接？","正在进行的传输会暂停。保留双方工作台，重新配对后可继续。","link",["disconnect-actions"]));
+handle("keep-connected",closePair);
+handle("disconnect",() => pairing.stop());
+const startOffline = () => { offlineAttempt = true; return pairing.manual(deviceName()); };
+handle("manual-open",startOffline);
+handle("cloud-offline",() => { pairing.stop(); return startOffline(); });
+handle("try-offline",startOffline);
+handle("return-options",closePair);
+handle("manual-form",e => { e.preventDefault(); return pairing.apply($("manual-input").value); },"submit");
+
+async function pasteInto(id) {
+  const field = $(id);
+  feedback(""); error("");
+  field.focus();
+  let value;
+  try { value = (await navigator.clipboard.readText()).trim(); }
+  catch { feedback("浏览器未允许读取剪贴板，请在输入框手动粘贴。"); return; }
+  if (!value) { feedback("剪贴板里没有文字。"); return; }
+  if (value.length > field.maxLength) { error("内容太长，请只粘贴一条配对链接。"); return; }
+  field.value = value;
+  if (id === "code") targetHint("");
+}
+async function copyPair(value, field, label) {
+  const current = scene;
+  try {
+    await navigator.clipboard.writeText(value);
+    if (scene === current) { hidden("ticket-link-field",true); hidden("manual-output",true); feedback("已复制" + label + "。"); }
+  } catch {
+    if (scene !== current) return;
+    if (field.id === "ticket-link") {
+      text("copy-label","手动复制" + label);
+      hidden("ticket-link-field",false);
+      field.value = value;
+    } else field.hidden = false;
+    field.focus(); field.select();
+    feedback("浏览器未允许自动复制，请复制已选中的内容。");
+  }
+}
+handle("paste-target",() => pasteInto("code"));
+handle("paste-answer",() => pasteInto("manual-input"));
+handle("copy-code",() => copyPair($("ticket-code").textContent,$("ticket-link"),"配对码"));
+handle("copy-ticket",() => copyPair(ticketLink,$("ticket-link"),"配对链接"));
+handle("copy-manual",() => copyPair($("manual-output").value,$("manual-output"),scene === "offline-host" ? "邀请链接" : "应答链接"));
 
 function sendFiles(files) {
   if (files.length) { transfers.queue(files.map(blob => ({blob}))); note(""); }
@@ -279,16 +383,10 @@ function receiveInvite(url) {
   }
   if (pairing.active) { error("请先结束当前配对或连接，再使用新的邀请。"); return; }
   if (hash.startsWith("code=") && codePattern.test(hash.slice(5))) {
-    targetHint("");
-    $("code").value = hash.slice(5);
-    error("");
-    $("join").focus();
+    openJoin(hash.slice(5),"已填入邀请中的配对码。确认来源后加入。");
   } else if (invite?.type === "offer") {
-    $("code").value = url.href;
-    targetHint("收到「" + invite.name + "」的邀请。确认来源后点击加入。");
-    error("");
-    $("join").focus();
-  } else error(invite?.type === "answer" ? "请把此应答链接粘贴回创建邀请的工作台。" : "邀请无效或已过期。");
+    openJoin(url.href,"来自「" + invite.name + "」的离线邀请。确认来源后加入。");
+  } else error(invite?.type === "answer" ? "请把应答粘贴到发起方的离线配对弹窗。" : "邀请无效或已过期。");
 }
 function readFragment() {
   if (!/^#(?:code|invite)=/.test(location.hash)) return;

@@ -3,7 +3,7 @@ import { addressFamily, cleanName, codePattern, description, inviteUrl, parseInv
 const production = "https://campuslink-pairing.campuslink-pairing.workers.dev";
 const origin = location.hostname === "localhost" || location.hostname === "127.0.0.1" ? location.origin : production;
 const cloudNetworkHint = "在线配对需要访问 Cloudflare。请使用中国大陆以外的网络，或在中国大陆开启代理。仅配对阶段可能需要代理，设备直连和文件传输无需代理。没有代理时推荐离线配对。";
-const cloudFailure = reason => reason + "请开启代理或切换到中国大陆以外的网络后重试。没有代理时推荐「离线配对（复制链接）」。";
+const cloudFailure = reason => reason + "请开启代理或切换到中国大陆以外的网络后重试。也可改用「离线配对」。";
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const pageUrl = () => new URL("./", location.href);
 
@@ -131,7 +131,7 @@ export class Pairing {
       if (mode === "host") {
         const link = pageUrl();
         link.hash = "code=" + result.code;
-        this.ui.ticket(result.code, link.href);
+        this.ui.ticket(result.code, link.href, result.expires);
       } else this.ui.live("等待对方允许连接…");
       while (this.active === p && !p.connected) {
         const status = await this.request(p, "status");
@@ -183,14 +183,11 @@ export class Pairing {
       this.ui.manual(p.mode, inviteUrl(pageUrl(), { ...local, v:1, id:p.id, name:p.name, expires:p.expires }), p.peerName);
     } catch(e) { this.finish(p,e.message); }
   }
-  async apply(name, value) {
+  async apply(value) {
     const invite = parseInvite(value);
     if (!invite) throw new Error("邀请无效或已过期，请复制完整链接。");
     const p = this.active;
-    if (invite.type === "offer") {
-      if (p?.mode === "manual-host") this.finish(p);
-      return this.manual(name, invite);
-    }
+    if (invite.type !== "answer") throw new Error("这里需要对方发回的应答链接。");
     if (p?.mode !== "manual-host" || invite.id !== p.id) throw new Error("此应答不属于当前邀请。");
     p.peerName = invite.name;
     clearTimeout(p.timeout);

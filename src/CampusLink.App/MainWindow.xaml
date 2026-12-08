@@ -101,54 +101,7 @@
         </DockPanel>
        </Border>
       </Grid>
-      <ContentControl x:Name="BrowserActivity" Margin="0,14,0,0" Visibility="Collapsed"/>
-      <StackPanel x:Name="LegacyActivity">
-      <DockPanel Margin="2,23,0,10">
-       <Button DockPanel.Dock="Right" Content="取消全部" Click="CancelAll" IsEnabled="{Binding HasActive}" Style="{StaticResource Quiet}" Padding="9,4"/>
-       <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-        <ui:Glyph Kind="history" Foreground="{DynamicResource Accent}" Margin="0,0,8,0"/>
-        <TextBlock Text="传输活动" Style="{StaticResource Heading}"/>
-        <TextBlock Text="{Binding TransferCount}" Style="{StaticResource Low}" VerticalAlignment="Center" Margin="11,2,0,0"/>
-       </StackPanel>
-      </DockPanel>
-      <Border Style="{StaticResource Card}" Padding="0" MinHeight="181">
-       <Grid>
-        <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Margin="20,25" Visibility="{Binding HasTransfers, Converter={StaticResource Hidden}}">
-         <Border Style="{StaticResource IconTile}" Width="42" Height="42" Margin="0,0,0,10">
-          <ui:Glyph Kind="transfer" Width="22" Height="22"/>
-         </Border>
-         <TextBlock Text="还没有传输" FontWeight="SemiBold" FontSize="14" HorizontalAlignment="Center"/>
-         <TextBlock Text="发送或接收文件后，进度会显示在这里。" Style="{StaticResource Low}" Margin="0,5,0,0" HorizontalAlignment="Center"/>
-        </StackPanel>
-        <ItemsControl ItemsSource="{Binding Transfers}" Visibility="{Binding HasTransfers, Converter={StaticResource Visible}}" Margin="3">
-         <ItemsControl.ItemTemplate><DataTemplate>
-          <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1" Padding="12,10">
-           <Grid>
-            <Grid.ColumnDefinitions><ColumnDefinition Width="44"/><ColumnDefinition Width="2*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-            <Border Style="{StaticResource IconTile}" Width="34" Height="34" HorizontalAlignment="Left">
-             <ui:Glyph Kind="{Binding DirectionIcon}"/>
-            </Border>
-            <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,12,0">
-             <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Name}" FontWeight="SemiBold" FontSize="13"/>
-             <TextBlock Text="{Binding Subline}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Subline}" Style="{StaticResource Low}" FontSize="12" Margin="0,3,0,0"/>
-            </StackPanel>
-            <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="0,0,12,0">
-             <DockPanel Margin="0,0,0,5"><TextBlock DockPanel.Dock="Right" Text="{Binding ProgressLabel}" Style="{StaticResource Low}" FontSize="11"/>
-              <TextBlock Text="{Binding State}" Style="{StaticResource Low}" FontSize="12" TextTrimming="CharacterEllipsis"/></DockPanel>
-             <ProgressBar Value="{Binding Percent, Mode=OneWay}" Maximum="100"/>
-            </StackPanel>
-            <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
-             <Button ui:Glyph.Icon="close" Content="取消" Click="CancelOne" Tag="{Binding Id}" Visibility="{Binding Active, Converter={StaticResource Visible}}"/>
-             <Button ui:Glyph.Icon="history" Content="继续 / 重试" Click="RetryOne" Tag="{Binding Id}" Visibility="{Binding CanRetry, Converter={StaticResource Visible}}"/>
-             <Button ui:Glyph.Icon="folder" Content="显示文件" Click="LocateOne" Tag="{Binding Local}" Visibility="{Binding CanOpen, Converter={StaticResource Visible}}"/>
-            </StackPanel>
-           </Grid>
-          </Border>
-         </DataTemplate></ItemsControl.ItemTemplate>
-        </ItemsControl>
-       </Grid>
-      </Border>
-     </StackPanel>
+      <ContentControl x:Name="BrowserActivity" Margin="0,14,0,0"/>
      </StackPanel>
      <ContentControl x:Name="OtherPage" Visibility="Collapsed"/>
     </StackPanel>

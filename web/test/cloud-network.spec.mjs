@@ -20,9 +20,9 @@ test("Online pairing explains Cloudflare access and offers offline pairing on ti
     await page.screenshot({path:info.outputPath("cloud-network.png")});
     await request;
     await page.clock.fastForward(12_010);
-    await expect(page.locator("#pair-error")).toHaveText(/Cloudflare.*超时.*开启代理.*离线配对/);
+    await expect(page.locator("#pair-message")).toHaveText(/Cloudflare.*超时.*开启代理.*离线配对/);
     release();
-    await page.locator("#manual-open").click();
+    await page.locator("#try-offline").click();
     await expect(page.locator("#manual-output")).toHaveValue(/#invite=/,{timeout:12000});
     await expect(message).not.toContainText("Cloudflare");
   } finally { release(); }

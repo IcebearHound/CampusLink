@@ -1,6 +1,5 @@
-import { cp, mkdir } from "node:fs/promises";
-await mkdir("site", { recursive: true });
-await cp("public", "site", { recursive: true });
-await mkdir("site/vendor", { recursive: true });
-await cp("node_modules/jsqr/dist/jsQR.js", "site/vendor/jsQR.js");
-await cp("node_modules/jsqr/LICENSE", "site/vendor/jsQR-LICENSE");
+import { cp, rm } from "node:fs/promises";
+
+const site = new URL("site/", import.meta.url);
+await rm(site, { recursive: true, force: true });
+await cp(new URL("public/", import.meta.url), site, { recursive: true });

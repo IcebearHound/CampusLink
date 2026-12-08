@@ -7,11 +7,7 @@ internal static class BrowserSmoke
 {
     internal static async Task TestCodeRoutingAsync(CancellationToken token)
     {
-        int legacyCalls=0;
-        var legacy=new Device("旧版","fixture","2001:db8::1",48620);
-        Task<Device> Fallback(CancellationToken _) { legacyCalls++; return Task.FromResult(legacy); }
-
-        async Task<(BrowserPairTicket? Ticket, Device? Legacy)> WithStatus(string code,string json,bool allow)
+        async Task<BrowserPairTicket> WithStatus(string code,string json)
         {
             var socket=new TcpListener(IPAddress.Loopback,0);
             socket.Start();
@@ -21,30 +17,30 @@ internal static class BrowserSmoke
                 using var stream=client.GetStream();
                 using var reader=new StreamReader(stream,Encoding.ASCII,leaveOpen:true);
                 string? line;
+                if(await reader.ReadLineAsync(token)!="POST /api/web/join HTTP/1.1")
+                    throw new IOException("Pairing codes must use the WebRTC signaling endpoint.");
                 while((line=await reader.ReadLineAsync(token)) is { Length:>0 }) {}
                 var body=Encoding.UTF8.GetBytes(json);
                 var headers=Encoding.ASCII.GetBytes($"HTTP/1.1 {code}\r\nContent-Type: application/json\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n");
                 await stream.WriteAsync(headers,token);
                 await stream.WriteAsync(body,token);
             },token);
-            try { return await new BrowserPairing(root).MatchCodeAsync("验证端","0123ABCD",allow ? Fallback : null,token); }
+            try { return await new BrowserPairing(root).JoinAsync("验证端","0123ABCD",token); }
             finally { socket.Stop(); await respond; }
         }
 
-        var modern=await WithStatus("200 OK","""{"code":"0123ABCD","key":"fixture","expires":90000}""",true);
-        var old=await WithStatus("404 Not Found","""{"error":"配对码不存在"}""",true);
-        if(modern.Ticket?.Code!="0123ABCD" || modern.Legacy is not null || old.Legacy!=legacy || old.Ticket is not null || legacyCalls!=1)
-            throw new IOException("Automatic mode selection for typed codes failed.");
-        foreach(var (status,allow) in new[] { ("404 Not Found",false),("409 Conflict",true),("503 Unavailable",true) })
+        var ticket=await WithStatus("200 OK", """{"code":"0123ABCD","key":"fixture","expires":90000}""");
+        if(ticket.Code!="0123ABCD") throw new IOException("Pairing service returned an unexpected code.");
+        foreach(string status in new[] { "404 Not Found","409 Conflict","503 Unavailable" })
         {
             try
             {
-                await WithStatus(status,"""{"error":"配对不可用"}""",allow);
-                throw new InvalidOperationException("Unexpected fallback for "+status);
+                await WithStatus(status, """{"error":"配对不可用"}""");
+                throw new InvalidOperationException("Unexpected success for "+status);
             }
-            catch(IOException) when(legacyCalls==1) { }
+            catch(IOException ex) when(ex.Message=="配对不可用") { }
         }
-        Console.WriteLine("PASS explicit links never fall back; typed codes use legacy only when the universal room is missing");
+        Console.WriteLine("PASS codes use only WebRTC signaling, including expired and unavailable rooms");
     }
 
     private static TaskCompletionSource<BrowserIncoming> Receive(BrowserTransfers service, Func<BrowserIncoming,Task>? beforeAccept = null)

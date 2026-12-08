@@ -3,7 +3,7 @@ namespace CampusLink.App;
 internal sealed class CacheLocations(RelayState state)
 {
     private readonly string defaultParent = Path.Combine(state.DataDirectory, "Cache");
-    private readonly string prefix = "CampusLink-" + state.LocalPin[..12];
+    private readonly string prefix = "CampusLink-" + state.CacheKey;
     private volatile string? fileParent = state.Options.FileCacheFolder;
     private volatile string? clipboardParent = state.Options.ClipboardCacheFolder;
 

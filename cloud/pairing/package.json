@@ -8,6 +8,7 @@
     "deploy": "npm run build && wrangler deploy",
     "test": "node --test smoke.test.mjs"
   },
-  "dependencies": { "jsqr": "1.4.0" },
-  "devDependencies": { "wrangler": "4.171.1" }
+  "devDependencies": {
+    "wrangler": "4.171.1"
+  }
 }

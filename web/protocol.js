@@ -15,8 +15,6 @@ export function pairingTarget(value, base) {
   if (input.length > 46000) throw new Error("内容太长，请只粘贴一条配对链接或配对码。");
   const code = input.toUpperCase().replace(/[\s-]/g,"").replace(/O/g,"0").replace(/[IL]/g,"1");
   if (codePattern.test(code)) return { code };
-  if (/campuslink:\/\/|^CL1\||\/pair\/#/i.test(input))
-    throw new Error("这是旧版 Windows 专用邀请。请让对方在「设备」中创建新的配对。");
   const matches = Array.from(input.matchAll(/(?:^|[^a-z0-9:/%?=+._@-])(https?:\/\/[^\s<>()\[\]{}"'“”‘’〈〉《》，。；！？、]+)/gi),m=>m[1]);
   if (matches.length !== 1) throw new Error("请输入 8 位配对码，或粘贴一条完整的 CampusLink 链接。");
   const url = new URL(matches[0].replace(/[.,;]+$/,""));

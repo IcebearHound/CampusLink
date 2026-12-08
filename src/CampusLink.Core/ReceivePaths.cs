@@ -32,20 +32,6 @@ public static class ReceivePaths
         return dir;
     }
 
-    public static string Staged(string root, string pin, Guid id, string hash)
-    {
-        if (!Invitation.IsPin(pin) || !Invitation.IsPin(hash) || id == Guid.Empty) throw new IOException("文件身份无效。");
-        root = Path.GetFullPath(root);
-        CheckChain(root);
-        string dir = Path.Combine(root, Staging);
-        RejectLink(dir);
-        Directory.CreateDirectory(dir);
-        RejectLink(dir);
-        string file = Path.Combine(dir, $"{pin[..32]}-{id:N}-{hash}.partial");
-        RejectLink(file);
-        return file;
-    }
-
     public static void CheckChain(string path)
     {
         for (var current = new DirectoryInfo(Path.GetFullPath(path)); current is not null; current = current.Parent)

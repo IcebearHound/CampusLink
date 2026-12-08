@@ -2,7 +2,7 @@ import { test, expect, devices } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import { unzipSync } from "fflate";
 
-async function connect(a,b) {
+async function connect(a,b,info) {
   await a.locator("#create").click();
   await expect(a.locator("#ticket-code")).toHaveText(/^[A-Z0-9]{8}$/,{timeout:15000});
   const code = await a.locator("#ticket-code").innerText();
@@ -10,14 +10,18 @@ async function connect(a,b) {
   await a.evaluate(() => Object.defineProperty(navigator,"clipboard",{configurable:true,value:{
     writeText:() => Promise.reject(new Error("Clipboard permission denied"))
   }}));
+  await a.locator("#pair-dialog").screenshot({path:info.outputPath("cloud-invite.png")});
   await a.locator("#copy-ticket").click();
   await expect(a.locator("#ticket-link")).toBeVisible();
   await expect(a.locator("#ticket-link")).toHaveValue(new URL("./#code=" + code,a.url()).href);
   await b.goto("./");
-  await b.locator("#code").fill(await a.locator("#ticket-link").inputValue());
   await b.locator("#name").fill("接收设备");
+  await b.locator("#join-open").click();
+  await b.locator("#code").fill(await a.locator("#ticket-link").inputValue());
   await b.locator("#join").click();
+  await expect(b.locator("#pair-message")).toContainText("等待对方允许连接",{timeout:12000});
   await expect(a.locator("#pair-message")).toContainText("接收设备",{timeout:12000});
+  await a.locator("#pair-dialog").screenshot({path:info.outputPath("approve.png")});
   await a.locator("#approve").click();
   await expect(a.locator("#connection")).toHaveText(/直连$/,{timeout:35000});
   await expect(b.locator("#connection")).toHaveText(/直连$/,{timeout:35000});
@@ -36,7 +40,7 @@ test("Cloud pair, two-way verified transfers, clipboard, folder, mobile layout",
     await a.screenshot({path:info.outputPath("desktop.png"),fullPage:true});
     await b.screenshot({path:info.outputPath("mobile.png"),fullPage:true});
     await a.locator("#name").fill("发送设备");
-    await connect(a,b);
+    await connect(a,b,info);
     const payload = Buffer.alloc(701000, 37);
     await a.locator("#files").setInputFiles({name:"跨设备.bin",mimeType:"application/octet-stream",buffer:payload});
     const received = b.getByRole("listitem").filter({hasText:"跨设备.bin"});
@@ -96,6 +100,10 @@ test("Cloud pair, two-way verified transfers, clipboard, folder, mobile layout",
     expect(Buffer.from(zip["demo/nested/note.txt"]).toString()).toBe("hello");
 
     await b.locator("#stop").click();
+    await b.locator("#keep-connected").click();
+    await expect(b.locator("#connection")).toHaveText(/直连$/);
+    await b.locator("#stop").click();
+    await b.locator("#disconnect").click();
     await expect(a.locator("#connection")).toHaveText("未连接",{timeout:15000});
   } finally { await a.close(); await b.close(); }
 });
@@ -104,12 +112,12 @@ test("Dark appearance uses the generated mark in the header", async ({page}, inf
   await page.emulateMedia({colorScheme:"dark"});
   await page.goto("./");
   await expect(page.locator("body")).toHaveCSS("background-color","rgb(29, 23, 40)");
-  await expect(page.locator("#join")).toHaveCSS("background-color","rgb(255, 186, 118)");
+  await expect(page.locator("#create .tile")).toHaveCSS("background-color","rgb(255, 186, 118)");
   expect(await page.locator(".brand img").evaluate(img => img.complete && img.naturalWidth === 192)).toBe(true);
   await page.screenshot({path:info.outputPath("dark.png"),fullPage:true});
 });
 
-test("Manual invitations connect without signaling", async ({browser,baseURL}) => {
+test("Manual invitations connect without signaling", async ({browser,baseURL}, info) => {
   const a = await browser.newPage({baseURL});
   const b = await browser.newPage({baseURL});
   try {
@@ -117,10 +125,15 @@ test("Manual invitations connect without signaling", async ({browser,baseURL}) =
     await a.locator("#manual-open").click();
     const wire = a.locator("#manual-output");
     await expect(wire).toHaveValue(/#invite=/,{timeout:12000});
+    await a.locator("#pair-dialog").screenshot({path:info.outputPath("offline-offer.png")});
     await b.goto("./");
+    await b.locator("#join-open").click();
     await b.locator("#code").fill("发你的邀请：[" + "配对](" + await wire.inputValue() + ")");
     await b.locator("#join").click();
     await expect(b.locator("#manual-output")).toHaveValue(/#invite=/,{timeout:12000});
+    await a.locator("#manual-input").fill(await wire.inputValue());
+    await a.locator("#manual-apply").click();
+    await expect(a.locator("#dialog-error")).toContainText("应答链接");
     await a.locator("#manual-input").fill(await b.locator("#manual-output").inputValue());
     await a.locator("#manual-apply").click();
     await expect(a.locator("#connection")).toHaveText(/直连$/,{timeout:35000});
@@ -150,6 +163,7 @@ test("Desktop link import uses the existing workspace and protects the active pa
     await receive(host,workspace + "#code=0123ABCD");
     await expect(host.locator("#code")).toHaveValue("0123ABCD");
 
+    await host.locator("#close-pair").click();
     await host.locator("#manual-open").click();
     await expect(host.locator("#manual-output")).toHaveValue(/#invite=/,{timeout:12000});
     await peer.goto(await host.locator("#manual-output").inputValue());
@@ -166,6 +180,37 @@ test("Desktop link import uses the existing workspace and protects the active pa
     await expect(host.locator("#pair-error")).toContainText("请先结束当前配对或连接");
     await expect(host.locator("#connection")).toHaveText(/直连$/);
     await host.locator("#stop").click();
+    await host.locator("#disconnect").click();
     expect(await host.evaluate(() => window.desktopMessages.at(-1))).toBe("campuslink:idle");
   } finally { await host.close(); await peer.close(); }
+});
+
+test("A scanned invitation opens the join dialog; rejection and Escape return to pairing", async ({browser,baseURL}, info) => {
+  const host = await browser.newPage({baseURL,colorScheme:"dark"});
+  const mobile = await browser.newPage({baseURL,...devices["iPhone 13"],defaultBrowserType:undefined,colorScheme:"dark"});
+  try {
+    await host.goto("./");
+    await host.locator("#create").click();
+    const code = host.locator("#ticket-code");
+    await expect(code).toHaveText(/^[A-Z0-9]{8}$/,{timeout:15000});
+    await expect(host.locator("#ticket-time")).toHaveText(/剩余 [0-5]:\d{2}/);
+    await host.locator("#pair-dialog").screenshot({path:info.outputPath("dark-invite.png")});
+    await mobile.goto(new URL("#code="+await code.innerText(),baseURL).href);
+    await expect(mobile.getByRole("dialog",{name:"加入配对"})).toBeVisible();
+    await expect(mobile.locator("#target-hint")).toContainText("确认来源");
+    await expect(mobile).not.toHaveURL(/#code=/);
+    await mobile.locator("#pair-dialog").screenshot({path:info.outputPath("mobile-join.png")});
+    await mobile.locator("#join").click();
+    await expect(host.getByRole("dialog",{name:"允许此设备连接？"})).toBeVisible({timeout:12000});
+    await host.locator("#deny").click();
+    await expect(mobile.getByRole("dialog",{name:"配对未完成"})).toContainText("对方拒绝了配对",{timeout:12000});
+    await mobile.keyboard.press("Escape");
+    await expect(mobile.locator("#pair-dialog")).not.toBeVisible();
+    await expect(mobile.locator("#join-open")).toBeVisible();
+    await mobile.locator("#join-open").click();
+    await mobile.locator("#code").fill("CL1|fixture");
+    await mobile.keyboard.press("Enter");
+    await expect(mobile.locator("#dialog-error")).toContainText("8 位配对码");
+    await expect(mobile.getByRole("dialog",{name:"加入配对"})).toBeVisible();
+  } finally { await host.close(); await mobile.close(); }
 });

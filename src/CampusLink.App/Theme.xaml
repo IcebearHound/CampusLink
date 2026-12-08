@@ -36,10 +36,10 @@
   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
    <Border x:Name="Surface" Padding="{TemplateBinding Padding}" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
     BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="8" SnapsToDevicePixels="True">
-    <StackPanel Orientation="Horizontal" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center">
-     <ui:Glyph x:Name="ButtonIcon" Kind="{TemplateBinding ui:Glyph.Icon}" Width="16" Height="16" Margin="0,0,7,0"/>
+    <DockPanel HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center">
+     <ui:Glyph DockPanel.Dock="Left" x:Name="ButtonIcon" Kind="{TemplateBinding ui:Glyph.Icon}" Width="16" Height="16" Margin="0,0,7,0"/>
      <ContentPresenter VerticalAlignment="Center" RecognizesAccessKey="True"/>
-    </StackPanel>
+    </DockPanel>
    </Border>
    <ControlTemplate.Triggers>
     <Trigger Property="ui:Glyph.Icon" Value="{x:Null}"><Setter TargetName="ButtonIcon" Property="Visibility" Value="Collapsed"/></Trigger>

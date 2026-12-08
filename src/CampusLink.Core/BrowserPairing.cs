@@ -21,17 +21,6 @@ public sealed class BrowserPairing(Uri origin)
     public Task<BrowserPairTicket> JoinAsync(string name, string code, CancellationToken token) =>
         Post<BrowserPairTicket>("join",new {name,code},token);
 
-    public async Task<(BrowserPairTicket? Ticket, Device? Legacy)> MatchCodeAsync(string name,string code,
-        Func<CancellationToken,Task<Device>>? legacyMatcher,CancellationToken token)
-    {
-        try { return (await JoinAsync(name,code,token).ConfigureAwait(false),null); }
-        // An explicit universal link has no fallback. A claimed room, refusal or
-        // service failure must never try a second device using the same digits.
-        catch (BrowserCodeNotFound) when (legacyMatcher is not null)
-        {
-            return (null,await legacyMatcher(token).ConfigureAwait(false));
-        }
-    }
     public Task<BrowserPairStatus> StatusAsync(BrowserPairTicket ticket,CancellationToken token) =>
         Post<BrowserPairStatus>("status",new {ticket.Code,ticket.Key},token);
     public Task<BrowserPairStatus> DecideAsync(BrowserPairTicket ticket,bool allow,CancellationToken token) =>

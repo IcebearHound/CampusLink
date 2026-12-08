@@ -40,7 +40,7 @@ public partial class App : Application
                 { MessageBox.Show("CampusLink 已在运行，可从系统托盘打开。", "CampusLink"); Shutdown(); return; }
             }
             profile = new Profile(sandbox);
-            state = new RelayState(profile, Dispatcher);
+            state = new RelayState(profile);
             ApplyAppearance();
             state.PropertyChanged += ThemeChanged;
             SystemEvents.UserPreferenceChanged += SystemAppearanceChanged;
@@ -54,7 +54,7 @@ public partial class App : Application
             if (!e.Args.Contains("--tray")) main.Show();
             else
             {
-                // Create the HWND and clipboard listener even when the window starts hidden.
+                // Initialize the main window handle for tray activation.
                 _ = new System.Windows.Interop.WindowInteropHelper(main).EnsureHandle();
             }
             if (state.Options.WidgetShown && !e.Args.Contains("--tray")) ShowWidget();
@@ -67,7 +67,7 @@ public partial class App : Application
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException or System.Text.Json.JsonException)
         {
-            MessageBox.Show("本地设置或设备身份无法读取。请备份本地 CampusLink 配置，再重新启动。\n" + ex.GetType().Name,
+            MessageBox.Show("本地设置无法读取。请备份本地 CampusLink 配置，再重新启动。\n" + ex.GetType().Name,
                 "CampusLink 无法启动", MessageBoxButton.OK, MessageBoxImage.Warning);
             Shutdown(1);
         }
@@ -101,11 +101,11 @@ public partial class App : Application
 
     internal bool RestartForUpdate(PreparedUpdate prepared)
     {
-        if (Quitting || state is null || profile is null || state.HasActive || main?.WebSessionBusy == true) return false;
+        if (Quitting || state is null || profile is null || main?.WebSessionBusy == true) return false;
         Maintenance.Start(prepared, profile.IsDefault ? null : profile.Root);
         Quitting = true;
         state.Options.LastUpdateCheck = DateTimeOffset.UtcNow;
-        state.Shutdown();
+        state.Save();
         Dispatcher.BeginInvoke(new Action(() => Shutdown()));
         return true;
     }
@@ -258,11 +258,11 @@ public partial class App : Application
     {
         if (Quitting) return;
         bool webBusy = main?.WebSessionBusy == true;
-        if ((state?.HasActive == true || webBusy) && main?.Prompt("退出 CampusLink？",
-            webBusy ? "正在进行的配对或传输会中断。跨平台工作台的当前会话将结束。" : "正在传输的文件会中断。接收端保留尚未完成的数据。",
-            [("继续传输", 0), ("退出", 1)]) != 1) return;
+        if (webBusy && main?.Prompt("退出 CampusLink？",
+            "正在进行的配对或传输会中断，当前会话将结束。",
+            [("留在工作台", 0), ("退出", 1)]) != 1) return;
         Quitting = true;
-        state?.Shutdown();
+        state?.Save();
         Dispatcher.BeginInvoke(new Action(() => Shutdown()));
     }
 
@@ -276,7 +276,6 @@ public partial class App : Application
         }
         shortcuts?.Dispose();
         if (tray is not null) { tray.Visible = false; tray.Icon?.Dispose(); tray.Dispose(); }
-        profile?.Identity.Dispose();
         if (ownsInstance) instance?.ReleaseMutex();
         instance?.Dispose();
         base.OnExit(e);
