@@ -57,17 +57,18 @@ for (const mode of ["cloud","manual","join"]) test("Windows native WebRTC with C
       await page.locator("#join").click();
     } else if(mode==="manual") {
       const link=new URL(await native.wait("LINK "));
+      expect(link.hash).toMatch(/^#invite=z1\./);
       await page.goto(new URL(link.hash,baseURL).href);
       await expect(page.locator("#target-hint")).toContainText("Windows 原生测试");
       await page.locator("#join").click();
-      await expect(page.locator("#manual-output")).toHaveValue(/#invite=/,{timeout:12000});
+      await expect(page.locator("#manual-output")).toHaveValue(/#invite=z1\./,{timeout:12000});
       const reply=new URL(await page.locator("#manual-output").inputValue());
       native.answer("https://icebearhound.github.io/CampusLink/"+reply.hash);
     } else {
       await native.wait("WAIT");
       await page.goto("./");
       await page.locator("#manual-open").click();
-      await expect(page.locator("#manual-output")).toHaveValue(/#invite=/,{timeout:12000});
+      await expect(page.locator("#manual-output")).toHaveValue(/#invite=z1\./,{timeout:12000});
       const offer=new URL(await page.locator("#manual-output").inputValue());
       native.answer("https://icebearhound.github.io/CampusLink/"+offer.hash);
       await page.locator("#manual-input").fill(await native.wait("LINK "));

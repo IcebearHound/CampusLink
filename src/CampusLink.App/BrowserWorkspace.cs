@@ -292,7 +292,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
             current.Manual=new(1,"offer",Guid.NewGuid(),BrowserInvitation.NameFor(device.Text),
                 DateTimeOffset.UtcNow.AddMinutes(5).ToUnixTimeMilliseconds(),sdp);
             current.Lifetime.CancelAfter(TimeSpan.FromMinutes(5));
-            ShowOffline(current.Manual.Link(),true);
+            ShowOffline(current.Manual,true);
             _=ExpireManual(current);
         }
         catch(Exception ex) when(Expected(ex))
@@ -353,7 +353,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
             current.Rtc.RemoteDescription(invite.Sdp,true);
             var answer=await current.Rtc.LocalDescriptionAsync(false,token);
             token.ThrowIfCancellationRequested();
-            ShowOffline((invite with { Type="answer",Name=BrowserInvitation.NameFor(device.Text),Sdp=answer }).Link(),false,invite.Name);
+            ShowOffline(invite with { Type="answer",Name=BrowserInvitation.NameFor(device.Text),Sdp=answer },false,invite.Name);
             await Connect(current,invite.Name,left);
         }
         catch(Exception ex) when(Expected(ex)) { failure=Message(ex); }

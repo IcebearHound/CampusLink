@@ -180,15 +180,20 @@ test("Manual invitations connect without signaling", async ({browser,baseURL}, i
   const b = await browser.newPage({baseURL});
   try {
     await a.goto("./");
+    await a.evaluate(() => Object.defineProperty(navigator,"clipboard",{value:{
+      writeText:async value => { window.copiedOfflineLink = value; }
+    }}));
     await a.locator("#manual-open").click();
     const wire = a.locator("#manual-output");
-    await expect(wire).toHaveValue(/#invite=/,{timeout:12000});
+    await expect(wire).toHaveValue(/#invite=z1\./,{timeout:12000});
+    await a.locator("#copy-manual-compat").click();
+    await expect.poll(() => a.evaluate(() => window.copiedOfflineLink)).toMatch(/#invite=%7B/);
     await a.locator("#pair-dialog").screenshot({path:info.outputPath("offline-offer.png")});
     await b.goto("./");
     await b.locator("#join-open").click();
     await b.locator("#code").fill("发你的邀请：[" + "配对](" + await wire.inputValue() + ")");
     await b.locator("#join").click();
-    await expect(b.locator("#manual-output")).toHaveValue(/#invite=/,{timeout:12000});
+    await expect(b.locator("#manual-output")).toHaveValue(/#invite=z1\./,{timeout:12000});
     await a.locator("#manual-input").fill(await wire.inputValue());
     await a.locator("#manual-apply").click();
     await expect(a.locator("#dialog-error")).toContainText("应答链接");

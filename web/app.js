@@ -3,7 +3,7 @@ import { setupWebInstall } from "./install.js";
 import { icon } from "./icons.js";
 import { Pairing } from "./pairing.js";
 import { pairingScanner } from "./qr-scanner.js";
-import { cleanName, codePattern, maxFile, packFolder, pairingTarget, parseInvite } from "./protocol.js";
+import { cleanName, codePattern, inviteUrl, maxFile, packFolder, pairingTarget, parseInvite } from "./protocol.js";
 import { droppedFiles, listFiles, localPath, removeFile, saveFile } from "./workspace.js";
 import { bytes, Transfers } from "./transfers.js";
 import { clipboardPanel } from "./clipboard-panel.js";
@@ -30,7 +30,7 @@ const workState = () => {
   clipboard.changed();
 };
 const dialog = $("pair-dialog");
-let scene = "", ticketTimer, opener;
+let scene = "", ticketTimer, opener, manualLink = "";
 let offlineAttempt = false;
 const dialogParts = ["join-form","ticket","ticket-link-field","approval","manual","disconnect-actions","failure-actions","pair-progress","dialog-foot","cloud-alternative"];
 const feedback = message => text("pair-feedback",message);
@@ -44,6 +44,7 @@ function renderPair(next, title, message, icon, parts = []) {
     $("ticket-link").value = "";
   }
   if (next !== "offline-host" && next !== "offline-guest") {
+    manualLink = "";
     $("manual-output").value = $("manual-input").value = "";
     hidden("manual-output",true);
   }
@@ -63,6 +64,7 @@ function renderPair(next, title, message, icon, parts = []) {
 function closePair() {
   clearInterval(ticketTimer);
   scene = "";
+  manualLink = "";
   $("code").value = $("manual-output").value = $("manual-input").value = $("ticket-link").value = "";
   $("qr").removeAttribute("src");
   targetHint("");
@@ -138,12 +140,12 @@ const pairing = new Pairing({
     renderPair(host ? "offline-host" : "offline-guest",host ? "离线配对" : "发送离线应答",
       host ? "无需配对服务。交换邀请和应答即可直连，链接 5 分钟内有效。" : "来自「" + name + "」的邀请。保持此弹窗打开，等待直连。",
       "link",["manual","dialog-foot"]);
-    $("manual-output").value = link;
+    $("manual-output").value = manualLink = link;
     hidden("manual-output",true);
     hidden("manual-form",!host);
     text("manual-number",host ? "1" : "2");
     text("manual-output-label",host ? "把邀请发给对方" : "把应答发回对方");
-    text("manual-output-help",host ? "请对方在 CampusLink 中打开邀请，并把应答发回来。" : "请对方把应答粘贴到原来的离线配对弹窗。");
+    text("manual-output-help",host ? "请对方在 CampusLink 中打开邀请，并把应答发回来。" : "你只需把应答发回，由邀请方粘贴并连接。");
     text("copy-manual-label",host ? "复制邀请链接" : "复制应答链接");
   },
   connected(name) {
@@ -350,8 +352,8 @@ async function copyPair(value, field, label) {
     if (field.id === "ticket-link") {
       text("copy-label","手动复制" + label);
       hidden("ticket-link-field",false);
-      field.value = value;
     } else field.hidden = false;
+    field.value = value;
     field.focus(); field.select();
     feedback("浏览器未允许自动复制，请复制已选中的内容。");
   }
@@ -360,7 +362,12 @@ handle("paste-target",() => pasteInto("code"));
 handle("paste-answer",() => pasteInto("manual-input"));
 handle("copy-code",() => copyPair($("ticket-code").textContent,$("ticket-link"),"配对码"));
 handle("copy-ticket",() => copyPair(ticketLink,$("ticket-link"),"配对链接"));
-handle("copy-manual",() => copyPair($("manual-output").value,$("manual-output"),scene === "offline-host" ? "邀请链接" : "应答链接"));
+handle("copy-manual",() => copyPair(manualLink,$("manual-output"),scene === "offline-host" ? "邀请链接" : "应答链接"));
+handle("copy-manual-compat",() => {
+  const invite = parseInvite(manualLink);
+  if (!invite) throw new Error("离线链接已过期，请重新创建。");
+  return copyPair(inviteUrl(manualLink, invite, true),$("manual-output"),"兼容链接");
+});
 
 function workspaceFeedback(id, kind, title, detail) {
   const panel = $(id);

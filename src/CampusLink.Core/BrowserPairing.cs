@@ -1,5 +1,8 @@
+using System.Buffers.Text;
+using System.IO.Compression;
 using System.Net.Http.Json;
 using System.Net;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
@@ -57,21 +60,48 @@ public sealed record BrowserInvitation([property: JsonPropertyName("v")] int Ver
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) {
         Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
-    public string Link() => WebInvitationLink.Workspace + "#invite=" + Uri.EscapeDataString(JsonSerializer.Serialize(this,Json));
+    private const int MaxPackedJson = 48_000;
+
+    public string Link(bool compatible = false)
+    {
+        var json = JsonSerializer.Serialize(this, Json);
+        var plain = "#invite=" + Uri.EscapeDataString(json);
+        if (compatible || Encoding.UTF8.GetByteCount(json) > MaxPackedJson)
+            return WebInvitationLink.Workspace + plain;
+        using var packed = new MemoryStream();
+        using (var zip = new ZLibStream(packed, CompressionLevel.SmallestSize, leaveOpen: true))
+            zip.Write(Encoding.UTF8.GetBytes(json));
+        var compact = WebInvitationLink.PackedPrefix + Base64Url.EncodeToString(packed.GetBuffer().AsSpan(0, (int)packed.Length));
+        return WebInvitationLink.Workspace + (compact.Length < plain.Length ? compact : plain);
+    }
 
     public static BrowserInvitation Parse(Uri uri)
     {
-        if (!uri.Fragment.StartsWith("#invite=",StringComparison.Ordinal)) throw new FormatException("需要一条手动邀请或应答链接。");
+        var fragment = uri.Fragment;
+        if (!fragment.StartsWith("#invite=",StringComparison.Ordinal) || fragment.Length > WebInvitationLink.MaxInviteFragment)
+            throw new FormatException("需要一条有效的手动邀请或应答链接。");
         try
         {
-            var v = JsonSerializer.Deserialize<BrowserInvitation>(Uri.UnescapeDataString(uri.Fragment[8..]),Json);
+            var v = fragment.StartsWith(WebInvitationLink.PackedPrefix,StringComparison.Ordinal)
+                ? Unpack(fragment)
+                : JsonSerializer.Deserialize<BrowserInvitation>(Uri.UnescapeDataString(fragment[8..]),Json);
             var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             if (v is { Version:1, Type:"offer" or "answer", Name.Length:>0 and <=48 } &&
                 v.Id != Guid.Empty && v.Expires >= now && v.Expires <= now + 600000 &&
                 v.Name == NameFor(v.Name) && WebInvitationLink.IsDataDescription(v.Sdp)) return v;
         }
-        catch (JsonException) { }
+        catch (Exception ex) when (ex is JsonException or FormatException or InvalidDataException) { }
         throw new FormatException("邀请无效或已过期，请重新发送。");
+    }
+
+    private static BrowserInvitation? Unpack(string fragment)
+    {
+        if (!WebInvitationLink.IsPacked(fragment)) return null;
+        using var input = new MemoryStream(Base64Url.DecodeFromChars(fragment.AsSpan(WebInvitationLink.PackedPrefix.Length)));
+        using var zip = new ZLibStream(input, CompressionMode.Decompress);
+        var decoded = new byte[MaxPackedJson + 1];
+        var bytes = zip.ReadAtLeast(decoded, decoded.Length, false);
+        return bytes < decoded.Length ? JsonSerializer.Deserialize<BrowserInvitation>(decoded.AsSpan(0, bytes), Json) : null;
     }
 
     public static string NameFor(string value)

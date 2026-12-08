@@ -1,3 +1,4 @@
+using CampusLink.Core;
 using CampusLink.UI;
 using System.Runtime.InteropServices;
 using System.Windows.Automation;
@@ -273,17 +274,20 @@ internal sealed partial class BrowserWorkspace
         Refresh();
     }
 
-    private void ShowOffline(string link,bool host,string? name=null)
+    private void ShowOffline(BrowserInvitation invite,bool host,string? name=null)
     {
         Status(host?"等待对方发回应答。":"等待对方使用应答建立直连。");
         var body=Present("offline",host?"离线配对":"发送离线应答",
             host?"无需配对服务。交换邀请和应答即可直连，链接 5 分钟内有效。":$"来自「{name}」的邀请。保持此弹窗打开，等待直连。","link");
         Step(body,host?"1":"2",host?"把邀请发给对方":"把应答发回对方");
-        Caption(body,host?"请对方打开邀请，并把应答发回来。":"请对方把应答粘贴到原来的离线配对弹窗。");
+        Caption(body,host?"请对方打开邀请，并把应答发回来。":"你只需把应答发回，由邀请方粘贴并连接。");
         string kind=host?"邀请链接":"应答链接";
         var copyRow=Actions(body);
         var fallback=CopyField(body);
+        var link=invite.Link();
         DialogButton(copyRow,"复制"+kind,"copy",()=>CopyInvite(link,kind,fallback),!host);
+        DialogButton(copyRow,"复制兼容链接","",()=>CopyInvite(invite.Link(compatible:true),"兼容链接",fallback))
+            .ToolTip="对方用旧版 CampusLink 读不了短链接时使用。";
         if(host)
         {
             Step(body,"2","收到对方的应答后，粘贴到这里");

@@ -6,11 +6,16 @@ namespace CampusLink.Core;
 public static class WebInvitationLink
 {
     public const string Workspace = "https://icebearhound.github.io/CampusLink/";
+    internal const string PackedPrefix = "#invite=z1.";
+    internal const int MaxInviteFragment = 45_000;
     private const int MaxLength = 46_000;
     private static readonly Regex Links = new(
         """(?<![a-z0-9:/%?=+._@-])https://icebearhound\.github\.io/CampusLink/#(?:code|invite)=[^\s<>()\[\]{}"'“”‘’〈〉《》，。；！？、]+""",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex Code = new("^#code=[0-9A-HJKMNP-TV-Z]{8}$", RegexOptions.CultureInvariant);
+    private static readonly Regex Packed = new(@"\A#invite=z1\.[A-Za-z0-9_-]+\z", RegexOptions.CultureInvariant);
+
+    internal static bool IsPacked(string fragment) => fragment.Length <= MaxInviteFragment && Packed.IsMatch(fragment);
 
     public static bool MayContainInvite(string text) =>
         text.Contains(Workspace + "#code=", StringComparison.OrdinalIgnoreCase) ||
@@ -36,9 +41,9 @@ public static class WebInvitationLink
         if (!Uri.TryCreate(match, UriKind.Absolute, out var uri) || !IsWorkspace(uri) || uri.Query.Length != 0)
             throw new FormatException(invalid);
         var fragment = uri.Fragment;
-        if (!Code.IsMatch(fragment) &&
+        if (!Code.IsMatch(fragment) && !IsPacked(fragment) &&
             !(fragment.StartsWith("#invite=%7B", StringComparison.OrdinalIgnoreCase) &&
-              fragment.EndsWith("%7D", StringComparison.OrdinalIgnoreCase) && fragment.Length <= 45_000 &&
+              fragment.EndsWith("%7D", StringComparison.OrdinalIgnoreCase) && fragment.Length <= MaxInviteFragment &&
               fragment.Count(c => c == '#') == 1))
             throw new FormatException(invalid);
         return new Uri(Workspace + fragment);

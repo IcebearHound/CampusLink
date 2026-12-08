@@ -1,6 +1,6 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
-import { Zip, ZipPassThrough } from "fflate";
+import { Unzlib, Zip, ZipPassThrough, zlibSync } from "fflate";
 
 export const MiB = 1024 * 1024;
 export const maxFile = 1024 * MiB;
@@ -115,16 +115,56 @@ export function description(type, sdp) {
   return { type, sdp };
 }
 
-export function inviteUrl(base, invite) {
+const packedPrefix = "z1.";
+const maxInviteJson = 48000;
+const utf8 = new TextEncoder();
+const text = new TextDecoder("utf-8",{fatal:true});
+const toUrlBase64 = bytes => btoa(String.fromCharCode(...bytes)).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
+
+export function inviteUrl(base, invite, compatible = false) {
   const url = new URL(base);
-  url.hash = "invite=" + encodeURIComponent(JSON.stringify(invite));
+  const json = JSON.stringify(invite);
+  let value = encodeURIComponent(json);
+  if (!compatible) {
+    const bytes = utf8.encode(json);
+    if (bytes.length <= maxInviteJson) {
+      const packed = packedPrefix + toUrlBase64(zlibSync(bytes,{level:9}));
+      if (packed.length < value.length) value = packed;
+    }
+  }
+  url.hash = "invite=" + value;
   return url.href;
 }
+
+function unpackInvitation(value) {
+  if (!/^[A-Za-z0-9_-]+$/.test(value)) throw new Error("Invalid invitation encoding");
+  const input = Uint8Array.from(atob(value.replace(/-/g,"+").replace(/_/g,"/")), c => c.charCodeAt(0));
+  if (input.length < 6) throw new Error("Incomplete invitation");
+  const output = new Uint8Array(maxInviteJson);
+  let length = 0;
+  const zip = new Unzlib(chunk => {
+    if (chunk.length > output.length - length) throw new Error("Invitation is too large");
+    output.set(chunk,length);
+    length += chunk.length;
+  });
+  // Feed small chunks so a malformed compressed invite cannot allocate a large expansion.
+  for (let i=0; i<input.length; i+=128) zip.push(input.subarray(i,i+128),i+128>=input.length);
+  // The streaming decoder does not check the zlib Adler-32 footer.
+  let a = 1, b = 0;
+  for (let i=0; i<length; i++) {
+    a = (a + output[i]) % 65521;
+    b = (b + a) % 65521;
+  }
+  if (new DataView(input.buffer).getUint32(input.length-4) !== b*65536+a) throw new Error("Incomplete invitation");
+  return text.decode(output.subarray(0,length));
+}
+
 export function parseInvite(value) {
   try {
     const hash = new URL(value.trim()).hash;
     if (!hash.startsWith("#invite=") || hash.length > 45000) return null;
-    const v = JSON.parse(decodeURIComponent(hash.slice(8)));
+    const payload = hash.slice(8);
+    const v = JSON.parse(payload.startsWith(packedPrefix) ? unpackInvitation(payload.slice(packedPrefix.length)) : decodeURIComponent(payload));
     if (v.v !== 1 || v.expires < Date.now() || v.expires > Date.now() + 10 * 60_000 ||
         !Number.isSafeInteger(v.expires) || typeof v.name !== "string" || !v.name || v.name !== cleanName(v.name) ||
         !idPattern.test(v.id)) return null;

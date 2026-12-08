@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
+import { deflateSync } from "node:zlib";
 import { addressFamily, description, fileName, hashBlob, inviteUrl, pairingTarget, parseInvite, scannedPairingTarget, windowBytes } from "../protocol.js";
 import { Transfers } from "../transfers.js";
 import { ClipboardLink } from "../clipboard-link.js";
@@ -68,6 +69,27 @@ test("link preserves SDP, validates expiry and does not classify hidden IP addre
   assert.equal(addressFamily("2001:db8::1","2001:db8::2"),"IPv6");
   assert.equal(addressFamily("192.0.2.4","192.0.2.9"),"IPv4");
   assert.equal(addressFamily("some-device.local","2001:db8::2"),"");
+});
+
+test("compact offline links preserve candidates and remain compatible with legacy invitations", () => {
+  const data = {v:1,id:crypto.randomUUID(),name:"可复制的邀请",type:"answer",expires:Date.now()+300000,
+    sdp:sdp+Array.from({length:5},(_,i) => `a=candidate:${i} 1 udp 2122260223 2001:db8::${i+1} 52224 typ host\r\n`).join("")};
+  const base = "https://icebearhound.github.io/CampusLink/";
+  const compact = inviteUrl(base,data);
+  const compatible = inviteUrl(base,data,true);
+  assert.match(compact,/#invite=z1\.[A-Za-z0-9_-]+$/);
+  assert.match(compatible,/#invite=%7B/);
+  assert.ok(compact.length < compatible.length * 0.75);
+  assert.deepEqual(parseInvite(compact),data);
+  assert.deepEqual(parseInvite(compatible),data);
+  assert.throws(() => scannedPairingTarget(compact,base),/离线应答/);
+  const offer = { ...data, type:"offer" };
+  assert.deepEqual(scannedPairingTarget(inviteUrl(base,offer),base).invite,offer);
+  const packed = deflateSync(JSON.stringify(data));
+  assert.deepEqual(parseInvite(base + "#invite=z1." + packed.toString("base64url")),data);
+  packed[packed.length-1] ^= 1;
+  assert.equal(parseInvite(base + "#invite=z1." + packed.toString("base64url")),null);
+  assert.equal(parseInvite(base + "#invite=z1." + deflateSync(" ".repeat(48000) + JSON.stringify(data)).toString("base64url")),null);
 });
 
 test("streaming hash includes a final short chunk and empty files", async () => {

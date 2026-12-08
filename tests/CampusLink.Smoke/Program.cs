@@ -1,4 +1,6 @@
+using System.Buffers.Text;
 using System.IO.Compression;
+using System.Text;
 using System.Text.Json;
 using CampusLink.Core;
 
@@ -42,6 +44,11 @@ static void TestPairingInputs()
         PairingTarget.Parse($"发给你：[配对]({url})") is { Link.Fragment:"#code=0123ABCD" } &&
         BrowserInvitation.Parse(PairingTarget.Parse(reply).Link!)==(offer with { Type="answer" }),
         "one WebRTC pairing field accepts short codes, chat links and offline replies");
+    var compatible=offer.Link(compatible:true);
+    Check(offer.Link().Contains("#invite=z1.",StringComparison.Ordinal) && offer.Link().Length < compatible.Length &&
+        BrowserInvitation.Parse(PairingTarget.Parse(compatible).Link!)==offer &&
+        BrowserInvitation.Parse(PairingTarget.Parse($"邀请：[{offer.Link()}]。").Link!)==offer,
+        "compact invitations are shorter and legacy-style invitations are still readable");
     foreach(string input in new[] {
         "CL1|fixture", "campuslink://pair/fixture", "https://example.test/pair/#fixture",
         "https://icebearhound.github.io.evil.example/CampusLink/#code=0123ABCD",
@@ -55,6 +62,14 @@ static void TestPairingInputs()
     try { _=BrowserInvitation.Parse(PairingTarget.Parse(expired).Link!); throw new InvalidOperationException("Expired invite accepted."); }
     catch(FormatException) { }
     Console.WriteLine("PASS expired offline invitation rejected before connection");
+    var json=Uri.UnescapeDataString(new Uri(compatible).Fragment[8..]);
+    using var oversize=new MemoryStream();
+    using(var zip=new ZLibStream(oversize,CompressionLevel.Fastest,true))
+        zip.Write(Encoding.UTF8.GetBytes(new string(' ',48000) + json));
+    var expanded=new Uri(WebInvitationLink.Workspace+"#invite=z1."+Base64Url.EncodeToString(oversize.ToArray()));
+    try { _=BrowserInvitation.Parse(expanded); throw new InvalidOperationException("Oversize invitation accepted."); }
+    catch(FormatException) { }
+    Console.WriteLine("PASS compact invitation decompression is bounded");
 }
 
 static async Task TestUpdatesAsync(string sandbox, CancellationToken ct)

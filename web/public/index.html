@@ -183,7 +183,10 @@
     <div class="dialog-actions" id="approval" hidden><button type="button" id="deny">拒绝</button><button type="button" id="approve" class="primary"><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>允许连接</button></div>
     <section id="manual" hidden aria-label="交换离线邀请">
       <div class="manual-step"><span class="step-number" id="manual-number">1</span><div><strong id="manual-output-label"></strong><p id="manual-output-help"></p></div></div>
-      <button type="button" id="copy-manual"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span id="copy-manual-label"></span></button>
+      <div class="dialog-actions">
+        <button type="button" id="copy-manual"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span id="copy-manual-label"></span></button>
+        <button type="button" id="copy-manual-compat" class="flat" title="对方用旧版 CampusLink 读不了短链接时使用">复制兼容链接</button>
+      </div>
       <textarea id="manual-output" rows="2" aria-label="要手动复制的链接" readonly hidden></textarea>
       <form id="manual-form">
         <div class="manual-step"><span class="step-number">2</span><label for="manual-input">收到对方的应答后，粘贴到这里</label></div>
