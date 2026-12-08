@@ -1,6 +1,6 @@
 # CampusLink
 
-**在手机和电脑之间，直接传文件和剪贴板。** 两台 Windows 电脑也能发起远程协助。 网页端和 Windows App 使用同一套配对方式，通过加密的 WebRTC 直连。
+**在手机和电脑之间，直接传文件和剪贴板。** 网页和 Windows App 通过加密的 WebRTC 直连。两台 Windows 电脑也能离线发现彼此，并在配对后发起远程协助。
 
 [打开网页端](https://icebearhound.github.io/CampusLink/) · [下载 Windows x64 安装版或便携版](https://github.com/IcebearHound/CampusLink/releases/latest) · [网页版用法](docs/WEB.md) · [安装与发布](docs/INSTALL.md)
 
@@ -9,6 +9,12 @@
 1. 两台设备分别打开[传输工作台](https://icebearhound.github.io/CampusLink/)或 Windows App 的 **配对设备**。
 2. 一端点 **创建配对**。另一端可在手机网页点 **扫码加入**，或点 **加入配对** 输入 8 位配对码、粘贴链接。发起方核对设备名称，在弹窗中点 **允许连接**。
 3. 连不上 Cloudflare 时可选 **离线配对**。两端都用新版 Windows App 且 IPv6 可达时，只需分享一次邀请，发起方核对设备后允许连接；否则按提示手动交换应答。文件仍在设备之间直传。
+
+## Windows 附近配对：没有外网也能用
+
+两台电脑更新到 v1.4.0，接入同一 Wi-Fi 或热点。在 **配对设备 → 附近配对**，一端点 **让对方找到我**，另一端点 **查找设备** 并选择对应编号。直接核对两台屏幕上的验证码；仅在一致时两边都点 **一致，允许连接**。
+
+蓝牙辅助发现，不传输文件；配对和传输仍需要两台电脑在同一 IPv4 局域网内互通。不要求公网 IPv6、互联网或代理。手机网页与旧版 App 继续使用配对码或离线链接。[查不到附近设备怎么办？](docs/NETWORK_SETUP.md#找不到附近的电脑)
 
 ## Windows 可信设备重连
 

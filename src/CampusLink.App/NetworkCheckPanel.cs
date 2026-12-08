@@ -22,7 +22,7 @@ internal sealed class NetworkCheckPanel : StackPanel
     {
         this.diagnostics = diagnostics;
         this.sessionBusy = sessionBusy;
-        (v6Mark, v6Detail) = Row("IPv6 直连", "必检", "link");
+        (v6Mark, v6Detail) = Row("IPv6 直连", "公网", "link");
         (cloudMark, cloudDetail) = Row("Cloudflare 配对服务", "提醒", "qr");
         progress = new() { Visibility = Visibility.Collapsed, Margin = new(0, 0, 0, 6) };
         AutomationProperties.SetName(progress, "正在检测网络");

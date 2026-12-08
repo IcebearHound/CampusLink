@@ -53,10 +53,11 @@ internal sealed partial class BrowserWorkspace : IDisposable
     public string Channel => room is null ? channel : "WebRTC · " + ReadyRoomPeers.Count() + " 台已直连";
     public string Detail => room is null ? detail : roomNotice.Text;
 
-    private sealed class Attempt(bool host)
+    private sealed class Attempt(bool host,bool nearby)
     {
         private BrowserRtc? rtc;
-        public BrowserRtc Rtc => rtc ??= new BrowserRtc(host,desktopEnabled:true);
+        public BrowserRtc Rtc => rtc ??= new BrowserRtc(host,useStun:!nearby,desktopEnabled:true);
+        public bool Nearby => nearby;
         public void DisposeRtc() => rtc?.Dispose();
         public CancellationTokenSource Lifetime { get; } = new(TimeSpan.FromMinutes(5));
         public BrowserInvitation? Manual;
@@ -244,11 +245,11 @@ internal sealed partial class BrowserWorkspace : IDisposable
     private static string CloudFailure(string reason) =>
         reason + "请开启代理或切换到中国大陆以外的网络后重试。也可改用「离线配对」。";
 
-    private Attempt Begin(bool host,bool cloud=false,bool knownConnection=false)
+    private Attempt Begin(bool host,bool cloud=false,bool knownConnection=false,bool nearby=false)
     {
         if(SessionBusy) throw new InvalidOperationException("请先结束当前配对或连接。");
         if (!knownConnection) { CancelRecovery(); knownNotice.Text=""; }
-        var current=new Attempt(host);
+        var current=new Attempt(host,nearby);
         attempt=current;
         if (!knownConnection) Progress(cloud?CloudNetworkHint:"正在准备连接…",cloud);
         return current;
@@ -568,7 +569,8 @@ internal sealed partial class BrowserWorkspace : IDisposable
             else if(failure is not null)
             {
                 Status(failure);
-                ShowFailure(failure,current.Offline?"offline":dialogScene);
+                if (current.Nearby) ShowNearbyOptions(failure);
+                else ShowFailure(failure,current.Offline?"offline":dialogScene);
             }
             Refresh();
         }

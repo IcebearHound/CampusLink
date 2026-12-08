@@ -1,0 +1,149 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using CampusLink.App;
+using CampusLink.Core;
+
+internal static class NearbyUiProbe
+{
+    private sealed class Fixture(string? output) : App
+    {
+        protected override async void OnStartup(StartupEventArgs e)
+        {
+            try
+            {
+                using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                await Exercise(output,timeout.Token);
+                Shutdown(0);
+            }
+            catch (Exception ex) { Console.Error.WriteLine(ex); Shutdown(1); }
+        }
+    }
+
+    internal static int Run(string? output)
+    {
+        var app=new Fixture(output) { ShutdownMode=ShutdownMode.OnExplicitShutdown };
+        foreach (string resource in new[] {"Palettes/Light.xaml","Theme.xaml"})
+            app.Resources.MergedDictionaries.Add(new ResourceDictionary {Source=new($"pack://application:,,,/CampusLink;component/{resource}")});
+        return app.Run();
+    }
+
+    private static async Task Exercise(string? output,CancellationToken token)
+    {
+        var root=Directory.CreateTempSubdirectory("campuslink-nearby-ui-");
+        var profile=new Profile(root.FullName);
+        profile.Settings.ShowWorkspaceInThisPc=false;
+        var main=new MainWindow(new RelayState(profile),new Uri("http://127.0.0.1:1/"));
+        try
+        {
+            main.Show();
+            main.UpdateLayout();
+            Click(main,"先继续，稍后检查");
+            main.UpdateLayout();
+            Click(main,"附近配对");
+            var options=await Dialog("让对方找到我");
+            if (!Buttons(options).Any(b=>Name(b)=="改用离线链接")) throw new IOException("Missing offline-link fallback.");
+            if (output is not null) Directory.CreateDirectory(output);
+            await Capture(options,"nearby-options.png");
+
+            Click(options,"让对方找到我");
+            var advertise=await ByText("等待附近的电脑");
+            await Task.Delay(1250,token);
+            var radioStatus=await WaitForText(advertise,t=>t.StartsWith("局域网和蓝牙发现") || t.StartsWith("正在局域网广播"));
+            Check(Find<TextBlock>(advertise).Any(t=>t.Text.Length==6 && t.Text.All(char.IsAsciiDigit)),
+                "advertising UI displays a temporary device number");
+            await Capture(advertise,"nearby-visible.png");
+            Console.WriteLine("HOST "+radioStatus);
+            Click(advertise,"取消配对");
+            await Until(()=>!main.WebSessionBusy,"advertiser cancellation");
+
+            Click(main,"附近配对");
+            Click(await Dialog("查找设备"),"查找设备");
+            var scan=await Dialog("请求连接");
+            Check(!Buttons(scan).Single(b=>Name(b)=="请求连接").IsEnabled,
+                "without a selected device, the scanner cannot start a connection");
+            await Capture(scan,"nearby-search.png");
+            Click(scan,"取消配对");
+            await Until(()=>!main.WebSessionBusy,"scanner cancellation");
+
+            using var check=new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            try { await NearbyDiscovery.ScanAsync(NearbySubnet.Available(),_=>{},check.Token); }
+            catch(OperationCanceledException) when(check.IsCancellationRequested) { }
+            Check(!main.DeviceConnected,"offline onboarding, nearby entry, broadcast and scan cancellation, and link fallback");
+        }
+        finally
+        {
+            profile.Settings.TrayOnClose=false;
+            main.Close();
+        }
+
+        Task<Window> Dialog(string button) => WindowMatching(w=>Buttons(w).Any(b=>Name(b)==button),button);
+        Task<Window> ByText(string heading) => WindowMatching(w=>Find<TextBlock>(w).Any(t=>t.Text==heading),heading);
+        async Task<Window> WindowMatching(Func<Window,bool> match,string reason)
+        {
+            Window? result=null;
+            await Until(()=> (result=Application.Current.Windows.OfType<Window>()
+                .FirstOrDefault(w=>w.Owner==main && w.IsVisible && match(w))) is not null,reason);
+            return result!;
+        }
+        async Task<string> WaitForText(Window window,Func<string,bool> match)
+        {
+            await Until(()=>Find<TextBlock>(window).Any(t=>match(t.Text)),"host LAN or BLE status");
+            return Find<TextBlock>(window).Select(t=>t.Text).First(match);
+        }
+        async Task Until(Func<bool> condition,string reason)
+        {
+            using var step=CancellationTokenSource.CreateLinkedTokenSource(token);
+            step.CancelAfter(TimeSpan.FromSeconds(5));
+            try { while (!condition()) await Task.Delay(30,step.Token); }
+            catch(OperationCanceledException) { throw new IOException("Timed out waiting for "+reason); }
+        }
+        async Task Capture(Window window,string name)
+        {
+            if (output is null) return;
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            var surface=(FrameworkElement)window.Content;
+            var rect=new Rect(new Size(surface.ActualWidth,surface.ActualHeight));
+            var frame=new DrawingVisual();
+            using (var drawing=frame.RenderOpen())
+            {
+                drawing.DrawRectangle(window.Background,null,rect);
+                drawing.DrawRectangle(new VisualBrush(surface),null,rect);
+            }
+            var bitmap=new RenderTargetBitmap((int)rect.Width,(int)rect.Height,96,96,PixelFormats.Pbgra32);
+            bitmap.Render(frame);
+            var png=new PngBitmapEncoder();
+            png.Frames.Add(BitmapFrame.Create(bitmap));
+            using var file=File.Create(Path.Combine(output,name));
+            png.Save(file);
+        }
+    }
+
+    private static void Click(DependencyObject scope,string label)
+    {
+        var button=Buttons(scope).Single(b=>Name(b)==label);
+        if (!button.IsEnabled) throw new IOException("Disabled button: "+label);
+        button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+    }
+    private static string Name(Button b) => AutomationProperties.GetName(b) is { Length:>0 } name ? name : b.Content?.ToString() ?? "";
+    private static System.Collections.Generic.IEnumerable<Button> Buttons(DependencyObject scope) => Find<Button>(scope).Where(b=>b.IsVisible);
+    private static System.Collections.Generic.IEnumerable<T> Find<T>(DependencyObject root) where T:DependencyObject
+    {
+        if (root is T item) yield return item;
+        for (int i=0;i<VisualTreeHelper.GetChildrenCount(root);i++)
+            foreach (var child in Find<T>(VisualTreeHelper.GetChild(root,i))) yield return child;
+    }
+    private static void Check(bool condition,string name)
+    {
+        if (!condition) throw new IOException(name);
+        Console.WriteLine("PASS "+name);
+    }
+}
