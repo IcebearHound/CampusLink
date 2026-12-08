@@ -60,5 +60,13 @@ test("invite and approval don't wait for mobile candidates; late ICE opens both 
     await expect(a.locator("#connection")).toHaveText(/直连$/);
     await b.locator("#files").setInputFiles({name:"迟到地址.txt",mimeType:"text/plain",buffer:Buffer.from("direct")});
     await expect(a.locator("#workspace-files")).toContainText("迟到地址.txt");
+    await b.locator("#last-pair-debug").click();
+    const report = JSON.parse(await b.locator("#diagnostics-report").inputValue());
+    expect(report.outcome).toBe("connected");
+    expect(report.stats).toBeDefined();
+    expect(report.timeline).toEqual(expect.arrayContaining([
+      expect.objectContaining({step:"handshake",value:"hello-sent"}),
+      expect.objectContaining({step:"handshake",value:"hello-accepted"})
+    ]));
   } finally { await Promise.all([a.close(),b.close()]); }
 });

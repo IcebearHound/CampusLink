@@ -1,4 +1,5 @@
 import { addressFamily, cleanName, codePattern, description, inviteUrl, parseInvite } from "./protocol.js";
+import { PairingDiagnostics } from "./pairing-diagnostics.js";
 
 const production = "https://campuslink-pairing.campuslink-pairing.workers.dev";
 const origin = location.hostname === "localhost" || location.hostname === "127.0.0.1" ? location.origin : production;
@@ -7,7 +8,7 @@ const cloudFailure = reason => reason + "请开启代理或切换到中国大陆
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const pageUrl = () => new URL("./", location.href);
 
-async function api(action, body, signal) {
+async function api(action, body, signal, observed) {
   let response;
   try {
     response = await fetch(origin + "/api/web/" + action, {
@@ -15,14 +16,32 @@ async function api(action, body, signal) {
       method:"POST", headers:{"Content-Type":"text/plain;charset=UTF-8"}, body:JSON.stringify(body), signal,
       credentials:"omit", referrerPolicy:"no-referrer"
     });
-  } catch { throw new Error(cloudFailure("无法访问 Cloudflare 配对服务。")); }
+  } catch {
+    observed?.(signal.aborted ? "aborted" : "fetch-error");
+    throw new Error(cloudFailure("无法访问 Cloudflare 配对服务。"));
+  }
   const result = await response.json().catch(() => null);
+  observed?.(response.ok && !result ? "invalid-json" : response.status);
   if (!response.ok || !result) throw new Error(result?.error || cloudFailure("Cloudflare 配对服务不可用。"));
   return result;
 }
 
-async function startDescription(pc, type) {
-  await pc.setLocalDescription(await (type === "offer" ? pc.createOffer() : pc.createAnswer()));
+async function startDescription(p, type) {
+  const offer = type === "offer";
+  const local = await p.debug.stage("create-" + type, () => offer ? p.pc.createOffer() : p.pc.createAnswer());
+  await p.debug.stage("set-local-" + type, () => p.pc.setLocalDescription(local));
+}
+
+async function setRemote(p, type, sdp) {
+  await p.debug.stage("set-remote-" + type, () => {
+    const remote = description(type,sdp);
+    p.debug.sdp("remoteSdp",remote.sdp);
+    return p.pc.setRemoteDescription(remote);
+  });
+  if (p.controller.signal.aborted) return;
+  const sample = () => { void p.debug.sample(p.pc); };
+  sample();
+  p.diagnosticTimer ??= setInterval(sample,2000);
 }
 
 const hasCandidate = sdp => /^a=candidate:/m.test(sdp ?? "");
@@ -49,16 +68,32 @@ export class Pairing {
   constructor(views, onChannel) { this.ui = views; this.onChannel = onChannel; }
   begin(mode, name, cloud = false) {
     if (this.active) throw new Error("请先结束当前连接。");
-    if (!window.RTCPeerConnection || !crypto.randomUUID) throw new Error("请使用支持 WebRTC 的新版浏览器打开 HTTPS 页面。");
-    const p = { mode, name: cleanName(name) || "我的设备", controller: new AbortController() };
+    const debug = this.lastDiagnostics = new PairingDiagnostics(mode);
+    this.ui.diagnostics();
+    if (!window.RTCPeerConnection || !crypto.randomUUID) {
+      debug.outcome = "rtc-unavailable";
+      debug.finishedMs = debug.ms();
+      throw new Error("请使用支持 WebRTC 的新版浏览器打开 HTTPS 页面。");
+    }
+    const p = { mode, name: cleanName(name) || "我的设备", controller: new AbortController(), debug };
     this.active = p;
+    document.addEventListener("visibilitychange",() => {
+      debug.event("visibility",document.hidden ? "background" : "foreground");
+    },{signal:p.controller.signal});
     this.ui.live(cloud ? cloudNetworkHint : "准备连接…", cloud);
     return p;
   }
-  finish(p, message = "", connected = false) {
+  finish(p, message = "", connected = false, reason = message ? "error" : "canceled") {
     if (this.active !== p) return;
     this.active = null;
     clearTimeout(p.timeout);
+    clearInterval(p.diagnosticTimer);
+    p.debug.outcome = reason;
+    p.debug.finishedMs = p.debug.ms();
+    if (p.pc) {
+      p.debug.rtcState(p.pc);
+      void p.debug.sample(p.pc);
+    }
     p.controller.abort();
     p.pc?.close();
     if (p.ticket) this.clearTicket(p);
@@ -72,13 +107,28 @@ export class Pairing {
     const t = setTimeout(() => ctrl.abort(), 5000);
     void api("cancel", ticket, ctrl.signal).catch(() => {}).finally(() => clearTimeout(t));
   }
-  stop() { if (this.active) this.finish(this.active, "", this.active.connected); }
+  stop() {
+    const p = this.active;
+    if (p) this.finish(p,"",p.connected,p.connected ? "disconnected" : "canceled");
+  }
   setup(p, host) {
     if (this.active !== p) throw new Error("配对已取消。");
     // STUN supplies public ICE candidates; no TURN server and no media tracks.
-    const pc = p.pc = new RTCPeerConnection({iceServers:[{urls:[
-      "stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"
-    ]}]});
+    let pc;
+    try {
+      pc = p.pc = new RTCPeerConnection({iceServers:[{urls:[
+        "stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"
+      ]}]});
+    } catch (e) {
+      p.debug.failure("rtc-create",e);
+      throw e;
+    }
+    const observe = () => { if (this.active === p) p.debug.rtcState(pc); };
+    observe();
+    for (const type of ["signalingstatechange","icegatheringstatechange","iceconnectionstatechange","connectionstatechange"])
+      pc.addEventListener(type,observe);
+    pc.addEventListener("icecandidate",({candidate}) => p.debug.candidate("found",candidate));
+    pc.addEventListener("icecandidateerror",event => p.debug.stunError(event));
     if (p.mode === "host" || p.mode === "join") {
       p.localCandidates = [];
       pc.onicecandidate = ({candidate:c}) => {
@@ -90,20 +140,25 @@ export class Pairing {
     const attach = channel => {
       if (channel.label !== "campuslink.v1" || p.channel) { channel.close(); return; }
       p.channel = channel;
+      p.debug.event("data-channel",channel.readyState === "open" ? "already-open" : "attached");
+      channel.addEventListener("open",() => p.debug.event("data-channel","open"),{once:true});
+      channel.addEventListener("error",() => p.debug.event("data-channel","error"));
       channel.binaryType = "arraybuffer";
-      channel.onclose = () => this.finish(p, "连接已断开。重新配对后可继续未完成的传输。", p.connected);
+      channel.onclose = () => this.finish(p, "连接已断开。重新配对后可继续未完成的传输。", p.connected, "data-channel-closed");
       // Register the protocol's message handler as soon as the channel exists;
       // the remote channel may already be open when WebKit delivers datachannel.
-      this.onChannel(channel, p.peerName);
+      this.onChannel(channel, step => p.debug.event("handshake",step));
     };
-    if (host) attach(pc.createDataChannel("campuslink.v1"));
-    else pc.ondatachannel = event => attach(event.channel);
+    if (host) {
+      try { attach(pc.createDataChannel("campuslink.v1")); }
+      catch (e) { p.debug.failure("data-channel-create",e); throw e; }
+    } else pc.ondatachannel = event => attach(event.channel);
     pc.onconnectionstatechange = () => {
-      if (pc.connectionState === "failed") this.finish(p, "无法直连，请让两台设备接入同一个 Wi‑Fi 后重试。", p.connected);
+      if (pc.connectionState === "failed") this.finish(p, "无法直连，请让两台设备接入同一个 Wi‑Fi 后重试。", p.connected, "peer-failed");
     };
     pc.oniceconnectionstatechange = () => {
       if (pc.iceConnectionState === "failed")
-        this.finish(p, "无法直连，请让两台设备接入同一个 Wi‑Fi 后重试。", p.connected);
+        this.finish(p, "无法直连，请让两台设备接入同一个 Wi‑Fi 后重试。", p.connected, "ice-failed");
       if (p.connected) void this.reportPath(p);
     };
     return pc;
@@ -113,6 +168,10 @@ export class Pairing {
     if (!p || p.channel?.readyState !== "open") return;
     p.connected = true;
     clearTimeout(p.timeout);
+    clearInterval(p.diagnosticTimer);
+    p.debug.event("handshake","hello-accepted");
+    p.debug.outcome = "connected";
+    void p.debug.sample(p.pc);
     p.controller.abort();
     if (p.mode === "host") this.clearTicket(p);
     else p.ticket = null;
@@ -138,14 +197,25 @@ export class Pairing {
   connecting(p) {
     if (p.connecting) return;
     p.connecting = true;
+    p.debug.event("connect-start");
     this.ui.live("正在建立加密直连…");
-    p.timeout = setTimeout(() => this.finish(p, "连接超时，请检查网络，再创建配对码。"), 30000);
+    p.timeout = setTimeout(() => this.finish(p, "连接超时，请检查网络，再创建配对码。",false,"connect-timeout"), 30000);
   }
   async request(p, route, fields) {
+    const started = p.debug.ms();
+    let timedOut = false;
     const timeout = setTimeout(() => {
-      if (!p.connected) this.finish(p, cloudFailure("Cloudflare 配对服务响应超时。"));
+      if (!p.connected) {
+        timedOut = true;
+        p.debug.request(route,"timeout",p.debug.ms()-started);
+        this.finish(p, cloudFailure("Cloudflare 配对服务响应超时。"),false,"api-timeout");
+      }
     }, 12000);
-    try { return await api(route, { ...p.ticket, ...fields }, p.controller.signal); }
+    try {
+      return await api(route, { ...p.ticket, ...fields }, p.controller.signal,result => {
+        if (!timedOut && result !== "aborted") p.debug.request(route,result,p.debug.ms()-started);
+      });
+    }
     finally { clearTimeout(timeout); }
   }
   async cloud(mode, name, code) {
@@ -154,7 +224,8 @@ export class Pairing {
     try {
       const host = mode === "host";
       if (host) {
-        p.offer = startDescription(this.setup(p, true), "offer");
+        this.setup(p,true);
+        p.offer = startDescription(p,"offer");
         void p.offer.catch(e => this.finish(p, e.message));
       }
       const result = await this.request(p, host ? "create" : "join", {name:p.name, trickle:true, ...(host ? {} : {code})});
@@ -169,20 +240,23 @@ export class Pairing {
       while (this.active === p && !p.connected) {
         const status = await this.request(p, "status", {after});
         if (this.active !== p || p.connected) return;
+        p.debug.phase(status.phase);
         p.peerName = status.name;
-        if (status.phase === "denied") { this.finish(p, "对方拒绝了配对。"); return; }
+        if (status.phase === "denied") { this.finish(p, "对方拒绝了配对。",false,"denied"); return; }
         if (host && status.phase === "requested" && !p.deciding) {
           p.trickle = !!status.trickle;
+          p.debug.negotiation = p.trickle ? "trickle" : "full-sdp";
           this.ui.approve(p.peerName);
         }
         if (!host && status.phase === "approved" && !p.remoteSet) {
           p.trickle = !!status.trickle;
+          p.debug.negotiation = p.trickle ? "trickle" : "full-sdp";
           this.connecting(p);
-          const pc = this.setup(p, false);
-          await pc.setRemoteDescription(description("offer",status.sdp));
+          this.setup(p,false);
+          await setRemote(p,"offer",status.sdp);
           p.remoteSet = true;
           await this.applyCandidates(p, status);
-          await startDescription(pc, "answer");
+          await startDescription(p,"answer");
           const sdp = await this.signalingSdp(p, "answer");
           if (this.active !== p) return;
           await this.request(p, "answer", {sdp});
@@ -191,7 +265,7 @@ export class Pairing {
         }
         if (host && status.phase === "answered" && !p.remoteSet) {
           this.connecting(p);
-          await p.pc.setRemoteDescription(description("answer",status.sdp));
+          await setRemote(p,"answer",status.sdp);
           p.remoteSet = true;
           if (!p.trickle) return;
         }
@@ -206,6 +280,7 @@ export class Pairing {
     const p = this.active;
     if (!p || p.mode !== "host" || p.deciding) return;
     p.deciding = true;
+    p.debug.event("consent",allow ? "allowed" : "denied");
     if (allow) this.connecting(p);
     else this.ui.live("正在拒绝…");
     try {
@@ -217,14 +292,19 @@ export class Pairing {
       if (this.active !== p) return;
       await this.request(p, "decide", {allow,sdp});
       if (allow && p.trickle) this.publishCandidates(p);
-      if (!allow && this.active === p) { p.ticket = null; this.finish(p, "已拒绝配对。"); }
+      if (!allow && this.active === p) { p.ticket = null; this.finish(p, "已拒绝配对。",false,"denied"); }
     } catch (e) { if (!p.connected) this.finish(p, e.message); }
   }
   async signalingSdp(p, type) {
-    if (!p.trickle) return (await gatheredDescription(p.pc, type, p.controller.signal)).sdp;
+    if (!p.trickle) {
+      const {sdp} = await p.debug.stage("gather-" + type, () => gatheredDescription(p.pc,type,p.controller.signal));
+      p.debug.sdp("localSdp",sdp);
+      return sdp;
+    }
     const sdp = description(type, p.pc.localDescription?.sdp).sdp.replace(/^a=end-of-candidates\r?\n/gm, "");
     // Carry any ready candidates in the first SDP, without sending them twice.
     p.inDescription = new Set(sdp.split(/\r?\n/).filter(l => l.startsWith("a=candidate:")).map(l => l.slice(2)));
+    p.debug.sdp("localSdp",sdp);
     return sdp;
   }
   publishCandidates(p) {
@@ -237,7 +317,10 @@ export class Pairing {
     try {
       while (this.active === p && !p.connected && p.localCandidates.length) {
         const candidates = p.localCandidates.splice(0,12).filter(c => !p.inDescription.has(c.candidate));
-        if (candidates.length) await this.request(p, "candidates", {candidates});
+        if (candidates.length) {
+          await this.request(p, "candidates", {candidates});
+          for (const candidate of candidates) p.debug.candidate("published",candidate);
+        }
       }
     } catch (e) { if (!p.connected) this.finish(p, e.message); }
     finally { p.sending = false; }
@@ -247,7 +330,9 @@ export class Pairing {
     for (let i = p.remoteCount ?? 0; i < candidates.length && this.active === p && !p.connected; i++) {
       // A browser can reject an individual candidate (e.g. unsupported address
       // family). Other candidates may still provide a valid path.
+      p.debug.candidate("received",candidates[i]);
       try { await p.pc.addIceCandidate(candidates[i]); } catch (e) {
+        p.debug.reject(e);
         if (e.name !== "OperationError") throw e;
       }
       p.remoteCount = i + 1;
@@ -255,19 +340,21 @@ export class Pairing {
   }
   async manual(name, input = null) {
     const p = this.begin(input ? "manual-join" : "manual-host", name);
+    p.debug.negotiation = "offline";
     p.id = input?.id ?? crypto.randomUUID();
     p.expires = input?.expires ?? Date.now()+5*60_000;
     try {
-      const pc = this.setup(p, !input);
+      this.setup(p,!input);
       if (input) {
         p.peerName = input.name;
-        await pc.setRemoteDescription(description("offer",input.sdp));
+        await setRemote(p,"offer",input.sdp);
       }
       const type = input ? "answer" : "offer";
-      await startDescription(pc, type);
-      const local = await gatheredDescription(pc, type, p.controller.signal);
+      await startDescription(p,type);
+      const local = await p.debug.stage("gather-" + type, () => gatheredDescription(p.pc,type,p.controller.signal));
+      p.debug.sdp("localSdp",local.sdp);
       if (this.active !== p) return;
-      p.timeout = setTimeout(() => this.finish(p, "手动邀请已过期，请重新创建。"), Math.max(0,p.expires-Date.now()));
+      p.timeout = setTimeout(() => this.finish(p, "手动邀请已过期，请重新创建。",false,"expired"), Math.max(0,p.expires-Date.now()));
       this.ui.manual(p.mode, inviteUrl(pageUrl(), { ...local, v:1, id:p.id, name:p.name, expires:p.expires }), p.peerName);
     } catch(e) { this.finish(p,e.message); }
   }
@@ -280,7 +367,7 @@ export class Pairing {
     p.peerName = invite.name;
     clearTimeout(p.timeout);
     this.connecting(p);
-    try { await p.pc.setRemoteDescription(description("answer", invite.sdp)); }
+    try { await setRemote(p,"answer",invite.sdp); }
     catch (e) { this.finish(p,e.message); }
   }
 }

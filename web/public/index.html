@@ -72,6 +72,7 @@
           <button type="button" id="stop">断开连接</button>
         </div>
         <p id="pair-error" class="error" role="alert" hidden></p>
+        <button type="button" id="last-pair-debug" class="flat pairing-debug" aria-haspopup="dialog" hidden>查看上次配对诊断</button>
         <div id="incoming-alert" aria-live="polite"><a id="incoming-link" href="#activity-title" hidden>有待查看的剪贴板</a></div>
         <noscript><p class="error">传输需要启用 JavaScript。仍可<a href="#desktop-app">下载 Windows App</a>。</p></noscript>
       </section>
@@ -200,7 +201,20 @@
     <div id="failure-actions" class="dialog-actions" hidden><button type="button" id="try-offline">离线配对</button><button type="button" id="return-options" class="primary">返回</button></div>
     <p id="dialog-error" class="error" role="alert" hidden></p>
     <p id="pair-feedback" class="notice" role="status"></p>
+    <button type="button" id="pair-debug" class="flat pairing-debug" aria-haspopup="dialog" hidden>查看配对诊断</button>
     <div class="dialog-foot" id="dialog-foot" hidden><span><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>只向你信任的人分享邀请</span><button type="button" id="cancel-pair" class="flat">取消配对</button></div>
+  </dialog>
+  <dialog class="pair-modal" id="diagnostics-dialog" aria-labelledby="diagnostics-title" aria-describedby="diagnostics-intro">
+    <div class="dialog-head">
+      <span class="tile dialog-tile"><svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg></span>
+      <button type="button" class="flat icon-button" id="close-diagnostics" aria-label="关闭诊断报告"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+    </div>
+    <h2 id="diagnostics-title" tabindex="-1">配对诊断</h2>
+    <p id="diagnostics-intro" class="pair-message">报告只保留在当前页面，不会上传。它记录连接停在哪一步，不含 IP、配对码、设备名称或传输内容。刷新前请先复制。</p>
+    <label for="diagnostics-report" class="sr">诊断报告文本</label>
+    <textarea id="diagnostics-report" rows="8" readonly spellcheck="false" autocapitalize="off"></textarea>
+    <p id="diagnostics-feedback" class="notice" role="status"></p>
+    <div class="dialog-actions"><button type="button" id="copy-diagnostics" class="primary"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg>复制诊断报告</button></div>
   </dialog>
   <dialog class="pair-modal" id="scan-dialog" aria-labelledby="scan-title" aria-describedby="scan-intro">
     <div class="dialog-head">

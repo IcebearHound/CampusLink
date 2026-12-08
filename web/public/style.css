@@ -195,6 +195,8 @@ button .icon, .action-link .icon { width: 16px; height: 16px; }
 .dialog-foot > span, .ticket-time { display: flex; align-items: center; gap: 5px; }
 .dialog-foot .icon, .ticket-time .icon { width: 15px; height: 15px; flex: none; }
 .dialog-foot .flat { white-space: nowrap; }
+.pairing-debug { min-height: 44px; margin-top: 6px; color: var(--accent); }
+#diagnostics-report { display: block; width: 100%; font: .82rem/1.45 ui-monospace, monospace; }
 #ticket { display: grid; grid-template-columns: auto minmax(0,1fr); align-items: center; gap: 11px 18px; }
 .qr-frame { padding: 6px; border-radius: 11px; background: #fff; border: 1px solid var(--line); }
 #qr { display: block; }

@@ -38,6 +38,7 @@ function renderPair(next, title, message, icon, parts = []) {
   const changed = scene !== next;
   scene = next;
   for (const id of dialogParts) hidden(id,!parts.includes(id));
+  hidden("pair-debug",!["waiting","failure","offline-host","offline-guest"].includes(next));
   if (next !== "ticket") {
     clearInterval(ticketTimer);
     $("qr").removeAttribute("src");
@@ -96,6 +97,7 @@ const closeScanner = pairingScanner({
 });
 const pairing = new Pairing({
   live: pairLive,
+  diagnostics: () => hidden("last-pair-debug",false),
   reset(message, wasConnected) {
     tellDesktop("idle");
     connected = false;
@@ -166,7 +168,7 @@ const pairing = new Pairing({
   path(family) {
     status(family ? family + " 直连" : "已直连", true);
   }
-}, channel => transfers.attach(channel));
+}, (channel, traceHandshake) => transfers.attach(channel,traceHandshake));
 
 const workspace = new Map();
 const workspacePageSize = 60;
@@ -331,6 +333,35 @@ handle("cloud-offline",() => { pairing.stop(); return startOffline(); });
 handle("try-offline",startOffline);
 handle("return-options",closePair);
 handle("manual-form",e => { e.preventDefault(); return pairing.apply($("manual-input").value); },"submit");
+
+const diagnosticsDialog = $("diagnostics-dialog");
+function fillDiagnostics() {
+  const report = pairing.lastDiagnostics?.format(document.querySelector("footer .version").textContent.trim());
+  $("diagnostics-report").value = report ?? "";
+  return report;
+}
+function openDiagnostics() {
+  if (!fillDiagnostics() || diagnosticsDialog.open) return;
+  text("diagnostics-feedback","");
+  diagnosticsDialog.showModal();
+  $("diagnostics-title").focus();
+}
+handle("pair-debug",openDiagnostics);
+handle("last-pair-debug",openDiagnostics);
+handle("close-diagnostics",() => diagnosticsDialog.close());
+handle("copy-diagnostics",async () => {
+  const report = fillDiagnostics();
+  if (!report) return;
+  try {
+    await navigator.clipboard.writeText(report);
+    text("diagnostics-feedback","已复制。请把报告粘贴给支持人员。");
+  } catch {
+    const field = $("diagnostics-report");
+    field.focus();
+    field.setSelectionRange(0,field.value.length);
+    text("diagnostics-feedback","Safari 若未自动复制，请长按报告文本，选择「全选」和「复制」。");
+  }
+});
 
 async function pasteInto(id) {
   const field = $(id);

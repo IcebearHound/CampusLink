@@ -6,6 +6,42 @@ import { deflateSync } from "node:zlib";
 import { addressFamily, description, fileName, hashBlob, inviteUrl, pairingTarget, parseInvite, scannedPairingTarget, windowBytes } from "../protocol.js";
 import { Transfers } from "../transfers.js";
 import { ClipboardLink } from "../clipboard-link.js";
+import { PairingDiagnostics } from "../pairing-diagnostics.js";
+
+test("pairing diagnostics export useful categories without network addresses, tokens or session IDs", async () => {
+  const trace = new PairingDiagnostics("join",{
+    navigator:{userAgent:"Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) Version/18.6 Mobile/secret Safari/604.1",maxTouchPoints:5},
+    isSecureContext:true, document:{hidden:false}
+  });
+  trace.sdp("remoteSdp",[
+    "v=0","a=setup:actpass","a=ice-options:trickle","a=sctp-port:5000",
+    "a=ice-ufrag:private-ufrag","a=ice-pwd:private-ice-password","a=fingerprint:sha-256 PRIVATE-FINGERPRINT",
+    "a=candidate:1 1 udp 2000000 private-host.local 62211 typ host",
+    "a=candidate:2 1 UDP 1000000 2001:db8::bb2 62311 typ srflx raddr 192.0.2.81 rport 62211"
+  ].join("\r\n"));
+  trace.stunError({url:"stun:private-stun.example",address:"10.2.4.9",errorCode:701,errorText:"may contain a real address"});
+  trace.reject({name:"OperationError",message:"raw ICE or key"});
+  trace.phase("approved");
+  trace.request("status",200,421);
+  await trace.sample({signalingState:"stable",getStats:async () => new Map([
+    ["private-pair-id",{type:"candidate-pair",state:"succeeded",requestsSent:17,responsesReceived:4,
+      localCandidateId:"private-local-id",remoteCandidateId:"private-remote-id"}],
+    ["private-local-id",{type:"local-candidate",candidateType:"host",address:"10.2.4.9",port:60000,protocol:"udp"}],
+    ["private-remote-id",{type:"remote-candidate",candidateType:"srflx",address:"2001:db8::bb2",protocol:"udp"}],
+    ["private-transport-id",{type:"transport",dtlsState:"connected",selectedCandidatePairId:"private-pair-id"}]
+  ])});
+  const serialized = trace.format("v0.8.5"), report = JSON.parse(serialized);
+  assert.deepEqual(report.environment,{platform:"iOS/iPadOS",osVersion:"18.6",browser:"Safari",version:"18.6",
+    secure:true,standalone:false,initialVisibility:"foreground"});
+  assert.deepEqual(report.descriptions.remoteSdp,{dtlsRole:"actpass",trickle:true,sctpPort:true});
+  assert.deepEqual(report.candidates.remoteSdp,{"host/udp/mdns":1,"srflx/udp/ipv6-global":1});
+  assert.deepEqual(report.stunErrors,{"unspecified/701":1});
+  assert.deepEqual(report.rejected,{OperationError:1});
+  assert.deepEqual(report.stats.pairs,{succeeded:1});
+  assert.deepEqual(report.stats.selected,{local:"host/udp/ipv4-private",remote:"srflx/udp/ipv6-global"});
+  assert.equal(report.stats.responsesReceived,4);
+  assert.doesNotMatch(serialized,/private-|secret|192\.0\.2|10\.2\.4\.9|2001:db8|60000|62211|fingerprint|raw ICE/i);
+});
 
 test("simultaneous clipboard updates converge; old consent cannot write after unbinding", () => {
   const aId = "11000000-0000-4000-8000-000000000000";

@@ -17,14 +17,18 @@ export class Transfers {
     this.inbox = Promise.resolve();
   }
 
-  attach(channel) {
-    const link = { channel };
+  attach(channel, traceHandshake) {
+    const link = { channel, traceHandshake };
     this.link = link;
     let guard;
     const hello = () => {
       if (this.link !== link || channel.readyState !== "open") return;
-      guard = setTimeout(() => channel.close(), 8000);
+      guard = setTimeout(() => {
+        traceHandshake?.("hello-timeout");
+        channel.close();
+      },8000);
       this.send(link, {type:"hello", version:1, session:this.session, clipboard:this.clipboard ? 1 : 0, paths:!!this.commitFile});
+      traceHandshake?.("hello-sent");
     };
     channel.addEventListener("close", () => {
       clearTimeout(guard);
@@ -178,7 +182,11 @@ export class Transfers {
     let m;
     try { m = JSON.parse(data); } catch { link.channel.close(); return; }
     if (!link.peer) {
-      if (m?.type !== "hello" || m.version !== 1 || !idPattern.test(m.session) || m.session === this.session) { link.channel.close(); return; }
+      if (m?.type !== "hello" || m.version !== 1 || !idPattern.test(m.session) || m.session === this.session) {
+        link.traceHandshake?.("hello-invalid");
+        link.channel.close();
+        return;
+      }
       link.peer = m.session;
       link.paths = m.paths === true;
       if (m.clipboard === 1 && this.clipboard)
