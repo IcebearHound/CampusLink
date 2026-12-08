@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO.Pipes;
+using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
@@ -262,16 +263,30 @@ internal static class ProtectedMaintenance
         {
             child.Refresh();
             if (child.HasExited) return false;
-            if (child.MainWindowHandle != IntPtr.Zero && child.MainWindowTitle == "CampusLink")
+            if (IsDesktopWindow(child))
             {
                 await Task.Delay(400, ct);
                 child.Refresh();
-                return !child.HasExited && child.MainWindowHandle != IntPtr.Zero && child.MainWindowTitle == "CampusLink";
+                return !child.HasExited && IsDesktopWindow(child);
             }
             await Task.Delay(200, ct);
         } while (DateTimeOffset.UtcNow < end);
         return false;
     }
+
+    private static bool IsDesktopWindow(Process process)
+    {
+        var hwnd = process.MainWindowHandle;
+        if (hwnd == IntPtr.Zero || process.MainWindowTitle != "CampusLink") return false;
+        // An older desktop can show a native single-instance error dialog with
+        // that same caption. Only the actual WPF main window counts as healthy.
+        var type = new StringBuilder(256);
+        return GetWindowClass(hwnd, type, type.Capacity) > 0 &&
+            type.ToString().StartsWith("HwndWrapper[", StringComparison.Ordinal);
+    }
+
+    [DllImport("user32.dll", EntryPoint = "GetClassNameW", CharSet = CharSet.Unicode)]
+    private static extern int GetWindowClass(IntPtr window, StringBuilder name, int size);
 
     private static async Task StopCandidateAsync(Process? process)
     {
