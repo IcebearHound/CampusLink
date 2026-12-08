@@ -59,8 +59,7 @@ function Request([Diagnostics.Process]$Source, [string]$Version, [string]$Action
 
 if (!(Test-Path -LiteralPath $broker)) { throw 'Machine installation did not deploy the administrator broker.' }
 $name = "CampusLink-$from-win-x64.zip"
-gh release download "v$from" --repo IcebearHound/CampusLink --pattern $name --dir $root
-if ($LASTEXITCODE -ne 0) { throw 'Could not download the published older release for the update smoke.' }
+Invoke-WebRequest -Uri "https://github.com/IcebearHound/CampusLink/releases/download/v$from/$name" -OutFile (Join-Path $root $name)
 [IO.Directory]::Move($Install, (Join-Path $root 'current-package'))
 [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $root $name), $Install)
 try {
