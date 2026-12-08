@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.IO.Compression;
 using System.Net.Http;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows.Media.Imaging;
@@ -50,6 +51,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
         public void DisposeRtc() => rtc?.Dispose();
         public CancellationTokenSource Lifetime { get; } = new(TimeSpan.FromMinutes(5));
         public BrowserInvitation? Manual;
+        public CancellationTokenSource? DirectReceive;
         public BrowserPairTicket? Ticket;
         public bool OwnsTicket, Attached, Canceled, Offline, SwitchOffline;
     }
@@ -305,6 +307,19 @@ internal sealed partial class BrowserWorkspace : IDisposable
             current.Manual=new(1,"offer",Guid.NewGuid(),BrowserInvitation.NameFor(device.Text),
                 DateTimeOffset.UtcNow.AddMinutes(5).ToUnixTimeMilliseconds(),sdp);
             current.Lifetime.CancelAfter(TimeSpan.FromMinutes(5));
+            var listener=await Task.Run(OfflineAnswerListener.TryStart,ct);
+            if(ct.IsCancellationRequested)
+            {
+                listener?.Dispose();
+                ct.ThrowIfCancellationRequested();
+            }
+            if (listener is not null)
+            {
+                current.Manual=current.Manual with { Direct=listener.Route };
+                var receive=CancellationTokenSource.CreateLinkedTokenSource(ct);
+                current.DirectReceive=receive;
+                _=WatchOfflineAnswer(current,current.Manual,listener,receive);
+            }
             ShowOffline(current.Manual,true);
             _=ExpireManual(current);
         }
@@ -344,12 +359,50 @@ internal sealed partial class BrowserWorkspace : IDisposable
         try
         {
             current.Manual=null;
-            Progress("正在建立加密直连…");
-            current.Rtc.RemoteDescription(answer.Sdp,false);
-            await Connect(current,answer.Name);
+            current.DirectReceive?.Cancel();
+            await ConnectOfflineHost(current,answer);
         }
         catch(Exception ex) when(Expected(ex)) { failure=Message(ex); }
         finally { await Finish(current,failure); }
+    }
+
+    private async Task WatchOfflineAnswer(Attempt current,BrowserInvitation offer,OfflineAnswerListener listener,
+        CancellationTokenSource receive)
+    {
+        using (listener)
+        using (receive)
+        {
+            OfflineAnswerListener.OfflineAnswerRequest request;
+            try { request=await listener.ReceiveAsync(offer,receive.Token); }
+            catch(Exception ex) when(Expected(ex) || ex is SocketException) { return; }
+            finally { current.DirectReceive=null; }
+            using (request)
+            {
+                if(attempt!=current || current.Manual!=offer || receive.IsCancellationRequested) return;
+                current.Manual=null; // The dispatcher gives either the manual or automatic answer the only slot.
+                string? failure=null;
+                try
+                {
+                    var token=current.Lifetime.Token;
+                    var decision=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    ShowApproval(request.Answer.Name,decision);
+                    bool allow=await decision.Task.WaitAsync(token);
+                    await request.RespondAsync(allow,token);
+                    if(allow) await ConnectOfflineHost(current,request.Answer);
+                    else failure="已拒绝连接。";
+                }
+                catch(Exception ex) when(Expected(ex)) { failure=Message(ex); }
+                finally { await Finish(current,failure); }
+            }
+        }
+    }
+
+    private async Task ConnectOfflineHost(Attempt current,BrowserInvitation answer)
+    {
+        current.Lifetime.Token.ThrowIfCancellationRequested();
+        Progress("正在建立加密直连…");
+        current.Rtc.RemoteDescription(answer.Sdp,false);
+        await Connect(current,answer.Name);
     }
 
     private async Task JoinOffline(BrowserInvitation invite)
@@ -364,10 +417,30 @@ internal sealed partial class BrowserWorkspace : IDisposable
             current.Lifetime.CancelAfter(left);
             var token=current.Lifetime.Token;
             current.Rtc.RemoteDescription(invite.Sdp,true);
-            var answer=await current.Rtc.LocalDescriptionAsync(false,token);
+            var sdp=await current.Rtc.LocalDescriptionAsync(false,token);
             token.ThrowIfCancellationRequested();
-            ShowOffline(invite with { Type="answer",Name=BrowserInvitation.NameFor(device.Text),Sdp=answer },false,invite.Name);
-            await Connect(current,invite.Name,left);
+            var answer=invite with { Type="answer",Name=BrowserInvitation.NameFor(device.Text),Sdp=sdp,Direct=null };
+            OfflineAnswerResult result=OfflineAnswerResult.Unavailable;
+            if(invite.Direct is not null)
+            {
+                Progress("正在尝试通过 IPv6 自动回传应答…");
+                bool replying=true;
+                try
+                {
+                    result=await OfflineAnswerListener.TrySendAsync(invite,answer,
+                        () => _=main.Dispatcher.InvokeAsync(() =>
+                        {
+                            if(replying && attempt==current && !token.IsCancellationRequested)
+                                Progress("应答已通过 IPv6 发回，等待邀请方允许连接…");
+                        }),token);
+                }
+                finally { replying=false; }
+            }
+            token.ThrowIfCancellationRequested();
+            if(result==OfflineAnswerResult.Rejected) throw new IOException("邀请方拒绝了连接。");
+            if(result==OfflineAnswerResult.Accepted) Progress("正在建立加密直连…");
+            else ShowOffline(answer,false,invite.Name, invite.Direct is not null);
+            await Connect(current,invite.Name,result==OfflineAnswerResult.Accepted ? null : left);
         }
         catch(Exception ex) when(Expected(ex)) { failure=Message(ex); }
         finally

@@ -22,6 +22,11 @@ var sandbox = Path.Combine(Path.GetTempPath(), "CampusLink-smoke-" + Guid.NewGui
 Directory.CreateDirectory(sandbox);
 try
 {
+    if (args.Contains("--offline-answer-smoke"))
+    {
+        await OfflineAnswerSmoke.RunAsync(ct);
+        return;
+    }
     if (args.Contains("--browser-probe"))
     {
         await BrowserSmoke.RunProbeAsync(sandbox,args.Contains("--cloud"),args.Contains("--join"),ct);
@@ -34,7 +39,11 @@ try
     await BrowserSmoke.TestServiceHealthAsync(ct);
     NetworkSmoke.Run();
     await NetworkSmoke.TestRepairAsync();
-    if (OperatingSystem.IsWindows()) await BrowserSmoke.RunNativeAsync(sandbox,ct);
+    if (OperatingSystem.IsWindows())
+    {
+        await BrowserSmoke.RunNativeAsync(sandbox,ct);
+        if (System.Net.Sockets.Socket.OSSupportsIPv6) await OfflineAnswerSmoke.RunAsync(ct);
+    }
     TestPairingInputs();
 }
 finally { Directory.Delete(sandbox, true); }

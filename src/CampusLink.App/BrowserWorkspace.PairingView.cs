@@ -278,13 +278,19 @@ internal sealed partial class BrowserWorkspace
         Refresh();
     }
 
-    private void ShowOffline(BrowserInvitation invite,bool host,string? name=null)
+    private void ShowOffline(BrowserInvitation invite,bool host,string? name=null,bool directUnavailable=false)
     {
-        Status(host?"等待对方发回应答。":"等待对方使用应答建立直连。");
+        bool auto = host && invite.Direct is not null;
+        Status(auto?"等待另一台设备加入。":host?"等待对方发回应答。":"等待对方使用应答建立直连。");
         var body=Present("offline",host?"离线配对":"发送离线应答",
-            host?"无需配对服务。交换邀请和应答即可直连，链接 5 分钟内有效。":$"来自「{name}」的邀请。保持此弹窗打开，等待直连。","link");
+            host ? "无需配对服务。邀请链接 5 分钟内有效。"
+                : directUnavailable ? "未能通过 IPv6 自动回传。请复制应答链接发回，不必重新创建邀请。"
+                : $"来自「{name}」的邀请。保持此弹窗打开，等待直连。","link");
         Step(body,host?"1":"2",host?"把邀请发给对方":"把应答发回对方");
-        Caption(body,host?"请对方打开邀请，并把应答发回来。":"你只需把应答发回，由邀请方粘贴并连接。");
+        Caption(body,host
+            ? auto ? "两端用 Windows App 且 IPv6 可达时，应答会自动发回；你只需确认设备。"
+                   : "请对方打开邀请，并把应答发回来。"
+            : "你只需把应答发回，由邀请方粘贴并连接。");
         string kind=host?"邀请链接":"应答链接";
         var copyRow=Actions(body);
         var fallback=CopyField(body);
@@ -294,7 +300,7 @@ internal sealed partial class BrowserWorkspace
             .ToolTip="对方用旧版 CampusLink 读不了短链接时使用。";
         if(host)
         {
-            Step(body,"2","收到对方的应答后，粘贴到这里");
+            Step(body,"2",auto?"未自动回传？把对方手动发回的应答粘贴到这里":"收到对方的应答后，粘贴到这里");
             var input=PairField(body,"应答链接",false);
             var actions=Actions(body);
             actions.HorizontalAlignment=HorizontalAlignment.Right;

@@ -82,16 +82,19 @@ public sealed class BrowserPairing(Uri origin)
 public sealed record BrowserInvitation([property: JsonPropertyName("v")] int Version, string Type,
     Guid Id, string Name, long Expires, string Sdp)
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public OfflineAnswerRoute? Direct { get; init; }
+
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) {
         Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
-    private const int MaxPackedJson = 48_000;
+    internal const int MaxJsonBytes = 48_000;
 
     public string Link(bool compatible = false)
     {
-        var json = JsonSerializer.Serialize(this, Json);
+        var json = JsonSerializer.Serialize(compatible ? this with { Direct = null } : this, Json);
         var plain = "#invite=" + Uri.EscapeDataString(json);
-        if (compatible || Encoding.UTF8.GetByteCount(json) > MaxPackedJson)
+        if (compatible || Encoding.UTF8.GetByteCount(json) > MaxJsonBytes)
             return WebInvitationLink.Workspace + plain;
         using var packed = new MemoryStream();
         using (var zip = new ZLibStream(packed, CompressionLevel.SmallestSize, leaveOpen: true))
@@ -110,10 +113,7 @@ public sealed record BrowserInvitation([property: JsonPropertyName("v")] int Ver
             var v = fragment.StartsWith(WebInvitationLink.PackedPrefix,StringComparison.Ordinal)
                 ? Unpack(fragment)
                 : JsonSerializer.Deserialize<BrowserInvitation>(Uri.UnescapeDataString(fragment[8..]),Json);
-            var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            if (v is { Version:1, Type:"offer" or "answer", Name.Length:>0 and <=48 } &&
-                v.Id != Guid.Empty && v.Expires >= now && v.Expires <= now + 600000 &&
-                v.Name == NameFor(v.Name) && WebInvitationLink.IsDataDescription(v.Sdp)) return v;
+            if (Valid(v)) return v!;
         }
         catch (Exception ex) when (ex is JsonException or FormatException or InvalidDataException) { }
         throw new FormatException("邀请无效或已过期，请重新发送。");
@@ -124,9 +124,25 @@ public sealed record BrowserInvitation([property: JsonPropertyName("v")] int Ver
         if (!WebInvitationLink.IsPacked(fragment)) return null;
         using var input = new MemoryStream(Base64Url.DecodeFromChars(fragment.AsSpan(WebInvitationLink.PackedPrefix.Length)));
         using var zip = new ZLibStream(input, CompressionMode.Decompress);
-        var decoded = new byte[MaxPackedJson + 1];
+        var decoded = new byte[MaxJsonBytes + 1];
         var bytes = zip.ReadAtLeast(decoded, decoded.Length, false);
         return bytes < decoded.Length ? JsonSerializer.Deserialize<BrowserInvitation>(decoded.AsSpan(0, bytes), Json) : null;
+    }
+
+    internal byte[] AnswerPayload() => JsonSerializer.SerializeToUtf8Bytes(this with { Direct = null }, Json);
+
+    internal static BrowserInvitation? ReadAnswer(ReadOnlySpan<byte> payload)
+    {
+        var answer = JsonSerializer.Deserialize<BrowserInvitation>(payload, Json);
+        return Valid(answer) && answer is { Type: "answer", Direct: null } ? answer : null;
+    }
+
+    private static bool Valid(BrowserInvitation? invite)
+    {
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        return invite is { Version: 1, Type: "offer" or "answer", Name.Length: > 0 and <= 48 } &&
+            invite.Id != Guid.Empty && invite.Expires >= now && invite.Expires <= now + 600000 &&
+            invite.Name == NameFor(invite.Name) && WebInvitationLink.IsDataDescription(invite.Sdp);
     }
 
     public static string NameFor(string value)

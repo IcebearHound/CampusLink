@@ -7,6 +7,9 @@
   <ItemGroup Condition="'$(OS)' == 'Windows_NT' and Exists('$(WebRtcRuntime)')">
     <Content Include="$(WebRtcRuntime)" Link="datachannel.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="CampusLink.Smoke" />
+  </ItemGroup>
   <Target Name="RequireWebRtcRuntimeOnPublish" BeforeTargets="ComputeFilesToPublish"
           Condition="'$(RuntimeIdentifier)' == 'win-x64' and !Exists('$(WebRtcRuntime)')">
     <Error Text="Run scripts/get-libdatachannel.ps1 before packaging the Windows application." />

@@ -27,7 +27,7 @@ public sealed class BrowserRtc : IDisposable
     private int data = -1, disposed;
     public CancellationToken Closed { get; }
 
-    public BrowserRtc(bool host)
+    public BrowserRtc(bool host, bool useStun = true)
     {
         Closed=closed.Token;
         state=(_,value,_) => { if(value is 3 or 4 or 5) SignalClose(); };
@@ -37,12 +37,12 @@ public sealed class BrowserRtc : IDisposable
         ended=(_,_) => SignalClose();
         error=(_,_,_) => SignalClose();
         message=Receive;
-        var server=Marshal.StringToCoTaskMemUTF8("stun:stun.l.google.com:19302");
-        var servers=Marshal.AllocHGlobal(IntPtr.Size);
+        var server=useStun ? Marshal.StringToCoTaskMemUTF8("stun:stun.l.google.com:19302") : IntPtr.Zero;
+        var servers=useStun ? Marshal.AllocHGlobal(IntPtr.Size) : IntPtr.Zero;
         try
         {
-            Marshal.WriteIntPtr(servers,server);
-            var config=new Native.Configuration { IceServers=servers,IceServerCount=1,DisableAutoNegotiation=1,MaxMessageSize=65536 };
+            if(useStun) Marshal.WriteIntPtr(servers,server);
+            var config=new Native.Configuration { IceServers=servers,IceServerCount=useStun ? 1 : 0,DisableAutoNegotiation=1,MaxMessageSize=65536 };
             connection=Required(Native.rtcCreatePeerConnection(ref config));
         }
         finally { Marshal.FreeHGlobal(servers); Marshal.FreeCoTaskMem(server); }

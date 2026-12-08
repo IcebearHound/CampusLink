@@ -121,6 +121,8 @@ test("compact offline links preserve candidates and remain compatible with legac
   assert.throws(() => scannedPairingTarget(compact,base),/离线应答/);
   const offer = { ...data, type:"offer" };
   assert.deepEqual(scannedPairingTarget(inviteUrl(base,offer),base).invite,offer);
+  const windowsOffer = { ...offer, direct:{addresses:["2001:db8::1"],port:49152,fingerprint:"A".repeat(64)} };
+  assert.deepEqual(pairingTarget(inviteUrl(base,windowsOffer),base).invite,offer);
   const packed = deflateSync(JSON.stringify(data));
   assert.deepEqual(parseInvite(base + "#invite=z1." + packed.toString("base64url")),data);
   packed[packed.length-1] ^= 1;
