@@ -33,10 +33,6 @@ test("Cloud pair, two-way verified transfers, clipboard, folder, mobile layout",
     expect(await b.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
     await expect(a.locator("#windows")).toHaveAttribute("href",/\/CampusLink-\d+\.\d+\.\d+-win-x64-Setup\.exe$/);
     await expect(a.locator("#windows-portable")).toHaveAttribute("href",/\/CampusLink-\d+\.\d+\.\d+-win-x64\.zip$/);
-    await b.getByRole("link",{name:"Windows 下载"}).click();
-    await expect(b.locator("#desktop-save")).toBeInViewport();
-    await expect(b.locator("#desktop-save")).toContainText("从网页发送");
-    await b.goto("./");
     await a.screenshot({path:info.outputPath("desktop.png"),fullPage:true});
     await b.screenshot({path:info.outputPath("mobile.png"),fullPage:true});
     await a.locator("#name").fill("发送设备");
@@ -46,9 +42,7 @@ test("Cloud pair, two-way verified transfers, clipboard, folder, mobile layout",
     const received = b.getByRole("listitem").filter({hasText:"跨设备.bin"});
     await received.getByRole("button",{name:"接收",exact:true}).click();
     await expect(received).toContainText("已完成",{timeout:25000});
-    await received.getByRole("link",{name:"用桌面 App 接收"}).click();
-    await expect(b).toHaveURL(/#desktop-app$/);
-    await expect(b.locator("#desktop-save")).toBeInViewport();
+    await expect(received.getByRole("link",{name:"用桌面 App 接收"})).toHaveCount(0);
     await b.screenshot({path:info.outputPath("received.png"),fullPage:true});
     const saved = b.waitForEvent("download");
     await received.getByRole("link",{name:"保存文件"}).click();

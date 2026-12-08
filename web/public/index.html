@@ -30,7 +30,7 @@
       <a class="brand" href="./"><img src="./icon-192.png" alt="" width="40" height="40"><span>CampusLink<small>传输工作台</small></span></a>
       <nav aria-label="工作台导航">
         <a class="nav-history" href="#activity-title">传输记录</a>
-        <a class="nav-download" href="#desktop-app"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>Windows 下载</a>
+        <a class="nav-download" href="#desktop-app"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>下载与安装</a>
       </nav>
     </div>
   </header>
@@ -112,14 +112,23 @@
       </section>
 
       <section class="card desktop-app" id="desktop-app" aria-labelledby="desktop-title" tabindex="-1">
-        <div class="desktop-heading"><div><span class="kicker">桌面 App · Windows x64</span><h2 id="desktop-title">下载 CampusLink</h2></div><img src="./icon-192.png" alt="" width="40" height="40"></div>
-        <div class="save-guidance" id="desktop-save">
-          <h3>想保存到桌面 App？</h3>
-          <p>在目标 Windows 电脑打开 CampusLink，配对后从网页发送。文件在 App 里接收并保存后，可在小组件的「最近收到」里找到。</p>
+        <div class="desktop-heading"><h2 id="desktop-title">下载与安装</h2><img src="./icon-192.png" alt="" width="36" height="36"></div>
+        <div class="web-install" id="web-install">
+          <h3>安装网页应用</h3>
+          <p data-install-guide="desktop">在 Chrome 或 Edge 的地址栏或浏览器菜单中，选择「安装此应用」。</p>
+          <p data-install-guide="mac" hidden>Safari：选「文件 → 添加到程序坞」。Chrome 或 Edge：使用地址栏或浏览器菜单里的「安装」。</p>
+          <p data-install-guide="ios" hidden>用 Safari 打开本页，点「共享 → 添加到主屏幕」。如果看到「作为网页 App 打开」，保持开启，再点「添加」。</p>
+          <p data-install-guide="android" hidden>用 Chrome 打开本页，点右上角 ⋮ →「添加到主屏幕」或「安装应用」。出现「安装」时选它。</p>
+          <p id="install-ready" hidden>安装后可从系统应用列表打开，在独立窗口使用。</p>
+          <button type="button" class="primary" id="install-web-app" hidden>安装网页应用</button>
+          <p id="install-status" role="status"></p>
         </div>
-        <div class="actions download-actions">
-          <a class="action-link filled" id="windows" href="https://github.com/IcebearHound/CampusLink/releases"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>下载安装包</a>
-          <a class="text-link" id="windows-portable" href="https://github.com/IcebearHound/CampusLink/releases">便携 ZIP</a>
+        <div class="native-download">
+          <h3>Windows 原生客户端 <small>x64</small></h3>
+          <div class="actions download-actions">
+            <a class="action-link" id="windows" href="https://github.com/IcebearHound/CampusLink/releases"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>下载安装包</a>
+            <a class="text-link" id="windows-portable" href="https://github.com/IcebearHound/CampusLink/releases">便携 ZIP</a>
+          </div>
         </div>
       </section>
     </div>
@@ -130,7 +139,7 @@
         <p>推荐用新版 Safari、Chrome、Edge 或 Firefox。连不上时，先让两台设备接入同一个 Wi-Fi，再试一次。没有云配对服务时，可以交换离线邀请。</p>
         <p>文件和剪贴板通过 WebRTC 加密直传，浏览器会选择可达的 IPv6 或 IPv4 路径。若能识别地址类型，连接状态会显示 IPv6 或 IPv4。配对服务只协商连接，不中继文件。传输时请保持页面打开，手机不要锁屏。</p>
         <p>浏览器允许读取时，网页在前台可自动同步剪贴板。权限受限时，可以在绑定区粘贴新内容或复制最新内容。网页端不能接入旧版 Windows 专用邀请。</p>
-        <p class="windows-help">Windows 安装包只为当前用户安装。使用便携 ZIP 时，完整解压后再运行 CampusLink.exe。其他设备也可用浏览器的「安装」或「添加到主屏幕」。</p>
+        <p class="windows-help">Windows 安装包只为当前用户安装。使用便携 ZIP 时，完整解压后再运行 CampusLink.exe。</p>
       </div>
     </details>
   </main>

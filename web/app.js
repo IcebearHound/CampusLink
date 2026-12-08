@@ -1,4 +1,5 @@
 import qrcode from "qrcode-generator";
+import { setupWebInstall } from "./install.js";
 import { Pairing } from "./pairing.js";
 import { cleanName, codePattern, packFolder, pairingTarget, parseInvite } from "./protocol.js";
 import { bytes, Transfers } from "./transfers.js";
@@ -10,6 +11,7 @@ const text = (id, value) => { $(id).textContent = value; };
 const desktop = window.chrome?.webview;
 const tellDesktop = message => desktop?.postMessage("campuslink:" + message);
 if (desktop) document.documentElement.dataset.embedded = "true";
+else setupWebInstall();
 let connected = false, ticketLink = "", folderBusy = false, clipboardPeer = "", transfers;
 const status = (value, on = false) => { text("connection",value); $("connection").dataset.on = on; };
 const error = message => { text("pair-error",message); hidden("pair-error",!message); };
@@ -112,13 +114,6 @@ function addLink(parent,row) {
   link.href = row.url;
   link.download = row.name;
   parent.append(link);
-  if (!desktop) {
-    const help = document.createElement("a");
-    help.className = "text-link save-help";
-    help.textContent = "用桌面 App 接收";
-    help.href = "#desktop-app";
-    parent.append(help);
-  }
 }
 function paint() {
   for (const [id, ui] of rows) {

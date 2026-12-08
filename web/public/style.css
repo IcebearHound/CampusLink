@@ -188,7 +188,6 @@ button.flat:hover:not(:disabled) { color: var(--ink); }
 }
 .transfer:last-child { padding-bottom: 1px; }
 .transfer .actions { justify-content: flex-end; }
-.save-help { padding: 7px 2px; }
 .transfer strong, .transfer p, .transfer pre { overflow-wrap: anywhere; }
 .transfer p { color: var(--soft); font-size: .84rem; }
 .transfer progress { grid-column: 1/-1; width: 100%; height: 8px; accent-color: var(--accent); }
@@ -196,11 +195,15 @@ button.flat:hover:not(:disabled) { color: var(--ink); }
 .notice:not(:empty) { margin-top: 9px; }
 
 .desktop-app { background: var(--utility); border-color: var(--utility-line); }
-.desktop-heading { margin-bottom: 11px; }
-.save-guidance { padding-left: 11px; border-left: 2px solid var(--accent); }
-.save-guidance h3 { font-size: .88rem; }
-.save-guidance p { color: var(--soft); font-size: .87rem; margin-top: 3px; }
-.download-actions { margin-top: 13px; gap: 12px; }
+.desktop-heading { margin-bottom: 14px; }
+.web-install, .native-download { font-size: .88rem; }
+.web-install { padding-left: 11px; border-left: 2px solid var(--accent); }
+.web-install p { color: var(--soft); margin-top: 4px; }
+.web-install button { margin-top: 9px; }
+#install-status:empty { margin: 0; }
+.native-download { border-top: 1px solid var(--utility-line); margin-top: 14px; padding-top: 11px; }
+.native-download small { font-size: .75rem; font-weight: 550; color: var(--soft); margin-left: 5px; }
+.download-actions { margin-top: 8px; gap: 12px; }
 .text-link { font-size: .85rem; font-weight: 680; }
 .help { padding: 7px 0 12px; border-bottom: 1px solid var(--line); color: var(--soft); font-size: .87rem; }
 .help summary { color: var(--ink); cursor: pointer; padding: 5px 0; width: fit-content; font-weight: 620; }
