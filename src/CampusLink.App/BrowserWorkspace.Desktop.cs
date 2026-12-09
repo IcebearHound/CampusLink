@@ -19,13 +19,23 @@ internal sealed partial class BrowserWorkspace
         main.RefreshClipboardBinding();
     }
 
+    private void TrackDirectDesktop(KnownDevice? identity) =>
+        desktopPeer=desktop.Track(transfers.Desktop,peerName,transfers.Clipboard,identity,ReceiveWakeGrant,
+            path=>ShareAsync([main.SharedFiles.BrowseFile(path)]),transfers.RepairDesktop);
+
+    private void TrackRoomDesktop(RoomPeer peer) =>
+        peer.Desktop=desktop.Track(peer.Engine.Desktop,peer.Member.Name,peer.Engine.Clipboard,
+            offerFile:path=>SendToRoomPeers([main.SharedFiles.BrowseFile(path)],[peer]),repair:peer.Engine.RepairDesktop);
+
+    private static bool CanRequestDesktop(RemoteDesktop.Peer peer) => !peer.Wire.Closed.IsCancellationRequested || peer.CanRepair;
+
     private IEnumerable<RemoteDesktop.Peer> DesktopPeers
     {
         get
         {
             if (room is not null)
-                return ReadyRoomPeers.Select(p=>p.Desktop).OfType<RemoteDesktop.Peer>().Where(p=>!p.Wire.Closed.IsCancellationRequested);
-            return desktopPeer is { } peer && transfers.Peer is not null && !peer.Wire.Closed.IsCancellationRequested ? [peer] : [];
+                return ReadyRoomPeers.Select(p=>p.Desktop).OfType<RemoteDesktop.Peer>().Where(CanRequestDesktop);
+            return desktopPeer is { } peer && transfers.Peer is not null && CanRequestDesktop(peer) ? [peer] : [];
         }
     }
 
