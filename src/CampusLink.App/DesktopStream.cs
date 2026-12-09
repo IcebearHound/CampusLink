@@ -11,7 +11,8 @@ internal sealed class DesktopStream(DesktopVideoFormats formats=DesktopVideoForm
     internal void RefuseVideo(DesktopVideoFormats format) => video.Refuse(format);
     internal void Presented(int sequence) => pacing.Presented(sequence);
 
-    internal void Run(Drawing.Rectangle area,DesktopTransport wire,Guid id,CancellationToken ct,Action<DesktopCapture>? draw=null)
+    internal void Run(Drawing.Rectangle area,DesktopTransport wire,Guid id,CancellationToken ct,Action<DesktopCapture>? draw=null,
+        Action<int,long>? frameSent=null)
     {
         using var clock=new DesktopFrameClock(ct);
         using var gpu=draw is null ? DesktopDuplication.TryOpen(area) : null;
@@ -25,6 +26,7 @@ internal sealed class DesktopStream(DesktopVideoFormats formats=DesktopVideoForm
         long lastChange=Stopwatch.GetTimestamp(),captureAt=0;
         try
         {
+            long lastCapturedAt=0;
             while (!ct.IsCancellationRequested)
             {
                 long started=Stopwatch.GetTimestamp();
@@ -48,7 +50,7 @@ internal sealed class DesktopStream(DesktopVideoFormats formats=DesktopVideoForm
                 {
                     Send(output.Frame,output.Work,true,output.Warmup,
                         new DesktopVideoSample(DesktopVideoEncoder.Flag(output.Frame.Format),output.Trial,
-                            Stopwatch.GetElapsedTime(output.CapturedAt).TotalMilliseconds));
+                            Stopwatch.GetElapsedTime(output.CapturedAt).TotalMilliseconds),capturedAt:output.CapturedAt);
                     credit=pacing.CanCapture(plan,wire.BufferedBytes);
                 }
                 if (started>=captureAt && credit)
@@ -57,7 +59,7 @@ internal sealed class DesktopStream(DesktopVideoFormats formats=DesktopVideoForm
                     {
                         capture?.Dispose();
                         capture=null;
-                        capture=new(area,plan.Edge,formats!=DesktopVideoFormats.None);
+                        capture=new(area,plan.Edge,formats!=DesktopVideoFormats.None,wire.RemoteScroll);
                         edge=plan.Edge;
                     }
                     if (edge==plan.Edge && capture is not null)
@@ -73,7 +75,8 @@ internal sealed class DesktopStream(DesktopVideoFormats formats=DesktopVideoForm
                         }
                         if (update is { } frame)
                         {
-                            Send(frame,Stopwatch.GetElapsedTime(before).TotalMilliseconds,cost.Motion,cost.Initial);
+                            lastCapturedAt=before;
+                            Send(frame,Stopwatch.GetElapsedTime(before).TotalMilliseconds,cost.Motion,cost.Initial,capturedAt:before);
                             credit=pacing.CanCapture(plan,wire.BufferedBytes);
                             DrainPatches();
                         }
@@ -91,17 +94,18 @@ internal sealed class DesktopStream(DesktopVideoFormats formats=DesktopVideoForm
                 {
                     while (credit && capture?.TakePending() is { } patch)
                     {
-                        Send(patch,0,false,false,continuation:true);
+                        Send(patch,0,false,false,continuation:true,capturedAt:lastCapturedAt);
                         credit=pacing.CanCapture(plan,wire.BufferedBytes);
                     }
                 }
 
-                void Send(DesktopFrame frame,double work,bool motion,bool initial,DesktopVideoSample? observation=null,bool continuation=false)
+                void Send(DesktopFrame frame,double work,bool motion,bool initial,DesktopVideoSample? observation=null,bool continuation=false,long capturedAt=0)
                 {
                     lastChange=started;
                     ct.ThrowIfCancellationRequested();
                     int sequence=next++;
                     pacing.Sent(sequence,frame.Image.Length,work,motion,initial,observation,continuation);
+                    frameSent?.Invoke(sequence,capturedAt);
                     (frame with { Sequence=sequence }).Send(wire,id,ct);
                 }
             }

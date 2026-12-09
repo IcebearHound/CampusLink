@@ -34,11 +34,14 @@ public sealed class DesktopTransport
     internal DesktopTransport Next(int generation) => new(buffered,send,generation,LocalChallenge)
     {
         LocalVideo=LocalVideo,RemoteVideo=RemoteVideo,SupportsTextInput=SupportsTextInput,
+        LocalScroll=LocalScroll,RemoteScroll=RemoteScroll,
         SupportsRequestReceipt=SupportsRequestReceipt,LocalFingerprint=LocalFingerprint,
         RemoteFingerprint=RemoteFingerprint,RemoteChallenge=RemoteChallenge
     };
     public DesktopVideoFormats LocalVideo { get; init; }
     public DesktopVideoFormats RemoteVideo { get; internal set; }
+    public bool LocalScroll { get; init; }
+    public bool RemoteScroll { get; internal set; }
 
     internal byte[]? LocalFingerprint,RemoteFingerprint;
     internal Guid LocalChallenge { get; }

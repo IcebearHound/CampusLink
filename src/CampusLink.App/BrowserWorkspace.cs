@@ -58,7 +58,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
     private sealed class Attempt(bool host,bool nearby)
     {
         private BrowserRtc? rtc;
-        public BrowserRtc Rtc => rtc ??= new BrowserRtc(host,useStun:!nearby,desktopEnabled:true,desktopVideo:DesktopVideoCodec.ReceiveFormats);
+        public BrowserRtc Rtc => rtc ??= new BrowserRtc(host,useStun:!nearby,desktopEnabled:true,desktopVideo:DesktopVideoCodec.ReceiveFormats,desktopScroll:true);
         public bool Nearby => nearby;
         public void DisposeRtc() => rtc?.Dispose();
         public CancellationTokenSource Lifetime { get; } = new(TimeSpan.FromMinutes(5));

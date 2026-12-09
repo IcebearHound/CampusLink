@@ -47,6 +47,14 @@ internal static class DesktopSmoke
         Invalid(()=>reader.Start(Header(4,bytes.Length,box)));
         Invalid(()=>reader.Start(Header(3,bytes.Length,small,DesktopPixels.Av1)));
         Invalid(()=>reader.Start(Header(3,bytes.Length,small,DesktopPixels.Hevc)));
+        var move=new DesktopFrame(3,small,[16,0,0],DesktopPixels.Scroll);
+        Invalid(()=>new DesktopFrameReader().Start(Header(1,move.Image.Length,small,DesktopPixels.Scroll)));
+        reader.Start(Header(3,move.Image.Length,small,DesktopPixels.Scroll));
+        if (reader.Read(move.Image) is not { Format:DesktopPixels.Scroll } scroll || DesktopScroll.Decode(scroll).SourceY!=16)
+            throw new IOException("An ordered scroll-only update did not assemble.");
+        Invalid(()=>DesktopScroll.Decode(move with { Image=[0xff,0xff,0] }));
+        Invalid(()=>DesktopScroll.Decode(move with { Image=[16,0,1] }));
+        Invalid(()=>DesktopScroll.Decode(move with { Image=[16,0,0,0] }));
         Invalid(()=>new DesktopFrameReader().Start(Header(1,bytes.Length,box,DesktopPixels.H264))); // uncoded dimensions
         var videoBox=new DesktopRegion(1920,1072,0,0,1920,1072);
         new DesktopFrameReader().Start(Header(1,bytes.Length,videoBox,DesktopPixels.Av1));
@@ -102,7 +110,7 @@ internal static class DesktopSmoke
         using var limit=CancellationTokenSource.CreateLinkedTokenSource(outer);
         limit.CancelAfter(TimeSpan.FromSeconds(25));
         var token=limit.Token;
-        using var a=new BrowserRtc(true,useStun:false,desktopEnabled:true,desktopVideo:DesktopVideoFormats.H264|DesktopVideoFormats.Hevc);
+        using var a=new BrowserRtc(true,useStun:false,desktopEnabled:true,desktopVideo:DesktopVideoFormats.H264|DesktopVideoFormats.Hevc,desktopScroll:true);
         using var b=new BrowserRtc(false,useStun:false,desktopEnabled:true,desktopVideo:DesktopVideoFormats.Av1);
         using var filesA=new BrowserTransfers(Path.Combine(root,"repair-a"));
         using var filesB=new BrowserTransfers(Path.Combine(root,"repair-b"),workspace:new(Path.Combine(root,"repair-files")));
@@ -157,7 +165,8 @@ internal static class DesktopSmoke
                     !oldLeft.Closed.IsCancellationRequested || !oldRight.Closed.IsCancellationRequested ||
                     requester.RepairDesktop(previous) || !ReferenceEquals(filesA.Connection,leftLink) ||
                     !ReferenceEquals(filesB.Connection,rightLink) || left.LocalVideo!=(DesktopVideoFormats.H264|DesktopVideoFormats.Hevc) ||
-                    right.RemoteVideo!=left.LocalVideo || !right.SupportsTextInput)
+                    right.RemoteVideo!=left.LocalVideo || !right.SupportsTextInput ||
+                    !left.LocalScroll || left.RemoteScroll || right.LocalScroll || !right.RemoteScroll)
                     throw new IOException("Desktop repair replaced the file link, lost capabilities, or accepted a stale generation.");
             }
             finally

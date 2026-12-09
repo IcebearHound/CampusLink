@@ -1,6 +1,7 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -20,6 +21,9 @@ using Forms = System.Windows.Forms;
 
 internal static class DesktopMotionProbe
 {
+    internal static Task<string> MeasureScroll(string root,int mbps,bool reuse,Action<DesktopCapture> draw,CancellationToken ct) =>
+        Measure(new(0,0,1280,720),root,0,mbps,DesktopVideoCodec.ReceiveFormats,ct,draw,measureScroll:true,scroll:reuse);
+
     internal static async Task VerifyCodecsAsync(CancellationToken ct)
     {
         var temp=Directory.CreateTempSubdirectory("campuslink-codec-loopback-");
@@ -90,10 +94,10 @@ internal static class DesktopMotionProbe
     }
 
     private static async Task<string> Measure(Drawing.Rectangle area,string root,int delay,int mbps,DesktopVideoFormats video,CancellationToken token,
-        Action<DesktopCapture>? draw=null)
+        Action<DesktopCapture>? draw=null,bool measureScroll=false,bool scroll=false)
     {
-        using var local=new BrowserRtc(true,useStun:false,desktopEnabled:true,desktopVideo:video);
-        using var remote=new BrowserRtc(false,useStun:false,desktopEnabled:true,desktopVideo:video);
+        using var local=new BrowserRtc(true,useStun:false,desktopEnabled:true,desktopVideo:video,desktopScroll:scroll);
+        using var remote=new BrowserRtc(false,useStun:false,desktopEnabled:true,desktopVideo:video,desktopScroll:scroll);
         using var a=new BrowserTransfers(root);
         using var b=new BrowserTransfers(root);
         remote.RemoteDescription(await local.LocalDescriptionAsync(true,token),true);
@@ -103,6 +107,7 @@ internal static class DesktopMotionProbe
         var viewer=b.Desktop ?? throw new IOException("Desktop channel unavailable.");
         await Task.WhenAll(host.WaitReadyAsync(token),viewer.WaitReadyAsync(token));
         if (host.RemoteVideo!=video || viewer.RemoteVideo!=video) throw new IOException("Desktop codec negotiation lost capabilities.");
+        if (host.RemoteScroll!=scroll || viewer.RemoteScroll!=scroll) throw new IOException("Desktop scroll negotiation did not match the fixture.");
 
         using var lifetime=CancellationTokenSource.CreateLinkedTokenSource(token);
         lifetime.CancelAfter(TimeSpan.FromSeconds(7.5));
@@ -113,7 +118,9 @@ internal static class DesktopMotionProbe
         var id=Guid.NewGuid();
         var painted=Channel.CreateUnbounded<(int Sequence,long Due)>();
         var start=Stopwatch.GetTimestamp();
-        var capture=Task.Factory.StartNew(()=>stream.Run(area,host,id,ct,draw),CancellationToken.None,
+        var captureTimes=new ConcurrentDictionary<int,long>();
+        void Captured(int sequence,long at)=>captureTimes.TryAdd(sequence,at);
+        var capture=Task.Factory.StartNew(()=>stream.Run(area,host,id,ct,draw,measureScroll ? Captured : null),CancellationToken.None,
             TaskCreationOptions.LongRunning,TaskScheduler.Default);
         var feedback=Task.Run(async ()=>{
             await foreach (var update in painted.Reader.ReadAllAsync(ct))
@@ -131,6 +138,8 @@ internal static class DesktopMotionProbe
         var reader=new DesktopFrameReader();
         var widths=new Dictionary<(DesktopPixels Format,int Width),int>();
         var times=new List<long>();
+        var latencies=new List<double>();
+        byte[]? canvas=null;
         var deliveredFormats=DesktopVideoFormats.None;
         long bytes=0,transmitUntil=start;
         try
@@ -142,25 +151,30 @@ internal static class DesktopMotionProbe
                 if (type==DesktopMessage.Frame) reader.Start(content.Span);
                 if (type!=DesktopMessage.Pixels || reader.Read(content.Span) is not { } frame) continue;
                 if (DesktopVideoEncoder.Flag(frame.Format)!=DesktopVideoFormats.None) bounds.Check(frame);
-                bool drawn=Decode(frame,decoder);
+                bool drawn=Decode(frame,decoder,ref canvas,measureScroll);
                 if (drawn) deliveredFormats|=DesktopVideoEncoder.Flag(frame.Format);
                 var now=Stopwatch.GetTimestamp();
                 long delivered=now;
+                int chunks=(frame.Image.Length+DesktopTransport.MessageLimit-DesktopProtocol.HeaderSize-1)/
+                    (DesktopTransport.MessageLimit-DesktopProtocol.HeaderSize);
+                int wireBytes=frame.Image.Length+21+DesktopProtocol.HeaderSize*(1+chunks);
                 if (mbps>0)
                 {
                     transmitUntil=Math.Max(transmitUntil,now)+
-                        (long)(8d*frame.Image.Length/(mbps*1e6)*Stopwatch.Frequency);
+                        (long)(8d*wireBytes/(mbps*1e6)*Stopwatch.Frequency);
                     delivered=transmitUntil;
                 }
                 if (delay==0 && mbps==0) DesktopPresentation.Acknowledge(viewer,id,frame.Sequence);
                 else painted.Writer.TryWrite((frame.Sequence,delivered+delay*Stopwatch.Frequency/1000));
+                bool captured=captureTimes.TryRemove(frame.Sequence,out long capturedAt);
                 if (!drawn || Stopwatch.GetElapsedTime(start,delivered).TotalSeconds>7.5) continue;
                 now=delivered;
                 if (Stopwatch.GetElapsedTime(start,now).TotalSeconds<2.5) continue;
                 times.Add(now);
+                if (captured) latencies.Add(Stopwatch.GetElapsedTime(capturedAt,now).TotalMilliseconds);
                 var label=(frame.Format,frame.Region.Width);
                 widths[label]=widths.GetValueOrDefault(label)+1;
-                bytes+=frame.Image.Length;
+                bytes+=wireBytes;
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
@@ -170,29 +184,52 @@ internal static class DesktopMotionProbe
             try { await Task.WhenAll(capture,replies,feedback); }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         }
-        if (draw is not null && deliveredFormats!=video)
+        if (draw is not null && !measureScroll && deliveredFormats!=video)
             throw new IOException($"Automatic selection sent {deliveredFormats}; expected trials for {video}.");
         if (times.Count<5) throw new IOException("Motion capture produced too few frames.");
+        int moved=widths.Where(x=>x.Key.Format==DesktopPixels.Scroll).Sum(x=>x.Value);
+        if (measureScroll && (scroll ? moved<times.Count*.75 : moved!=0))
+            throw new IOException($"Scroll fixture expected {(scroll ? "mostly moves" : "no moves")}; got {moved}/{times.Count}.");
         double seconds=Stopwatch.GetElapsedTime(times[0],times.Last()).TotalSeconds;
         var gaps=times.Zip(times.Skip(1),(left,right)=>Stopwatch.GetElapsedTime(left,right).TotalMilliseconds).Order().ToArray();
-        return $"{(times.Count-1)/seconds:F1} delivered fps | p95 interval {gaps[(int)(.95*(gaps.Length-1))]:F1} ms | {8*bytes/seconds/1e6:F1} Mbit/s | frame mix {string.Join(", ",widths.OrderByDescending(k=>k.Value).Select(k=>$"{k.Key.Format}/{k.Key.Width}:{k.Value}"))}";
+        latencies.Sort();
+        string latency=latencies.Count==0 ? "" : $" | capture-to-pixels p50 {latencies[(latencies.Count-1)/2]:F1} ms, p95 {latencies[(int)(.95*(latencies.Count-1))]:F1} ms";
+        return $"{(times.Count-1)/seconds:F1} delivered fps | p95 interval {gaps[(int)(.95*(gaps.Length-1))]:F1} ms | {8*bytes/seconds/1e6:F3} Mbit/s | {(double)bytes/times.Count:N0} bytes/update{latency} | frame mix {string.Join(", ",widths.OrderByDescending(k=>k.Value).Select(k=>$"{k.Key.Format}/{k.Key.Width}:{k.Value}"))}";
     }
 
-    private static bool Decode(DesktopFrame frame,DesktopVideoDecoder decoder)
+    private static bool Decode(DesktopFrame frame,DesktopVideoDecoder decoder,ref byte[]? canvas,bool trackCanvas)
     {
-        int len=frame.Region.RegionWidth*frame.Region.RegionHeight*4;
+        var r=frame.Region;
+        if (frame.Format==DesktopPixels.Scroll)
+        {
+            if (canvas is null) throw new IOException("No scroll reference.");
+            DesktopScroll.Decode(frame).Apply(canvas,r.Width*4);
+            return true;
+        }
+        int len=r.RegionWidth*r.RegionHeight*4;
         byte[] output=ArrayPool<byte>.Shared.Rent(len);
         try
         {
-            if (frame.Format==DesktopPixels.LosslessBgr32) { frame.DecodeLossless(output.AsSpan(0,len)); return true; }
-            if (DesktopVideoEncoder.Flag(frame.Format)!=DesktopVideoFormats.None)
+            if (frame.Format==DesktopPixels.LosslessBgr32) frame.DecodeLossless(output.AsSpan(0,len));
+            else if (DesktopVideoEncoder.Flag(frame.Format)!=DesktopVideoFormats.None)
             {
-                return decoder.Decode(frame,output.AsSpan(0,len));
+                if (!decoder.Decode(frame,output.AsSpan(0,len))) return false;
             }
-            using var jpeg=new MemoryStream(frame.Image,false);
-            var decoded=BitmapDecoder.Create(jpeg,BitmapCreateOptions.PreservePixelFormat,BitmapCacheOption.OnLoad).Frames[0];
-            BitmapSource pixels=new FormatConvertedBitmap(decoded,PixelFormats.Bgr32,null,0);
-            pixels.CopyPixels(output,frame.Region.RegionWidth*4,0);
+            else
+            {
+                using var jpeg=new MemoryStream(frame.Image,false);
+                var decoded=BitmapDecoder.Create(jpeg,BitmapCreateOptions.PreservePixelFormat,BitmapCacheOption.OnLoad).Frames[0];
+                BitmapSource pixels=new FormatConvertedBitmap(decoded,PixelFormats.Bgr32,null,0);
+                pixels.CopyPixels(output,r.RegionWidth*4,0);
+            }
+            if (trackCanvas)
+            {
+                if (r.Full && canvas?.Length!=len) canvas=new byte[len];
+                var target=canvas ?? throw new IOException("No patch reference.");
+                int rowBytes=r.RegionWidth*4;
+                for (int y=0;y<r.RegionHeight;y++)
+                    output.AsSpan(y*rowBytes,rowBytes).CopyTo(target.AsSpan(((r.Y+y)*r.Width+r.X)*4,rowBytes));
+            }
             return true;
         }
         finally { ArrayPool<byte>.Shared.Return(output); }

@@ -5,7 +5,7 @@ using System.IO.Compression;
 namespace CampusLink.Core;
 
 public enum DesktopMessage : byte { Request = 1, Accept, Decline, End, Pulse, Frame, Pixels, Presented, Input, Cursor, InputText, Probe, ProbeReply, Features, WorkspaceList, WorkspaceEntries, WorkspaceGet, VideoFallback, RequestReceived }
-public enum DesktopPixels : byte { Jpeg, LosslessBgr32, H264, Av1, Hevc }
+public enum DesktopPixels : byte { Jpeg, LosslessBgr32, H264, Av1, Hevc, Scroll }
 
 [Flags]
 public enum DesktopVideoFormats : byte { None=0,H264=1,Av1=2,Hevc=4,All=H264|Av1|Hevc }
@@ -118,7 +118,8 @@ public sealed record DesktopFrame(int Sequence, DesktopRegion Region, byte[] Ima
     }
     public void Send(DesktopTransport wire, Guid session, CancellationToken ct = default)
     {
-        if (Sequence < 1 || !Region.Valid || Image.Length is < 13 or > DesktopProtocol.MaxImage) throw new IOException("远程桌面帧超出限制。");
+        int minimum=Format==DesktopPixels.Scroll ? DesktopScroll.HeaderSize : 13;
+        if (Sequence < 1 || !Region.Valid || Image.Length<minimum || Image.Length>DesktopProtocol.MaxImage) throw new IOException("远程桌面帧超出限制。");
         Span<byte> header = stackalloc byte[21];
         header[20] = (byte)Format;
         BinaryPrimitives.WriteInt32LittleEndian(header, Sequence);
@@ -148,17 +149,19 @@ public sealed class DesktopFrameReader
 
     public void Start(ReadOnlySpan<byte> header)
     {
-        if (pending is not null || header.Length != 21 || header[20] > (byte)DesktopPixels.Hevc) throw Invalid();
+        if (pending is not null || header.Length != 21 || header[20] > (byte)DesktopPixels.Scroll) throw Invalid();
+        var format=(DesktopPixels)header[20];
         int next = BinaryPrimitives.ReadInt32LittleEndian(header);
         int length = BinaryPrimitives.ReadInt32LittleEndian(header[4..]);
         var region = new DesktopRegion(
             BinaryPrimitives.ReadUInt16LittleEndian(header[8..]), BinaryPrimitives.ReadUInt16LittleEndian(header[10..]),
             BinaryPrimitives.ReadUInt16LittleEndian(header[12..]), BinaryPrimitives.ReadUInt16LittleEndian(header[14..]),
             BinaryPrimitives.ReadUInt16LittleEndian(header[16..]), BinaryPrimitives.ReadUInt16LittleEndian(header[18..]));
-        if (next < 1 || next != sequence + 1 || length is < 13 or > DesktopProtocol.MaxImage || !region.Valid ||
-            header[20]>=(byte)DesktopPixels.H264 && (!region.Full || (region.Width&15)!=0 || (region.Height&15)!=0) ||
-            !region.Full && (region.Width != width || region.Height != height)) throw Invalid();
-        pending = new(next,region,GC.AllocateUninitializedArray<byte>(length),(DesktopPixels)header[20]);
+        int minimum=format==DesktopPixels.Scroll ? DesktopScroll.HeaderSize : 13;
+        if (next < 1 || next != sequence + 1 || length<minimum || length>DesktopProtocol.MaxImage || !region.Valid ||
+            (format is DesktopPixels.H264 or DesktopPixels.Av1 or DesktopPixels.Hevc) && (!region.Full || (region.Width&15)!=0 || (region.Height&15)!=0) ||
+            (format==DesktopPixels.Scroll || !region.Full) && (region.Width != width || region.Height != height)) throw Invalid();
+        pending = new(next,region,GC.AllocateUninitializedArray<byte>(length),format);
         offset = 0;
     }
 

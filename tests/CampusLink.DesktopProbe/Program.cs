@@ -40,7 +40,7 @@ internal static partial class Program
         {
             try
             {
-                using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(args.FirstOrDefault()=="--motion-bench" ? 65 : 40));
+                using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(args.FirstOrDefault() is "--motion-bench" or "--scroll-bench" ? 65 : 40));
                 if (args.FirstOrDefault()=="--known-settings") await KnownSettingsProbe.RunAsync(args.ElementAtOrDefault(1),limit.Token);
                 else if (args.FirstOrDefault()=="--viewer-preview") ViewerPreview(args.ElementAtOrDefault(1));
                 else if (args.FirstOrDefault()=="--viewer-window-layout") await ViewerWindowLayout(args.ElementAtOrDefault(1));
@@ -52,6 +52,8 @@ internal static partial class Program
                 else if (args.FirstOrDefault()=="--tray") await TrayProbe.RunAsync(args.ElementAtOrDefault(1),limit.Token);
                 else if (args.FirstOrDefault()=="--request-alerts") await RequestAlertProbe.RunAsync(args.ElementAtOrDefault(1),limit.Token);
                 else if (args.FirstOrDefault()=="--codec-loopback") await DesktopMotionProbe.VerifyCodecsAsync(limit.Token);
+                else if (args.FirstOrDefault() is "--scroll-bench" or "--scroll-pixels")
+                    await ScrollBenchmark(args[0]=="--scroll-pixels",limit.Token);
                 else if (args.FirstOrDefault()=="--motion-bench") await DesktopMotionProbe.RunAsync(limit.Token,args.ElementAtOrDefault(1) switch
                 {
                     "--jpeg"=>DesktopVideoFormats.None,"--h264"=>DesktopVideoFormats.H264,"--av1"=>DesktopVideoFormats.Av1,"--hevc"=>DesktopVideoFormats.Hevc,

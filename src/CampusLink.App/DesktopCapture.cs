@@ -16,6 +16,9 @@ internal sealed class DesktopCapture : IDisposable
     private readonly Drawing.Bitmap bitmap;
     private readonly byte[] previous;
     private readonly DesktopDamage damage;
+    private readonly bool scrolling;
+    private DesktopRegion exactBase;
+    private byte[]? scrolled;
     private readonly Queue<DesktopFrame> pending=new(DesktopDamage.MaxRegions-1);
     private readonly MemoryStream encoded = new();
     private readonly EncoderParameters settings = new(1);
@@ -23,9 +26,10 @@ internal sealed class DesktopCapture : IDisposable
     private bool first = true;
     private long lastVideo,lastPreview;
 
-    internal DesktopCapture(Drawing.Rectangle area,int edge,bool videoAligned=false)
+    internal DesktopCapture(Drawing.Rectangle area,int edge,bool videoAligned=false,bool scrolling=false)
     {
         this.area = area;
+        this.scrolling=scrolling;
         double scale = Math.Min(1, Math.Min((double)edge / Math.Max(area.Width, area.Height),
             Math.Min((double)DesktopProtocol.MaxWidth / area.Width, (double)DesktopProtocol.MaxHeight / area.Height)));
         width = Math.Max(1,(int)Math.Round(area.Width * scale));
@@ -55,6 +59,7 @@ internal sealed class DesktopCapture : IDisposable
     internal bool HasPending=>pending.Count!=0;
     internal DesktopFrame? TakePending()=>pending.TryDequeue(out var frame) ? frame : null;
     internal unsafe Span<byte> Pixels=>new((void*)pixels,previous.Length);
+    internal DesktopRegion Screen=>new(width,height,0,0,width,height);
 
     internal DesktopFrame? Capture(int motionQuality,DesktopDuplication? gpu,bool highRefresh,out FrameCost cost,DesktopVideoPipeline? video=null,DesktopVideoRequest request=default)
     {
@@ -72,13 +77,16 @@ internal sealed class DesktopCapture : IDisposable
         bool refine=NeedsRefinement;
         ReadOnlySpan<byte> current=Pixels;
         int changed=0;
-        var screen=new DesktopRegion(width,height,0,0,width,height);
+        var screen=Screen;
         var region=first ? screen : damage.Measure(previous,current,out changed);
         bool motion=changed>=width*height*.24;
+        if (scrolling && !first && lastVideo==0 && video is not { Busy:true } &&
+            TryScroll(current,region,changed,out cost) is { } scroll) return scroll;
         if ((motion || (!refine && lastVideo!=0 && region.Valid)) && video is { Available:true } &&
             (width&15)==0 && (height&15)==0 && video.Schedule(screen,current,request,started))
         {
             if (motion) lastVideo=started;
+            exactBase=default;
             current.CopyTo(previous);
             return null;
         }
@@ -125,6 +133,59 @@ internal sealed class DesktopCapture : IDisposable
             if (encoded.Length>DesktopProtocol.MaxImage) Encode(image,52);
             if (encoded.Length > DesktopProtocol.MaxImage) throw new IOException("画面细节过多，无法按当前画质发送。");
         }
+        var frame=new DesktopFrame(0,region,encoded.ToArray(),format);
+        UpdateReference(current,region,format==DesktopPixels.LosslessBgr32);
+        return frame;
+    }
+
+    private DesktopFrame? TryScroll(ReadOnlySpan<byte> current,DesktopRegion damageRegion,int changed,out FrameCost cost)
+    {
+        cost=default;
+        var move=DesktopScrollDetector.Find(damageRegion,changed,previous,current,out int sourceY);
+        if (!move.Valid) return null;
+        var source=move with {Y=sourceY};
+        if (!Contains(exactBase,source))
+        {
+            // Lossy video/JPEG isn't a pixel-exact reference. Establish one lossless baseline
+            // for the area we need, then use moves on subsequent scroll steps.
+            int x=Math.Min(damageRegion.X,source.X),y=Math.Min(damageRegion.Y,source.Y);
+            var seed=new DesktopRegion(width,height,x,y,
+                Math.Max(damageRegion.X+damageRegion.RegionWidth,source.X+source.RegionWidth)-x,
+                Math.Max(damageRegion.Y+damageRegion.RegionHeight,source.Y+source.RegionHeight)-y);
+            WriteLossless(current,seed,CompressionLevel.Fastest);
+            if (encoded.Length is <13 or >DesktopProtocol.MaxImage) return null;
+            var baseline=new DesktopFrame(0,seed,encoded.ToArray(),DesktopPixels.LosslessBgr32);
+            UpdateReference(current,seed,true);
+            exactBase=seed;
+            cost=new(false,true);
+            return baseline;
+        }
+
+        var prediction=(scrolled??=GC.AllocateUninitializedArray<byte>(previous.Length)).AsSpan();
+        previous.AsSpan().CopyTo(prediction);
+        DesktopScroll.Copy(prediction,width*4,move,sourceY);
+        Span<DesktopRegion> patches=stackalloc DesktopRegion[DesktopScroll.MaxPatches+1];
+        int count=DesktopScrollDetector.Patches(Screen,prediction,current,patches),area=0;
+        foreach (var patch in patches[..count]) area+=patch.RegionWidth*patch.RegionHeight;
+        if (area>Math.Min(DesktopScroll.MaxPatchPixels,changed*2/5)) return null;
+        byte[] bytes=DesktopScroll.Encode(sourceY,patches[..count],current,width*4);
+        if (bytes.Length>DesktopProtocol.MaxImage) return null;
+        current.CopyTo(previous);
+        return new(0,move,bytes,DesktopPixels.Scroll);
+    }
+
+    private static bool Contains(DesktopRegion outer,DesktopRegion inner) =>
+        outer.Valid && outer.X<=inner.X && outer.Y<=inner.Y &&
+        outer.X+outer.RegionWidth>=inner.X+inner.RegionWidth && outer.Y+outer.RegionHeight>=inner.Y+inner.RegionHeight;
+
+    private void UpdateReference(ReadOnlySpan<byte> current,DesktopRegion region,bool lossless)
+    {
+        if (scrolling)
+        {
+            if (lossless && (!exactBase.Valid || Contains(region,exactBase))) exactBase=region;
+            else if (!lossless && region.X<exactBase.X+exactBase.RegionWidth && exactBase.X<region.X+region.RegionWidth &&
+                region.Y<exactBase.Y+exactBase.RegionHeight && exactBase.Y<region.Y+region.RegionHeight) exactBase=default;
+        }
         // All regions from this snapshot are drained in order before the next capture.
         if (region.Full) current.CopyTo(previous);
         else for (int row=region.Y;row<region.Y+region.RegionHeight;row++)
@@ -132,7 +193,6 @@ internal sealed class DesktopCapture : IDisposable
             int offset=(row*width+region.X)*4, count=region.RegionWidth*4;
             current.Slice(offset,count).CopyTo(previous.AsSpan(offset,count));
         }
-        return new(0,region,encoded.ToArray(),format);
     }
 
     private void CopyGdi()
@@ -167,14 +227,20 @@ internal sealed class DesktopCapture : IDisposable
                 }
             if (tested==0 || same*5<tested*4) return false;
         }
+        WriteLossless(bytes,region,region.Full || highRefresh && region.RegionWidth*region.RegionHeight<=180_000 ?
+            CompressionLevel.Fastest : CompressionLevel.Optimal);
+        return encoded.Length is >= 13 and <= 256 * 1024;
+    }
+
+    private void WriteLossless(ReadOnlySpan<byte> bytes,DesktopRegion region,CompressionLevel level)
+    {
         encoded.SetLength(0);
-        using (var compressed=new ZLibStream(encoded,region.Full || highRefresh && region.RegionWidth*region.RegionHeight<=180_000 ? CompressionLevel.Fastest : CompressionLevel.Optimal,leaveOpen:true))
+        using (var compressed=new ZLibStream(encoded,level,leaveOpen:true))
         {
             if (region.Full) compressed.Write(bytes);
             else for (int y=region.Y; y<region.Y+region.RegionHeight; y++)
                 compressed.Write(bytes.Slice((y*width+region.X)*4,region.RegionWidth*4));
         }
-        return encoded.Length is >= 13 and <= 256 * 1024;
     }
 
     private void Encode(Drawing.Bitmap image, int quality)

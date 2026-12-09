@@ -332,6 +332,13 @@ internal sealed partial class RemoteDesktop : IDisposable
 
     private async Task Display(Session s, DesktopFrame frame)
     {
+        if (frame.Format==DesktopPixels.Scroll)
+        {
+            if (!s.Peer.Wire.LocalScroll) throw new IOException("对方发送了未经协商的滚动区域。");
+            var update=DesktopScroll.Decode(frame);
+            await Present(s,frame.Sequence,view=>view.ShowScroll(update)).ConfigureAwait(false);
+            return;
+        }
         var region=frame.Region;
         int length=region.RegionWidth*region.RegionHeight*4;
         var pixels=ArrayPool<byte>.Shared.Rent(length);
@@ -373,16 +380,21 @@ internal sealed partial class RemoteDesktop : IDisposable
                 BitmapSource bgr=decoded.Format==PixelFormats.Bgr32 ? decoded : new FormatConvertedBitmap(decoded,PixelFormats.Bgr32,null,0);
                 bgr.CopyPixels(pixels,region.RegionWidth*4,0);
             }
-            Interlocked.Exchange(ref s.LastHeard,clock.GetTimestamp());
-            bool drawn=await main.Dispatcher.InvokeAsync(() =>
-            {
-                if (session!=s || s.Peer.Wire.Closed.IsCancellationRequested || s.Viewer is null) return false;
-                s.Viewer.ShowFrame(region,pixels,frame.Format);
-                return true;
-            },DispatcherPriority.Input);
-            if (drawn) DesktopPresentation.Acknowledge(s.Peer.Wire,s.Id,frame.Sequence);
+            await Present(s,frame.Sequence,view=>view.ShowFrame(region,pixels,frame.Format)).ConfigureAwait(false);
         }
         finally { ArrayPool<byte>.Shared.Return(pixels); }
+    }
+
+    private async Task Present(Session s,int sequence,Action<DesktopViewer> paint)
+    {
+        Interlocked.Exchange(ref s.LastHeard,clock.GetTimestamp());
+        bool drawn=await main.Dispatcher.InvokeAsync(() =>
+        {
+            if (session!=s || s.Peer.Wire.Closed.IsCancellationRequested || s.Viewer is null) return false;
+            paint(s.Viewer);
+            return true;
+        },DispatcherPriority.Input);
+        if (drawn) DesktopPresentation.Acknowledge(s.Peer.Wire,s.Id,sequence);
     }
 
     private void ApplyInput(Session s,DesktopInput input)

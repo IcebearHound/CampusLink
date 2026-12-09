@@ -361,7 +361,7 @@ internal sealed partial class BrowserWorkspace
         var ct=timeout.Token;
         try
         {
-            var rtc=p.Rtc=new BrowserRtc(dial,desktopEnabled:true,desktopVideo:DesktopVideoCodec.ReceiveFormats);
+            var rtc=p.Rtc=new BrowserRtc(dial,desktopEnabled:true,desktopVideo:DesktopVideoCodec.ReceiveFormats,desktopScroll:true);
             await meshApi.ConnectPeerAsync(current.Ticket!,p.Member.Id,rtc,offer,p.Answer.Task,ct);
             await p.Engine.AttachAsync(rtc,ct);
             if (p.Ended || !rooms.Contains(current)) return;

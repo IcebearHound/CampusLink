@@ -317,6 +317,29 @@ internal sealed class DesktopViewer : Window
 
         }
         bitmap.WritePixels(new Int32Rect(region.X,region.Y,region.RegionWidth,region.RegionHeight),pixels,region.RegionWidth*4,0);
+        FrameDrawn();
+    }
+
+    internal unsafe void ShowScroll(DesktopScroll update)
+    {
+        var target=update.Target;
+        if (bitmap is null || bitmap.PixelWidth!=target.Width || bitmap.PixelHeight!=target.Height)
+            throw new IOException("没有可复用的远程桌面画面。");
+        bitmap.Lock();
+        try
+        {
+            int stride=bitmap.BackBufferStride;
+            update.Apply(new Span<byte>((void*)bitmap.BackBuffer,stride*target.Height),stride);
+            Mark(target);
+            foreach (var patch in update.Patches) Mark(patch.Region);
+        }
+        finally { bitmap.Unlock(); }
+        FrameDrawn();
+        void Mark(DesktopRegion rect)=>bitmap.AddDirtyRect(new(rect.X,rect.Y,rect.RegionWidth,rect.RegionHeight));
+    }
+
+    private void FrameDrawn()
+    {
         long now=Stopwatch.GetTimestamp();
         if (lastFrame==0 || Stopwatch.GetElapsedTime(lastFrame,now).TotalMilliseconds>500)
         { sampleStarted=now; sampleCount=0; UpdateFrameRate(null); }
