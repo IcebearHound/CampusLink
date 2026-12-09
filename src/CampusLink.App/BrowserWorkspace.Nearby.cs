@@ -21,7 +21,7 @@ internal sealed partial class BrowserWorkspace
         var actions=Actions(body);
         DialogButton(actions,"查找设备","history",async ()=>await RunNearby(false),true);
         DialogButton(actions,"让对方找到我","monitor",async ()=>await RunNearby(true));
-        Caption(body,"一台选择让对方找到我，另一台选择查找设备。无需外网，也不用另发配对码。");
+        Caption(body,"一台等待，另一台查找。无需外网，也不用分享邀请。");
         DialogButton(Actions(body),"改用离线链接","link",async ()=>await ManualOffer())
             .SetResourceReference(FrameworkElement.StyleProperty,"Quiet");
         if (failure is not null) Feedback(failure,true);
