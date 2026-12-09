@@ -7,6 +7,7 @@ namespace CampusLink.App;
 
 internal sealed class DesktopInputTarget(Drawing.Rectangle monitor)
 {
+    internal const int InjectionMarker = 0x434c4b42;
     private readonly Drawing.Rectangle desktop = Forms.SystemInformation.VirtualScreen;
     private readonly HashSet<int> keys = [], buttons = [];
 
@@ -71,7 +72,7 @@ internal sealed class DesktopInputTarget(Drawing.Rectangle monitor)
     }
 
     private static NativeInput Unicode(char unit,uint flags) =>
-        new() { Type=1,Union=new() { Key=new() { Scan=unit,Flags=flags } } };
+        new() { Type=1,Union=new() { Key=new() { Scan=unit,Flags=flags,Extra=InjectionMarker } } };
 
     public void Release()
     {
@@ -134,7 +135,7 @@ internal sealed class DesktopInputTarget(Drawing.Rectangle monitor)
     private static NativeInput Key(int code,bool up)
     {
         uint extended = code is >= 0x21 and <= 0x2e or 0x5b or 0x5c or 0x5d or 0x6f or 0x90 or 0xa3 or 0xa5 ? 1u : 0;
-        return new() { Type=1,Union=new() { Key=new() { VirtualKey=(ushort)code,Flags=extended | (up ? 2u : 0) } } };
+        return new() { Type=1,Union=new() { Key=new() { VirtualKey=(ushort)code,Flags=extended | (up ? 2u : 0),Extra=InjectionMarker } } };
     }
     private static bool Submit(NativeInput[] inputs) => SendInput((uint)inputs.Length,inputs,Marshal.SizeOf<NativeInput>()) == inputs.Length;
 

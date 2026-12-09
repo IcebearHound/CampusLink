@@ -48,6 +48,7 @@ internal sealed class DesktopViewer : Window
     private readonly Action<DesktopInput> send;
     private readonly DispatcherTimer moves,activity;
     private readonly HashSet<int> pressed = [], keys = [];
+    private DesktopKeyboardCapture? keyboard;
     private DesktopInput? move;
     private WriteableBitmap? bitmap;
     private bool control, canSendText, fullscreen, remotePointerVisible;
@@ -253,13 +254,20 @@ internal sealed class DesktopViewer : Window
             e.Handled = true;
         };
         stage.LostMouseCapture += (_,_) => { if (pressed.Count != 0) Release(); };
+        stage.GotKeyboardFocus += (_,_) =>
+        {
+            if (!control || bitmap is null) return;
+            keyboard ??= new(Dispatcher,new WindowInteropHelper(this).Handle,HasRemoteKeyboardFocus,
+                vk=>vk==0x7a || (vk==0x1b && (fullscreen || textPanel.IsVisible)),SendKey);
+            stage.ToolTip=keyboard.TryInstall() ? null : "未能接管 Windows 快捷键。请切换焦点后重试。";
+        };
         stage.LostKeyboardFocus += (_,_) => Release();
         stage.SizeChanged += (_,_) => Pointer();
         PreviewKeyDown += (_,e) => KeyEvent(e,true);
         PreviewKeyUp += (_,e) => KeyEvent(e,false);
         Deactivated += (_,_) => Release();
         StateChanged += (_,_) => { if (WindowState==WindowState.Normal && bitmap is not null) OpenStage(); };
-        Closed += (_,_) => { moves.Stop(); activity.Stop(); Release(); };
+        Closed += (_,_) => { keyboard?.Dispose(); moves.Stop(); activity.Stop(); Release(); };
     }
 
     internal void Accepted(bool canControl,bool textSupported)
@@ -505,7 +513,7 @@ internal sealed class DesktopViewer : Window
             e.Handled=true;
             return;
         }
-        if (e.Key == Key.F11 && full.IsVisible)
+        if (e.Key == Key.F11 && full.Visibility==Visibility.Visible)
         {
             if (down && !e.IsRepeat) ToggleFullscreen();
             e.Handled=true;
@@ -517,14 +525,23 @@ internal sealed class DesktopViewer : Window
             e.Handled=true;
             return;
         }
-        if (!control || !stage.IsKeyboardFocused || bitmap is null) return;
+        // The native route owns key transitions when available. In the fallback leave Win
+        // local instead of letting the Start menu react on both computers.
+        if (keyboard is { Installed:true } || !HasRemoteKeyboardFocus()) return;
         Key key=e.Key switch { Key.System=>e.SystemKey,Key.ImeProcessed=>e.ImeProcessedKey,_=>e.Key };
         int vk=KeyInterop.VirtualKeyFromKey(key);
-        if (vk is <= 0 or > 254) return;
+        if (vk is <=0 or >254 or 0x5b or 0x5c) return;
+        SendKey(vk,down);
+        e.Handled=true;
+    }
+
+    private bool HasRemoteKeyboardFocus() => control && IsActive && stage.IsKeyboardFocused && bitmap is not null;
+
+    private void SendKey(int vk,bool down)
+    {
         if (down) keys.Add(vk);
         else if (!keys.Remove(vk)) return;
         send(new(down ? DesktopInputKind.KeyDown : DesktopInputKind.KeyUp,Detail:vk));
-        e.Handled=true;
     }
 
     private void FlushPosition()
@@ -537,6 +554,7 @@ internal sealed class DesktopViewer : Window
 
     private void Release()
     {
+        keyboard?.Reset();
         bool release=pressed.Count!=0 || keys.Count!=0;
         move=null;
         pressed.Clear();
