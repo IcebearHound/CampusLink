@@ -131,8 +131,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         viewer.Deactivated+=(_,_)=>WorkspaceOwner?.SetRemoteViewFocus(false);
         viewer.Closed+=(_,_)=>WorkspaceOwner?.SetRemoteViewFocus(false);
         ConfirmViewerClose(s,viewer);
-        // Keep the workbench (and its connection) alive behind the independent viewer.
-        main.Hide();
+        // Leave the workbench's taskbar button available while the viewer has focus.
         viewer.Show();
         _=Watch(s);
         _=BeginRequest(s);
@@ -535,6 +534,8 @@ internal sealed partial class RemoteDesktop : IDisposable
         window.Left=SystemParameters.WorkArea.Right-window.Width-16;
         window.Top=SystemParameters.WorkArea.Top+40;
         MinimizeOnClose(s,window);
+        RemoteDesktopTaskbar.Separate(window);
+        window.Closing+=(_,e)=> { if (!e.Cancel) RemoteDesktopTaskbar.Clear(window); };
         approval?.Close();
 
         string? shortcut=null;

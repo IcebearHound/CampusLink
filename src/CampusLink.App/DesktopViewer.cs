@@ -61,11 +61,11 @@ internal sealed class DesktopViewer : Window
         this.getFile=getFile;
         this.syncClipboard=syncClipboard;
         Title = "远程桌面 · " + device;
-        Icon = BitmapFrame.Create(new Uri("pack://application:,,,/CampusLink;component/Assets/RemoteDesktop.ico"));
         Width = 360;
         SizeToContent = SizeToContent.Height;
         ResizeMode = ResizeMode.CanMinimize;
         ShowInTaskbar = true;
+        RemoteDesktopTaskbar.Separate(this);
         PopupWindow.ApplyChrome(this);
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         SetResourceReference(BackgroundProperty,"Panel");
@@ -277,16 +277,10 @@ internal sealed class DesktopViewer : Window
         Closed += (_,_) => { keyboard?.Dispose(); moves.Stop(); activity.Stop(); Release(); };
     }
 
-    protected override void OnSourceInitialized(EventArgs e)
-    {
-        base.OnSourceInitialized(e);
-        DesktopViewerTaskbar.SetIdentity(new WindowInteropHelper(this).Handle,true);
-    }
-
     protected override void OnClosing(CancelEventArgs e)
     {
         base.OnClosing(e);
-        if (!e.Cancel) DesktopViewerTaskbar.SetIdentity(new WindowInteropHelper(this).Handle,false);
+        if (!e.Cancel) RemoteDesktopTaskbar.Clear(this);
     }
 
     internal void WaitingForPeer(bool received)

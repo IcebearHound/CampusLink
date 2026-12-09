@@ -1,16 +1,26 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Windows.Interop;
+using System.Windows.Media.Imaging;
 
 namespace CampusLink.App;
 
-internal static class DesktopViewerTaskbar
+internal static class RemoteDesktopTaskbar
 {
     internal const string AppId = "CampusLink.RemoteDesktop";
     private static readonly Guid appProperties = new("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3");
     private static readonly PropertyKey appIdKey = new(appProperties,5);
     private static readonly PropertyKey preventPinningKey = new(appProperties,9);
 
-    internal static void SetIdentity(nint hwnd,bool enabled)
+    internal static void Separate(Window window)
+    {
+        window.Icon = BitmapFrame.Create(new Uri("pack://application:,,,/CampusLink;component/Assets/RemoteDesktop.ico"));
+        window.SourceInitialized += (_, _) => SetIdentity(new WindowInteropHelper(window).Handle, true);
+    }
+
+    internal static void Clear(Window window) => SetIdentity(new WindowInteropHelper(window).Handle, false);
+
+    private static void SetIdentity(nint hwnd,bool enabled)
     {
         var iid=typeof(IPropertyStore).GUID;
         if (hwnd==0) return;

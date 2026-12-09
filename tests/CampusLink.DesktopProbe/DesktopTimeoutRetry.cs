@@ -62,7 +62,7 @@ internal static partial class Program
             clock.Advance(7);
             remote.Request(tracked);
             var secondViewer=remote.Viewer;
-            if (secondViewer is null || secondViewer==firstViewer || firstViewer.IsVisible || main.IsVisible ||
+            if (secondViewer is null || secondViewer==firstViewer || firstViewer.IsVisible || !main.IsVisible ||
                 notices.Count!=2 || !notices[1].Contains("超时"))
                 throw new IOException("An expired viewer blocked the retry: "+string.Join(" / ",notices));
             await Read(DesktopMessage.End,first);

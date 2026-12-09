@@ -33,6 +33,7 @@ internal static partial class Program
         if (args.FirstOrDefault() is "--trusted-reconnect" or "--known-signal-guidance" or "--device-request-flow") return KnownReconnectProbe.Run(args);
         if (args.FirstOrDefault()=="--nearby-ui") return NearbyUiProbe.Run(args.ElementAtOrDefault(1));
         if (args.FirstOrDefault()=="--device-groups") return RunDeviceGroups(args);
+        if (args.FirstOrDefault()=="--tray") return TrayProbe.Run(args.ElementAtOrDefault(1));
         var app=new Application { ShutdownMode=ShutdownMode.OnExplicitShutdown };
         foreach (string resource in new[] { "Palettes/Light.xaml","Theme.xaml" })
             app.Resources.MergedDictionaries.Add(new ResourceDictionary { Source=new($"pack://application:,,,/CampusLink;component/{resource}") });
@@ -49,7 +50,6 @@ internal static partial class Program
                 else if (args.FirstOrDefault()=="--desktop-timeout-retry") await DesktopTimeoutRetry(limit.Token);
                 else if (args.FirstOrDefault()=="--keyboard") await KeyboardProbe(limit.Token);
                 else if (args.FirstOrDefault()=="--popups") await PopupProbe.RunAsync(args.ElementAtOrDefault(1),limit.Token);
-                else if (args.FirstOrDefault()=="--tray") await TrayProbe.RunAsync(args.ElementAtOrDefault(1),limit.Token);
                 else if (args.FirstOrDefault()=="--request-alerts") await RequestAlertProbe.RunAsync(args.ElementAtOrDefault(1),limit.Token);
                 else if (args.FirstOrDefault()=="--codec-loopback") await DesktopMotionProbe.VerifyCodecsAsync(limit.Token);
                 else if (args.FirstOrDefault() is "--scroll-bench" or "--scroll-pixels")
@@ -336,18 +336,18 @@ internal static partial class Program
             byte[] request=await Next();
             if (!DesktopProtocol.TryRead(request,out var kind,out id) || kind!=DesktopMessage.Request) throw new IOException("Controller did not request consent.");
             var viewer=await WaitWindow("远程桌面 · 实验室电脑",token);
-            if (fixture.IsVisible || viewer.Owner is not null || !viewer.ShowInTaskbar ||
+            if (!fixture.IsVisible || viewer.Owner is not null || !viewer.ShowInTaskbar ||
                 viewer.Icon?.ToString().Contains("/RemoteDesktop.ico",StringComparison.Ordinal)!=true)
-                throw new IOException("The viewer did not replace the main window with an independent window and icon.");
+                throw new IOException("The viewer did not open beside the workbench with an independent window and icon.");
             await CheckCompact(viewer,preview is null ? null : Path.ChangeExtension(preview,".waiting.png"));
             ClickCloseButton(viewer);
             var cancelClose=await WaitWindow("关闭远程桌面？",token);
-            if (cancelClose.Owner!=viewer || fixture.IsVisible)
-                throw new IOException("The viewer must own the confirmation without restoring the workbench.");
+            if (cancelClose.Owner!=viewer || !fixture.IsVisible)
+                throw new IOException("The viewer must own the confirmation without hiding the workbench.");
             if (preview is not null) await SaveWindow(cancelClose,Path.ChangeExtension(preview,".confirm.png"));
             Click(cancelClose,"取消");
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
-            if (!viewer.IsVisible || fixture.IsVisible)
+            if (!viewer.IsVisible || !fixture.IsVisible)
                 throw new IOException("Cancelling close interrupted the remote workspace.");
             await ClickViewerMenu(viewer,"最小化");
             DesktopProtocol.Send(peer,DesktopMessage.Accept,id,[1]);

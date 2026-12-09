@@ -2,24 +2,57 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Threading;
 using CampusLink.App;
+using CampusLink.Core;
 using Drawing = System.Drawing;
 using Forms = System.Windows.Forms;
 
 internal static class TrayProbe
 {
-    internal static async Task RunAsync(string? captures, CancellationToken token)
+    private sealed class Fixture(string directory, string? captures) : App
     {
-        var window = new Window { Title = "CampusLink launch fixture", Width = 480, Height = 320 };
-        string pipe = "CampusLink.TrayProbe." + Guid.NewGuid().ToString("N");
+        protected override async void OnStartup(StartupEventArgs e)
+        {
+            try
+            {
+                var profile = new Profile(directory);
+                profile.Settings.FirstRunGuideCompleted = true;
+                profile.Settings.ShowWorkspaceInThisPc = false;
+                profile.Settings.ReceiveDirectory = Path.Combine(directory, "received");
+                var workspace = new MainWindow(new RelayState(profile));
+                MainWindow = workspace;
+                using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+                await ExerciseAsync(this, workspace, directory, captures, limit.Token);
+                Shutdown(0);
+            }
+            catch (Exception ex) { Console.Error.WriteLine(ex); Shutdown(1); }
+        }
+    }
+
+    internal static int Run(string? captures)
+    {
+        var root = Directory.CreateTempSubdirectory("campuslink-tray-");
         try
         {
-            using var activation = new DesktopActivation(pipe, () => window.Dispatcher.InvokeAsync(() => DesktopActivation.Show(window)));
+            var app = new Fixture(root.FullName, captures) { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+            foreach (string resource in new[] { "Palettes/Light.xaml", "Theme.xaml" })
+                app.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new($"pack://application:,,,/CampusLink;component/{resource}") });
+            return app.Run();
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    private static async Task ExerciseAsync(App app, MainWindow window, string directory, string? captures, CancellationToken token)
+    {
+        string pipe = "CampusLink.TrayProbe." + Guid.NewGuid().ToString("N");
+        using (var activation = new DesktopActivation(pipe, () => window.Dispatcher.InvokeAsync(app.ShowMain)))
+        {
             await Launch();
             if (!window.IsVisible || window.WindowState != WindowState.Normal)
                 throw new IOException("A second process did not open the primary window from the tray.");
@@ -42,11 +75,13 @@ internal static class TrayProbe
                 throw new IOException("Reopening a closed-to-tray window failed.");
             Console.WriteLine("PASS activation from a separate process opens the same hidden or minimized window and preserves maximization");
 
+            await CheckRemoteAsync(window, directory, Launch, token);
+
             using var source = Application.GetResourceStream(new("pack://application:,,,/CampusLink;component/Assets/CampusLink.ico")).Stream;
             using var icon = new Drawing.Icon(source);
             bool widgetVisible = false, widgetAvailable = true, quit = false, openedRequests = false;
             int waiting = 0;
-            using var menu = new TrayMenu(icon, () => DesktopActivation.Show(window), () => widgetVisible = !widgetVisible,
+            using var menu = new TrayMenu(icon, app.ShowMain, () => widgetVisible = !widgetVisible,
                 () => quit = true, () => (widgetVisible, widgetAvailable), () => waiting, () => openedRequests = true);
             var actions = menu.Items.OfType<Forms.ToolStripMenuItem>().ToArray();
             var position = new Drawing.Point(120, 120);
@@ -113,7 +148,6 @@ internal static class TrayProbe
                 bitmap.Save(Path.Combine(captures, name + ".png"));
             }
         }
-        finally { window.Close(); }
 
         async Task Launch()
         {
@@ -126,6 +160,58 @@ internal static class TrayProbe
             await child.WaitForExitAsync(token);
             if (child.ExitCode != 0) throw new IOException("The second process did not hand off activation.");
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        }
+    }
+
+    private static async Task CheckRemoteAsync(MainWindow window, string directory, Func<Task> launch, CancellationToken token)
+    {
+        // Use the desktop controller belonging to the real workbench so App.ShowMain sees its live viewer.
+        const BindingFlags fields = BindingFlags.NonPublic | BindingFlags.Instance;
+        var browser = (BrowserWorkspace)typeof(MainWindow).GetField("browser", fields)!.GetValue(window)!;
+        var desktop = (RemoteDesktop)typeof(BrowserWorkspace).GetField("desktop", fields)!.GetValue(browser)!;
+        using var local = new BrowserRtc(true, useStun: false, desktopEnabled: true);
+        using var peer = new BrowserRtc(false, useStun: false, desktopEnabled: true);
+        using var files = new BrowserTransfers(Path.Combine(directory, "local"));
+        using var other = new BrowserTransfers(Path.Combine(directory, "peer"));
+        peer.RemoteDescription(await local.LocalDescriptionAsync(true, token), true);
+        local.RemoteDescription(await peer.LocalDescriptionAsync(false, token), false);
+        await Task.WhenAll(files.AttachAsync(local, token), other.AttachAsync(peer, token));
+        var wire = other.Desktop ?? throw new IOException("No fixture desktop channel.");
+        var tracked = desktop.Track(files.Desktop, "测试电脑") ?? throw new IOException("No fixture desktop peer.");
+        await using var incoming = wire.ReadAsync(token).GetAsyncEnumerator();
+        desktop.Request(tracked);
+        var id = await Read(DesktopMessage.Request);
+        var viewer = window.RemoteViewer ?? throw new IOException("No active remote window.");
+        if (!window.IsVisible || !window.ShowInTaskbar || !viewer.ShowInTaskbar || viewer.Owner is not null)
+            throw new IOException("The workbench lost its taskbar window when the independent viewer opened.");
+        DesktopProtocol.Send(wire, DesktopMessage.Accept, id, [0]);
+        await Read(DesktopMessage.Pulse, id);
+
+        bool viewerHadFocus = viewer.IsActive;
+        window.Close(); // Close to tray, then reopen from the shortcut while still connected.
+        if (window.IsVisible) throw new IOException("The workbench did not close to the tray.");
+        await launch();
+        if (!window.IsVisible || (viewerHadFocus && !window.IsActive) || window.RemoteViewer != viewer || !viewer.IsVisible)
+            throw new IOException("Shortcut activation did not switch from the active viewer to the same workbench.");
+
+        window.WindowState = WindowState.Minimized;
+        viewer.WindowState = WindowState.Minimized;
+        await launch();
+        if (window.WindowState != WindowState.Normal || viewer.WindowState != WindowState.Minimized)
+            throw new IOException("Shortcut activation must restore the workbench, not the minimized viewer.");
+        DesktopProtocol.Send(wire, DesktopMessage.Pulse, id);
+        await Read(DesktopMessage.Pulse, id);
+        DesktopProtocol.Send(wire, DesktopMessage.End, id);
+        while (window.RemoteViewer is not null) await Task.Delay(15, token);
+        Console.WriteLine("PASS both taskbar windows stay available; relaunch restores the original workbench without restarting the remote session");
+
+        async Task<Guid> Read(DesktopMessage expected, Guid? session = null)
+        {
+            while (await incoming.MoveNextAsync())
+                if (DesktopProtocol.TryRead(incoming.Current, out var kind, out var found) &&
+                    kind == expected && (session is null || found == session))
+                    return found;
+            throw new IOException("No " + expected + " on the test desktop channel.");
         }
     }
 

@@ -8,7 +8,7 @@ public partial class App : Application
 {
     private Profile? profile;
     private RelayState? state;
-    private MainWindow? main;
+    private MainWindow? main => MainWindow as MainWindow;
     private WidgetWindow? widget;
     private WidgetShortcuts? shortcuts;
     private ShellDragMonitor? dragMonitor;
@@ -87,22 +87,22 @@ public partial class App : Application
             ApplyAppearance();
             state.PropertyChanged += ThemeChanged;
             SystemEvents.UserPreferenceChanged += SystemAppearanceChanged;
-            main = new MainWindow(state);
-            MainWindow = main;
+            var workspace = new MainWindow(state);
+            MainWindow = workspace;
             InitializeShortcuts();
             dragMonitor = new(DragChanged);
             dragMonitor.Enable(state.WidgetOnDrag);
             state.FileReceived += FileReceived;
             CreateTray();
-            if (!startInTray) main.Show();
+            if (!startInTray) workspace.Show();
             else
             {
                 // Initialize the main window handle for tray activation.
-                _ = new System.Windows.Interop.WindowInteropHelper(main).EnsureHandle();
+                _ = new System.Windows.Interop.WindowInteropHelper(workspace).EnsureHandle();
             }
             if (state.Options.WidgetShown && !startInTray) ShowWidget();
-            main.StartCacheCleanup();
-            main.BeginUpdateChecks();
+            workspace.StartCacheCleanup();
+            workspace.BeginUpdateChecks();
             if (e.Args.Length >= 3 && e.Args[0] is "--maintenance-probe" or "--maintenance-result" &&
                 Guid.TryParseExact(e.Args[1], "N", out Guid id) && int.TryParse(e.Args[2], out int helper))
                 Dispatcher.BeginInvoke(new Action(() => _ = FinishMaintenanceAsync(e.Args[0] == "--maintenance-probe", id, helper)),
@@ -229,7 +229,7 @@ public partial class App : Application
 
     internal void ShowMain()
     {
-        if (!Quitting && main is { } workspace) DesktopActivation.Show(workspace.RemoteViewer ?? workspace);
+        if (!Quitting && main is { } workspace) DesktopActivation.Show(workspace);
     }
 
     private bool remoteViewFocused, restoreWidgetAfterRemote;
@@ -344,6 +344,7 @@ public partial class App : Application
 
     internal Window PromptOwner()
     {
+        if (main is { IsActive: true } activeWorkspace) return activeWorkspace;
         if (main?.RemoteViewer is { } viewer)
         {
             if (viewer.WindowState == WindowState.Minimized) DesktopActivation.Show(viewer);
