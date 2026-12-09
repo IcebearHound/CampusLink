@@ -46,6 +46,9 @@ internal static partial class Program
             {
                 using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(args.FirstOrDefault() is "--motion-bench" or "--scroll-bench" ? 65 : 40));
                 if (args.FirstOrDefault()=="--known-settings") await KnownSettingsProbe.RunAsync(args.ElementAtOrDefault(1),limit.Token);
+                else if (args.FirstOrDefault()=="--remote-app-ui") await RemoteAppUi(args.ElementAtOrDefault(1));
+                else if (args.FirstOrDefault()=="--remote-app") await RemoteAppFlow(args.ElementAtOrDefault(1),limit.Token);
+                else if (args.FirstOrDefault()=="--remote-app-fixture") await RemoteAppFixture();
                 else if (args.FirstOrDefault()=="--viewer-preview") ViewerPreview(args.ElementAtOrDefault(1));
                 else if (args.FirstOrDefault()=="--viewer-window-layout") await ViewerWindowLayout(args.ElementAtOrDefault(1));
                 else if (args.FirstOrDefault()=="--moonlight") await MoonlightProbe.RunAsync(args.ElementAtOrDefault(1),limit.Token);

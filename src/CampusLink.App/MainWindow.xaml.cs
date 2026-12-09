@@ -116,6 +116,7 @@ public partial class MainWindow : Window
     private void GoConnect(object sender, RoutedEventArgs e) => Switch("Connect");
     private void OpenDesktop(object sender, RoutedEventArgs e) => browser.OpenDesktop();
     private void OpenStreamDesktop(object sender, RoutedEventArgs e) => browser.OpenDesktop(streaming:true);
+    private void OpenRemoteApp(object sender, RoutedEventArgs e) => browser.OpenRemoteApp();
     private void OpenRemoteAccess(object sender, RoutedEventArgs e) => browser.OpenRemoteAccessSettings();
 
     internal void RefreshConnectionView()
@@ -130,6 +131,7 @@ public partial class MainWindow : Window
         Glyph.SetIcon(ConnectionAction, active || browser.Pairing ? "arrow" : "link");
         DesktopAction.Visibility = browser.DesktopAvailable ? Visibility.Visible : Visibility.Collapsed;
         StreamDesktopAction.Visibility = BundledStreaming.Present ? Visibility.Visible : Visibility.Collapsed;
+        RemoteAppAction.Visibility = browser.RemoteAppAvailable ? Visibility.Visible : Visibility.Collapsed;
         ConnectionPeer.Text = DeviceDisplayName;
         ConnectionChannel.Text = active ? browser.Channel : "";
         ConnectionDetail.Text = browser.Detail;

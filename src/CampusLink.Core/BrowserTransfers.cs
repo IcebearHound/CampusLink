@@ -147,7 +147,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
         _ = ReceiveAsync(link);
         try
         {
-            Send(link,new {type="hello",version=1,session,clipboard=clipboardEnabled ? 1 : 0,desktopClipboard=transport.Desktop is not null && (clipboardEnabled || desktopClipboardOnly) ? 1 : 0,paths=workspace is not null,transferControl=1,desktop=transport.Desktop is null ? 0 : 1,desktopText=transport.Desktop is not null,desktopRecovery=transport.Desktop is not null && transport is BrowserRtc {CanNegotiateDesktopRecovery:true} ? 1 : 0,desktopVideo=(byte)(transport.Desktop?.LocalVideo ?? DesktopVideoFormats.None),desktopScroll=transport.Desktop?.LocalScroll==true ? 1 : 0,desktopStreaming=transport.Desktop?.LocalStreaming==true ? 1 : 0,desktopChallenge=transport.Desktop?.LocalChallenge,knownDevices=rememberDevices?1:0,knownReconnect=rememberDevices?1:0});
+            Send(link,new {type="hello",version=1,session,clipboard=clipboardEnabled ? 1 : 0,desktopClipboard=transport.Desktop is not null && (clipboardEnabled || desktopClipboardOnly) ? 1 : 0,paths=workspace is not null,transferControl=1,desktop=transport.Desktop is null ? 0 : 1,desktopText=transport.Desktop is not null,desktopApp=transport.Desktop is not null ? 1 : 0,desktopRecovery=transport.Desktop is not null && transport is BrowserRtc {CanNegotiateDesktopRecovery:true} ? 1 : 0,desktopVideo=(byte)(transport.Desktop?.LocalVideo ?? DesktopVideoFormats.None),desktopScroll=transport.Desktop?.LocalScroll==true ? 1 : 0,desktopStreaming=transport.Desktop?.LocalStreaming==true ? 1 : 0,desktopChallenge=transport.Desktop?.LocalChallenge,knownDevices=rememberDevices?1:0,knownReconnect=rememberDevices?1:0});
             await link.Hello.Task.WaitAsync(TimeSpan.FromSeconds(8),token).ConfigureAwait(false);
         }
         catch { transport.Dispose(); throw; }
@@ -396,6 +396,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
                 desktop.RemoteVideo=(DesktopVideoFormats)(Number(obj,"desktopVideo")&(int)DesktopVideoFormats.All);
                 desktop.RemoteScroll=Number(obj,"desktopScroll")==1;
                 desktop.RemoteStreaming=Number(obj,"desktopStreaming")==1;
+                desktop.SupportsRemoteApp=Number(obj,"desktopApp")==1;
                 desktop.SupportsTextInput = obj.TryGetProperty("desktopText",out var textInput) && textInput.ValueKind==JsonValueKind.True;
                 if (Guid.TryParseExact(Value(obj,"desktopChallenge"),"D",out var challenge)) desktop.RemoteChallenge=challenge;
                 link.DesktopEnabled=true;

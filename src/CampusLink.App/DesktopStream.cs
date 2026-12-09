@@ -4,7 +4,7 @@ using Drawing = System.Drawing;
 
 namespace CampusLink.App;
 
-internal sealed class DesktopStream(DesktopVideoFormats formats=DesktopVideoFormats.None)
+internal sealed partial class DesktopStream(DesktopVideoFormats formats=DesktopVideoFormats.None)
 {
     private readonly DesktopPacing pacing=new(formats!=DesktopVideoFormats.None);
     private readonly DesktopVideoEncoder video=new(formats);

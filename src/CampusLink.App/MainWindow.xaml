@@ -114,6 +114,7 @@
           <Button ui:Glyph.Icon="monitor" Style="{StaticResource Primary}" Click="OpenStreamDesktop" x:Name="StreamDesktopAction"
            Content="新版远程桌面…" Visibility="Collapsed" Margin="0,0,6,4"/>
           <Button ui:Glyph.Icon="monitor" Click="OpenDesktop" x:Name="DesktopAction" Content="远程桌面…" Visibility="Collapsed" Margin="0,0,6,4"/>
+          <Button ui:Glyph.Icon="window" Click="OpenRemoteApp" x:Name="RemoteAppAction" Content="远程应用…" Visibility="Collapsed" Margin="0,0,6,4"/>
           <Button ui:Glyph.Icon="settings" Style="{StaticResource Quiet}" Click="OpenRemoteAccess" Content="远程访问…" Margin="0,0,0,4"/>
          </WrapPanel>
         </StackPanel>

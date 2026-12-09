@@ -57,10 +57,19 @@ internal sealed partial class BrowserWorkspace
         ? ReadyRoomPeers.Any(p=>p.Engine.Desktop is not null)
         : transfers.Peer is not null && transfers.Desktop is not null;
 
-    internal void OpenDesktop(bool streaming=false)
+    internal bool RemoteAppAvailable => room is not null
+        ? ReadyRoomPeers.Any(p=>p.Engine.Desktop?.SupportsRemoteApp==true)
+        : transfers.Desktop?.SupportsRemoteApp==true && transfers.Peer is not null;
+
+    internal void OpenDesktop(bool streaming=false) => OpenRemoteSession(streaming ? RemoteDesktop.Mode.Streaming : RemoteDesktop.Mode.Screen);
+    internal void OpenRemoteApp() => OpenRemoteSession(RemoteDesktop.Mode.App);
+
+    private void OpenRemoteSession(RemoteDesktop.Mode mode)
     {
+        bool streaming=mode==RemoteDesktop.Mode.Streaming, app=mode==RemoteDesktop.Mode.App;
         var targets=streaming ? DesktopConnections.Select(p=>(p.Desktop,Blocker:StreamingBlocker(p.Engine,p.Desktop))).ToArray() : [];
-        var peers=streaming ? targets.Where(p=>p.Blocker is null).Select(p=>p.Desktop!).ToArray() : DesktopPeers.ToArray();
+        var peers=streaming ? targets.Where(p=>p.Blocker is null).Select(p=>p.Desktop!).ToArray() :
+            DesktopPeers.Where(peer=>!app || peer.Wire.SupportsRemoteApp).ToArray();
         if (peers.Length==0)
         {
             if (streaming && room?.Ticket is null && !Connected && !PairBusy && known.Devices is { Count:>0 } remembered)
@@ -72,18 +81,21 @@ internal sealed partial class BrowserWorkspace
             }
             main.ToastMessage(!Connected ? "请先连接对方设备，再发起远程协助。"
                 : streaming ? string.Join("\n",targets.Select(p=>p.Blocker).Distinct())
+                : app ? "远程应用不可用。请确认两端支持远程应用，并重新连接。"
                 : DesktopAvailable ? "远程桌面通道已断开。请重新连接对方设备，再发起远程协助。"
                 : "当前连接不支持远程桌面。请确认两端都使用支持远程桌面的 Windows 版 CampusLink。");
             return;
         }
-        if (peers.Length==1) { desktop.Request(peers[0],streaming); return; }
-        int choice=PickRemoteDevice(streaming ? "新版远程桌面" : "远程桌面",
-            streaming ? "选择要串流的 Windows 设备。新设备需由对方同意键鼠控制。" : "选择要查看的 Windows 设备。对方同意后才会共享。",
+        if (peers.Length==1) { desktop.Request(peers[0],mode); return; }
+        int choice=PickRemoteDevice(app ? "远程应用" : streaming ? "新版远程桌面" : "远程桌面",
+            app ? "选择要查看应用的 Windows 设备。对方同意后才会显示窗口列表。"
+                : streaming ? "选择要串流的 Windows 设备。新设备需由对方同意键鼠控制。"
+                : "选择要查看的 Windows 设备。对方同意后才会共享。",
             peers.Select(peer=>peer.Name).ToArray(),"请求协助");
         if (choice>=0)
         {
             var selected=peers[choice];
-            if (DesktopPeers.Contains(selected)) desktop.Request(selected,streaming);
+            if (DesktopPeers.Contains(selected)) desktop.Request(selected,mode);
             else main.ToastMessage("此设备的远程桌面通道已断开。请重新连接后再试。");
         }
     }

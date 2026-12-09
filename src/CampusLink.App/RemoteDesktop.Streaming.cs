@@ -68,7 +68,7 @@ internal sealed partial class RemoteDesktop
             (peer.LastRequest!=0 && System.Diagnostics.Stopwatch.GetElapsedTime(peer.LastRequest)<TimeSpan.FromSeconds(8)))
         { TrySend(peer,id,DesktopMessage.Decline); return; }
         peer.LastRequest=System.Diagnostics.Stopwatch.GetTimestamp();
-        var s=session=new(peer,id,Phase.Approval,clock.GetTimestamp(),streaming:true) {VerifiedKey=key};
+        var s=session=new(peer,id,Phase.Approval,clock.GetTimestamp(),Mode.Streaming) {VerifiedKey=key};
         TrySend(peer,id,DesktopMessage.RequestReceived);
         _=Watch(s);
         try

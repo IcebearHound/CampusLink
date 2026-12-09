@@ -20,6 +20,8 @@ internal sealed class DesktopViewer : Window
     private readonly Canvas pointerLayer = new() { ClipToBounds = true };
     private static readonly Geometry CursorShape = Geometry.Parse("M1,1 L1,19 L6,14 L10,22 L14,20 L10,12 L17,12 Z");
     private readonly MenuItem full, close, textAction, fileAction, clipboardAction, monitorAction;
+    private readonly TextBlock? appStatus;
+    private readonly Border? appCover;
     private readonly TextBlock stats = new(), filesState = new() { TextWrapping=TextWrapping.Wrap };
     private readonly StackPanel monitor = new() { Orientation=Orientation.Horizontal };
     private readonly TextBlock signalDetails = new() { LineHeight=19 };
@@ -66,18 +68,20 @@ internal sealed class DesktopViewer : Window
     private readonly System.Windows.Shapes.Path arrow;
 
     internal DesktopViewer(string device, Action<DesktopInput> send, Func<string,bool> sendText, Action stop,
-        Action<string> listFiles,Action<string> getFile,Action<bool> syncClipboard)
+        Action<string> listFiles,Action<string> getFile,Action<bool> syncClipboard,
+        (string Title,string Id,ImageSource Icon)? app=null)
     {
         this.send = send;
         this.listFiles=listFiles;
         this.getFile=getFile;
         this.syncClipboard=syncClipboard;
-        Title = "远程桌面 · " + device;
+        Title = app is { } remote ? remote.Title+" · 远程应用" : "远程桌面 · " + device;
         Width = 360;
         SizeToContent = SizeToContent.Height;
         ResizeMode = ResizeMode.CanMinimize;
         ShowInTaskbar = true;
-        RemoteDesktopTaskbar.Separate(this);
+        if (app is { } taskbar) RemoteDesktopTaskbar.Separate(this,taskbar.Id,taskbar.Icon);
+        else RemoteDesktopTaskbar.Separate(this);
         PopupWindow.ApplyChrome(this);
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         SetResourceReference(BackgroundProperty,"Panel");
@@ -220,7 +224,16 @@ internal sealed class DesktopViewer : Window
             CornerRadius=new(9),Margin=new(12),HorizontalAlignment=HorizontalAlignment.Left,
             VerticalAlignment=VerticalAlignment.Bottom };
         viewport.Children.Add(textPanel);
-        viewport.Children.Add(hud);
+        if (app is not null)
+        {
+            appStatus=new TextBlock { Text="正在接收应用画面…",FontSize=14,TextWrapping=TextWrapping.Wrap,
+                Margin=new(14,10,14,10),Foreground=Brushes.WhiteSmoke };
+            AutomationProperties.SetLiveSetting(appStatus,AutomationLiveSetting.Polite);
+            appCover=new Border { Child=appStatus,CornerRadius=new(7),Background=hud.Background,
+                Margin=new(14),HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center };
+            viewport.Children.Add(appCover);
+        }
+        else viewport.Children.Add(hud);
         root.Children.Add(viewport);
         UpdateLink(default);
         RenderHud();
@@ -242,7 +255,7 @@ internal sealed class DesktopViewer : Window
             Visibility=Visibility.Collapsed
         };
         Content = new Grid { Children={root,fullscreenChrome} };
-        AutomationProperties.SetName(stage,"远程屏幕");
+        AutomationProperties.SetName(stage,app is null ? "远程屏幕" : "远程应用画面");
         RenderOptions.SetBitmapScalingMode(image,BitmapScalingMode.HighQuality);
 
         moves = new DispatcherTimer(DispatcherPriority.Input,Dispatcher) { Interval = TimeSpan.FromMilliseconds(16) };
@@ -330,6 +343,14 @@ internal sealed class DesktopViewer : Window
         activity.Start();
     }
 
+    internal void AppPaused()
+    {
+        if (appCover is null || appStatus is null) return;
+        image.Opacity=0;
+        appStatus.Text="目标窗口暂不可见，恢复后将继续播放。";
+        appCover.Visibility=Visibility.Visible;
+    }
+
     internal void ShowFrame(DesktopRegion region, byte[] pixels,DesktopPixels format=DesktopPixels.Jpeg)
     {
         if (region.Full) activeFormat=format;
@@ -374,6 +395,11 @@ internal sealed class DesktopViewer : Window
             sampleCount=0;
         }
         lastFrame=now;
+        if (appCover is not null)
+        {
+            image.Opacity=1;
+            appCover.Visibility=Visibility.Collapsed;
+        }
         Pointer();
     }
 
@@ -394,8 +420,20 @@ internal sealed class DesktopViewer : Window
         WindowStyle=WindowStyle.SingleBorderWindow;
         MinWidth=Math.Min(440,workArea.Width);
         MinHeight=Math.Min(280,workArea.Height);
-        Width=Math.Min(1080,workArea.Width);
-        Height=Math.Min(720,workArea.Height);
+        if (appStatus is not null && bitmap is { } captured)
+        {
+            SizeToContent=SizeToContent.Manual;
+            var dpi=VisualTreeHelper.GetDpi(this);
+            double w=captured.PixelWidth/dpi.DpiScaleX,h=captured.PixelHeight/dpi.DpiScaleY;
+            double scale=Math.Min(1,Math.Min((workArea.Width*.92-16)/w,(workArea.Height*.9-40)/h));
+            Width=Math.Clamp(w*scale+16,MinWidth,workArea.Width);
+            Height=Math.Clamp(h*scale+40,MinHeight,workArea.Height);
+        }
+        else
+        {
+            Width=Math.Min(1080,workArea.Width);
+            Height=Math.Min(720,workArea.Height);
+        }
         SizeToContent=SizeToContent.Manual;
         Left=Math.Max(workArea.Left,Math.Min(centerX-Width/2,workArea.Right-Width));
         Top=Math.Max(workArea.Top,Math.Min(centerY-Height/2,workArea.Bottom-Height));
