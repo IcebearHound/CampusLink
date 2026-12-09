@@ -89,6 +89,8 @@ internal sealed class ManagedDesktopHost : IDisposable
     private static string Configuration(string folder)
     {
         string FileIn(string name)=>Path.Combine(folder,name).Replace('\\','/');
+        // Foundation controls topology, resolution, refresh rate and HDR separately.
+        // Capture the existing desktop mode so connecting doesn't disrupt hardware encoder probing.
         return $"""
             address_family = both
             port = 47989
@@ -100,7 +102,10 @@ internal sealed class ManagedDesktopHost : IDisposable
             system_tray = disabled
             telemetry_consent = off
             telemetry_errors = off
-            dd_configuration_option = disabled
+            display_device_prep = no_operation
+            resolution_change = no_operation
+            refresh_rate_change = no_operation
+            hdr_prep = no_operation
             file_apps = {FileIn("apps.json")}
             file_state = {FileIn("clients.json")}
             credentials_file = {FileIn("clients.json")}

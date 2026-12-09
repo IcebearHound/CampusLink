@@ -165,7 +165,12 @@ internal static class StreamingDesktopProbe
         var config=await File.ReadAllLinesAsync(Path.Combine(folder,"sunshine.conf"),token);
         Check(config.Contains("file_apps = "+catalog.Replace('\\','/')),
             "Sunshine must load the repaired catalog.");
-        Console.WriteLine("PASS Sunshine desktop app catalog matches Moonlight and preserves existing pairings");
+        Check(config.Contains("display_device_prep = no_operation") &&
+            config.Contains("resolution_change = no_operation") &&
+            config.Contains("refresh_rate_change = no_operation") &&
+            config.Contains("hdr_prep = no_operation"),
+            "The managed Foundation host must leave the physical display mode alone when Moonlight connects.");
+        Console.WriteLine("PASS Sunshine desktop app catalog, existing pairings, and unchanged host display mode");
     }
 
     private static void Check(bool condition,string message)
