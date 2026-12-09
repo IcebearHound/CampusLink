@@ -62,7 +62,7 @@ internal static class PopupProbe
             }
             finally { menu.IsOpen = false; }
 
-            Console.WriteLine("PASS real rounded window bounds, theme palettes, safe dismissal and confirmation");
+            Console.WriteLine("PASS real rounded window bounds, corner pixels in both palettes, safe dismissal and confirmation");
         }
         finally { fixture.Close(); }
 
@@ -78,32 +78,60 @@ internal static class PopupProbe
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             var handle = new WindowInteropHelper(popup).Handle;
             if (!GetWindowRect(handle,out var r)) throw new IOException("Cannot read popup window bounds.");
+            int width = r.Right-r.Left, height = r.Bottom-r.Top;
+            using var bitmap = new Drawing.Bitmap(width,height);
             var region = CreateRectRgn(0,0,0,0);
             try
             {
-                if (GetWindowRgn(handle,region) == 0 || PtInRegion(region,0,0) ||
-                    PtInRegion(region,r.Right-r.Left-1,r.Bottom-r.Top-1) ||
-                    !PtInRegion(region,(r.Right-r.Left)/2,(r.Bottom-r.Top)/2))
-                    throw new IOException("The dialog window itself has not been clipped to a rounded rectangle.");
+                int shape = GetWindowRgn(handle,region);
+                bool first = PtInRegion(region,0,0), last = PtInRegion(region,width-1,height-1);
+                if (shape == 0 || first || last || !PtInRegion(region,width/2,height/2))
+                    throw new IOException($"The {theme} dialog ({width}×{height}) was not clipped to a rounded rectangle: region {shape}, corners {first}/{last}.");
+
+                // WPF layout can be idle before the desktop compositor presents its frame.
+                DwmFlush();
+                using (var graphics = Drawing.Graphics.FromImage(bitmap))
+                    graphics.CopyFromScreen(r.Left,r.Top,0,0,bitmap.Size);
+
+                var line = ((SolidColorBrush)popup.FindResource("Line")).Color;
+                var panel = ((SolidColorBrush)popup.FindResource("Panel")).Color;
+                var radius = (CornerRadius)popup.FindResource("PopupCornerRadius");
+                int extent = (int)Math.Ceiling(radius.TopLeft * VisualTreeHelper.GetDpi(popup).DpiScaleX);
+                if (!Matches(bitmap.GetPixel(width/2,extent),panel,panel))
+                    throw new IOException($"The {theme} dialog panel is not visible in the screen capture.");
+
+                foreach (int left in new[] { 0,width-extent })
+                foreach (int top in new[] { 0,height-extent })
+                for (int y = top; y < top+extent; y++)
+                for (int x = left; x < left+extent; x++)
+                {
+                    if (!PtInRegion(region,x,y)) continue;
+                    var pixel = bitmap.GetPixel(x,y);
+                    if (!Matches(pixel,line,panel))
+                        throw new IOException($"The {theme} dialog exposes unpainted pixels inside its rounded edge at ({x},{y}): {pixel}.");
+                }
+
+                int inset = extent/5;
+                if (PtInRegion(region,inset,inset) || PtInRegion(region,width-1-inset,inset) ||
+                    PtInRegion(region,inset,height-1-inset) || PtInRegion(region,width-1-inset,height-1-inset))
+                    throw new IOException("The native window clips to a shallower curve than the visible border.");
             }
             finally { DeleteObject(region); }
 
             var cancel = Buttons(popup).Single(b => Equals(b.Content,"取消"));
             if (!cancel.IsDefault || !cancel.IsCancel) throw new IOException("Destructive confirmation is not safe by default.");
-            Capture(Drawing.Rectangle.FromLTRB(r.Left,r.Top,r.Right,r.Bottom),"confirm-"+theme);
+            if (captures is not null)
+                bitmap.Save(Path.Combine(captures,$"confirm-{theme}.png"),Drawing.Imaging.ImageFormat.Png);
             var button = Buttons(popup).Single(b => Equals(b.Content,buttonName) || AutomationProperties.GetName(b) == buttonName);
             ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)).Invoke();
             if (await flow.Task.WaitAsync(token) != accept) throw new IOException("Popup returned the wrong confirmation result.");
         }
 
-        void Capture(Drawing.Rectangle area, string name)
-        {
-            if (captures is null) return;
-            using var bitmap = new Drawing.Bitmap(area.Width,area.Height);
-            using var graphics = Drawing.Graphics.FromImage(bitmap);
-            graphics.CopyFromScreen(area.Location,Drawing.Point.Empty,area.Size);
-            bitmap.Save(Path.Combine(captures,name+".png"),Drawing.Imaging.ImageFormat.Png);
-        }
+        static bool Matches(Drawing.Color pixel, Color first, Color second) =>
+            Between(pixel.R,first.R,second.R) && Between(pixel.G,first.G,second.G) && Between(pixel.B,first.B,second.B);
+
+        static bool Between(byte actual, byte first, byte second) =>
+            actual >= Math.Min(first,second)-4 && actual <= Math.Max(first,second)+4;
     }
 
     private static System.Collections.Generic.IEnumerable<Button> Buttons(DependencyObject root)
@@ -119,6 +147,8 @@ internal static class PopupProbe
     private static extern bool GetWindowRect(nint window, out WindowRect rect);
     [DllImport("user32.dll")]
     private static extern int GetWindowRgn(nint window, nint region);
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmFlush();
     [DllImport("gdi32.dll")]
     private static extern nint CreateRectRgn(int left, int top, int right, int bottom);
     [DllImport("gdi32.dll")]

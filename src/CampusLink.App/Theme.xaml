@@ -80,27 +80,31 @@
   <Setter Property="UseLayoutRounding" Value="True"/><Setter Property="FontFamily" Value="{StaticResource BodyFont}"/>
   <Setter Property="Background" Value="{DynamicResource Panel}"/><Setter Property="Foreground" Value="{DynamicResource Ink}"/>
   <Setter Property="shell:WindowChrome.WindowChrome">
+   <!-- GDI takes a diameter: twice PopupCornerRadius. -->
    <Setter.Value><shell:WindowChrome CaptionHeight="44" ResizeBorderThickness="0" GlassFrameThickness="0"
-     CornerRadius="{StaticResource PopupCornerRadius}" UseAeroCaptionButtons="False"/></Setter.Value>
+     CornerRadius="36" UseAeroCaptionButtons="False"/></Setter.Value>
   </Setter>
   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Window">
-   <Border Background="{TemplateBinding Background}" BorderBrush="{DynamicResource Line}" BorderThickness="1"
-    CornerRadius="{StaticResource PopupCornerRadius}" SnapsToDevicePixels="True">
-    <DockPanel KeyboardNavigation.TabNavigation="Cycle">
-     <DockPanel DockPanel.Dock="Top" MinHeight="44" Margin="21,4,9,0">
-      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Top"
-       Margin="4,3,0,0" shell:WindowChrome.IsHitTestVisibleInChrome="True">
-       <Button x:Name="MinimizePopup" Visibility="Collapsed" Style="{StaticResource Chrome}" ui:Glyph.Icon="minimize"
-        Command="{x:Static SystemCommands.MinimizeWindowCommand}" AutomationProperties.Name="最小化" KeyboardNavigation.TabIndex="999"/>
-       <Button Style="{StaticResource CloseChrome}" ui:Glyph.Icon="close"
-        Command="{x:Static SystemCommands.CloseWindowCommand}" AutomationProperties.Name="关闭窗口" KeyboardNavigation.TabIndex="1000"/>
-      </StackPanel>
-      <TextBlock Text="{TemplateBinding Title}" FontSize="18" FontWeight="SemiBold"
-       TextWrapping="Wrap" Margin="0,5,0,5" VerticalAlignment="Center"/>
+   <!-- Paint behind the antialiased border; the native region clips the outer edge. -->
+   <Grid Background="{DynamicResource Line}">
+    <Border Background="{TemplateBinding Background}" BorderBrush="{DynamicResource Line}" BorderThickness="1"
+     CornerRadius="{StaticResource PopupCornerRadius}" SnapsToDevicePixels="True">
+     <DockPanel KeyboardNavigation.TabNavigation="Cycle">
+      <DockPanel DockPanel.Dock="Top" MinHeight="44" Margin="21,4,9,0">
+       <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Top"
+        Margin="4,3,0,0" shell:WindowChrome.IsHitTestVisibleInChrome="True">
+        <Button x:Name="MinimizePopup" Visibility="Collapsed" Style="{StaticResource Chrome}" ui:Glyph.Icon="minimize"
+         Command="{x:Static SystemCommands.MinimizeWindowCommand}" AutomationProperties.Name="最小化" KeyboardNavigation.TabIndex="999"/>
+        <Button Style="{StaticResource CloseChrome}" ui:Glyph.Icon="close"
+         Command="{x:Static SystemCommands.CloseWindowCommand}" AutomationProperties.Name="关闭窗口" KeyboardNavigation.TabIndex="1000"/>
+       </StackPanel>
+       <TextBlock Text="{TemplateBinding Title}" FontSize="18" FontWeight="SemiBold"
+        TextWrapping="Wrap" Margin="0,5,0,5" VerticalAlignment="Center"/>
+      </DockPanel>
+      <ContentPresenter ContentSource="Content"/>
      </DockPanel>
-     <ContentPresenter ContentSource="Content"/>
-    </DockPanel>
-   </Border>
+    </Border>
+   </Grid>
    <ControlTemplate.Triggers>
     <Trigger Property="ResizeMode" Value="CanMinimize">
      <Setter TargetName="MinimizePopup" Property="Visibility" Value="Visible"/>
