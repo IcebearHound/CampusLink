@@ -10,7 +10,8 @@ namespace CampusLink.Core;
 public sealed record NearbyBeacon(IPAddress Address, int Port, uint Tag)
 {
     public const int PayloadSize = 10;
-    public string DeviceNumber => (Tag % 1_000_000).ToString("D6", CultureInfo.InvariantCulture);
+    public string DeviceNumber => Number(Tag);
+    internal static string Number(uint tag) => (tag % 1_000_000).ToString("D6", CultureInfo.InvariantCulture);
 
     public byte[] Encode()
     {
@@ -60,7 +61,7 @@ public sealed record NearbySubnet(IPAddress Local, IPAddress Mask)
             n.NetworkInterfaceType is NetworkInterfaceType.Wireless80211 or NetworkInterfaceType.Ethernet or
                 NetworkInterfaceType.GigabitEthernet or NetworkInterfaceType.FastEthernetT or NetworkInterfaceType.FastEthernetFx)
         .Select(n => (n.NetworkInterfaceType, Properties: n.GetIPProperties()))
-        // BLE carries one route. Prefer an active Wi-Fi interface, then an adapter with a gateway over unused virtual LANs.
+        // Prefer an active Wi-Fi interface, then an adapter with a gateway over unused virtual LANs.
         .OrderByDescending(n => n.NetworkInterfaceType == NetworkInterfaceType.Wireless80211)
         .ThenByDescending(n => n.Properties.GatewayAddresses.Any(a => IsUnicast(a.Address)))
         .SelectMany(n => n.Properties.UnicastAddresses)

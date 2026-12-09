@@ -46,7 +46,7 @@ internal sealed partial class BrowserWorkspace
 
         PairChoice("qr","创建配对","让对方扫码，或分享配对码和链接", async () => await Cloud(true),true);
         PairChoice("enter","加入配对","输入对方的配对码，或粘贴链接",()=>OpenJoin());
-        PairChoice("link","附近配对","在同一 Wi-Fi 或热点上查找附近的 Windows 电脑",()=>ShowNearbyOptions());
+        PairChoice("link","附近配对","通过蓝牙或局域网连接附近的 Windows 电脑",()=>ShowNearbyOptions());
         var footer = new DockPanel { Margin = new(0,9,0,0), LastChildFill=false };
         choices.Children.Add(footer);
         var identity = new StackPanel { Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Center };

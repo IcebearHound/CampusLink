@@ -40,6 +40,11 @@ internal static class NearbyUiProbe
     private static async Task Exercise(string? output,CancellationToken token)
     {
         var root=Directory.CreateTempSubdirectory("campuslink-nearby-ui-");
+        var route=new NearbyBluetooth.Route(0xdeadbeef1122,987654);
+        var packet=NearbyBluetooth.Encode(route);
+        Check(packet.Length==26 && NearbyBluetooth.Decode(packet)==route && NearbyBluetooth.Decode(packet[..^1]) is null &&
+            NearbyBluetooth.Decode(NearbyBluetooth.Encode(route with {Address=0})) is null,
+            "Bluetooth advert carries a Classic route and invitation tag within the legacy BLE payload limit");
         var profile=new Profile(root.FullName);
         profile.Settings.ShowWorkspaceInThisPc=false;
         var main=new MainWindow(new RelayState(profile),new Uri("http://127.0.0.1:1/"));
@@ -68,12 +73,15 @@ internal static class NearbyUiProbe
             Click(main,"附近配对");
             var options=await Dialog("让对方找到我");
             if (!Buttons(options).Any(b=>Name(b)=="改用离线链接")) throw new IOException("Missing offline-link fallback.");
+            Check(Find<TextBlock>(options).Any(t=>t.Text.Contains("不要求两台电脑连接同一 Wi-Fi")),
+                "nearby entry explains independent Bluetooth pairing");
             await Capture(options,"nearby-options.png");
 
             Click(options,"让对方找到我");
             var advertise=await ByText("等待附近的电脑");
             await Task.Delay(1250,token);
-            var radioStatus=await WaitForText(advertise,t=>t.StartsWith("局域网和蓝牙发现") || t.StartsWith("正在局域网广播"));
+            var radioStatus=await WaitForText(advertise,t=>t.StartsWith("局域网和蓝牙发现") ||
+                t.StartsWith("正在局域网广播") || t.StartsWith("正在通过蓝牙等待连接"));
             Check(Find<TextBlock>(advertise).Any(t=>t.Text.Length==6 && t.Text.All(char.IsAsciiDigit)),
                 "advertising UI displays a temporary device number");
             await Capture(advertise,"nearby-visible.png");
