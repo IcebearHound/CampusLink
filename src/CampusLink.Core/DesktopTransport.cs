@@ -9,6 +9,7 @@ public sealed class DesktopTransport
     internal const string Label = "campuslink.desktop.v1";
     internal const string RecoveryLabel = Label + ".";
     public const int MessageLimit = 48 * 1024;
+    internal const int FrameQueueBudget = 192 * 1024;
     private readonly Channel<byte[]> inbox = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(72) { SingleReader = true });
     private readonly TaskCompletionSource ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly CancellationTokenSource closed = new();
@@ -63,6 +64,20 @@ public sealed class DesktopTransport
         if (packet.Length is 0 or > MessageLimit) throw new ArgumentOutOfRangeException(nameof(packet));
         if (!ready.Task.IsCompletedSuccessfully || Closed.IsCancellationRequested) throw new IOException("远程桌面通道未连接。");
         send(Volatile.Read(ref id), packet);
+    }
+
+    // The capture worker is the only frame producer. Keep an oversized frame from
+    // monopolizing the queue, while allowing small control messages to interleave.
+    internal void WaitForFrameSpace(int packetBytes,CancellationToken ct)
+    {
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            int amount=BufferedBytes;
+            if (amount==int.MaxValue) throw new IOException("远程桌面通道未连接。");
+            if (amount<=FrameQueueBudget-packetBytes) return;
+            ct.WaitHandle.WaitOne(4);
+        }
     }
 
     internal bool Bind(int channel) => Interlocked.CompareExchange(ref id, channel, -1) == -1;

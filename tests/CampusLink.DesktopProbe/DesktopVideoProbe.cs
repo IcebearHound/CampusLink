@@ -157,6 +157,19 @@ internal static class DesktopVideoProbe
         time.Advance(200);
         slowStart.Presented(1);
         Check(slowStart.Next(legacy),3_400_000,true);
+
+        var burst=new DesktopPacing(true,time);
+        time.Advance(1000);
+        var congested=burst.Next(legacy,160*1024);
+        Check(congested,7_500_000,true);
+        if (congested.CreditFrames!=2 || burst.CanCapture(congested,160*1024))
+            throw new IOException("A saturated send queue did not throttle newly captured frames.");
+        burst.Sent(1,640*1024,1,false,true);
+        if (burst.CanSend(512*1024) || !burst.CanSend(384*1024))
+            throw new IOException("The frame budget did not include the next frame's bytes.");
+        burst.Presented(1);
+        if (!burst.CanSend(DesktopProtocol.MaxImage))
+            throw new IOException("A large refresh cannot drain on its own.");
         VerifyMeasuredChoice();
         Console.WriteLine("PASS congestion policy, runtime latency/size scoring, and selection without H.265 for older clients");
 

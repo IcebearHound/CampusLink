@@ -130,11 +130,12 @@ public sealed record DesktopFrame(int Sequence, DesktopRegion Region, byte[] Ima
         BinaryPrimitives.WriteUInt16LittleEndian(header[14..], (ushort)Region.Y);
         BinaryPrimitives.WriteUInt16LittleEndian(header[16..], (ushort)Region.RegionWidth);
         BinaryPrimitives.WriteUInt16LittleEndian(header[18..], (ushort)Region.RegionHeight);
+        wire.WaitForFrameSpace(DesktopProtocol.HeaderSize+header.Length,ct);
         DesktopProtocol.Send(wire, DesktopMessage.Frame, session, header);
         for (int offset = 0; offset < Image.Length;)
         {
-            ct.ThrowIfCancellationRequested();
             int size = Math.Min(DesktopTransport.MessageLimit - DesktopProtocol.HeaderSize, Image.Length - offset);
+            wire.WaitForFrameSpace(DesktopProtocol.HeaderSize+size,ct);
             DesktopProtocol.Send(wire, DesktopMessage.Pixels, session, Image.AsSpan(offset, size));
             offset += size;
         }

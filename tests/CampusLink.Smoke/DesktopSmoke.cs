@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.IO.Compression;
 using System.Net;
 using System.Security.Cryptography;
+using System.Threading.Channels;
 using CampusLink.Core;
 
 internal static class DesktopSmoke
@@ -103,6 +104,78 @@ internal static class DesktopSmoke
             !LocalWake.Broadcast(IPAddress.Parse("192.168.6.100"),IPAddress.Parse("255.255.252.0")).Equals(IPAddress.Parse("192.168.7.255")))
             throw new IOException("Wake-on-LAN packet or local subnet broadcast was wrong.");
         Console.WriteLine("PASS desktop frame and coded-video bounds, lossless pixels, IME input, and local Wake-on-LAN packet");
+    }
+
+    internal static async Task CongestionAsync(CancellationToken outer)
+    {
+        using var limit=CancellationTokenSource.CreateLinkedTokenSource(outer);
+        limit.CancelAfter(TimeSpan.FromSeconds(5));
+        var token=limit.Token;
+        var packets=Channel.CreateUnbounded<byte[]>();
+        var full=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int queued=0,sent=0;
+        var wire=new DesktopTransport(_=>Volatile.Read(ref queued),(_,packet)=>
+        {
+            int amount=Interlocked.Add(ref queued,packet.Length);
+            if (packet[0]==(byte)DesktopMessage.Pixels && amount>DesktopTransport.FrameQueueBudget)
+                throw new IOException($"A video fragment exceeded the queue budget: {amount} bytes.");
+            packets.Writer.TryWrite(packet.ToArray());
+            // The header plus three max-size pieces fill the queue enough to block the fourth.
+            if (Interlocked.Increment(ref sent)==4) full.SetResult();
+        });
+        wire.Bind(1);
+        wire.Open();
+        var id=Guid.NewGuid();
+        var pixels=new byte[DesktopProtocol.MaxImage];
+        new Random(42).NextBytes(pixels);
+        var frame=new DesktopFrame(1,new(1920,1080,0,0,1920,1080),pixels,DesktopPixels.LosslessBgr32);
+        var writing=Task.Run(()=>frame.Send(wire,id,token),token);
+        try
+        {
+            await full.Task.WaitAsync(token);
+            if (writing.IsCompleted) throw new IOException("A burst did not stop at the send budget.");
+            DesktopProtocol.Send(wire,DesktopMessage.Pulse,id);
+            var reader=new DesktopFrameReader();
+            bool pulse=false;
+            while (true)
+            {
+                var packet=await packets.Reader.ReadAsync(token);
+                Interlocked.Add(ref queued,-packet.Length);
+                if (!DesktopProtocol.TryRead(packet,out var kind,out var received) || received!=id)
+                    throw new IOException("The congested frame lost its session ID.");
+                if (kind==DesktopMessage.Pulse) pulse=true;
+                else if (kind==DesktopMessage.Frame) reader.Start(packet.AsSpan(DesktopProtocol.HeaderSize));
+                else if (reader.Read(packet.AsSpan(DesktopProtocol.HeaderSize)) is { } assembled)
+                {
+                    if (!pulse || !assembled.Image.SequenceEqual(pixels))
+                        throw new IOException("A heartbeat waited for the entire frame, or frame bytes were lost.");
+                    break;
+                }
+            }
+            await writing.WaitAsync(token);
+
+            // Ending a session must also stop workers stalled behind congestion.
+            Volatile.Write(ref queued,DesktopTransport.FrameQueueBudget);
+            using var ending=CancellationTokenSource.CreateLinkedTokenSource(token);
+            var blocked=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var endingWire=new DesktopTransport(_=> { blocked.TrySetResult(); return queued; },(_,_)=>throw new IOException("Sent after cancellation."));
+            endingWire.Bind(2);
+            endingWire.Open();
+            var stalled=Task.Run(()=>frame.Send(endingWire,id,ending.Token),ending.Token);
+            try { await blocked.Task.WaitAsync(token); }
+            finally { ending.Cancel(); }
+            try { await stalled.WaitAsync(token); throw new IOException("A stalled desktop sender ignored cancellation."); }
+            catch (OperationCanceledException) when (stalled.IsCanceled) { }
+            finally { endingWire.Stop(); }
+        }
+        finally
+        {
+            limit.Cancel();
+            wire.Stop();
+            try { await writing; }
+            catch (OperationCanceledException) { }
+        }
+        Console.WriteLine("PASS congested desktop frame: bounded fragments, interleaved heartbeat, exact bytes, and cancelable backpressure");
     }
 
     internal static async Task RecoveryAsync(string root,CancellationToken outer)

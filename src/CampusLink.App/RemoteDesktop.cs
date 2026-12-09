@@ -27,6 +27,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         public KnownDevice? AutomaticIdentity=automaticIdentity;
         public readonly Func<DesktopTransport,bool>? Repair=repair;
         public bool CanRepair => Wire.SupportsRequestReceipt && Repair is not null;
+        public bool NeedsFreshChannel;
         public long LastRequest;
     }
 
@@ -119,9 +120,9 @@ internal sealed partial class RemoteDesktop : IDisposable
         }
         if (pendingRepair is { } pending && pending.Peer==peer && clock.GetElapsedTime(pending.At)<RepairTime) return;
         pendingRepair=null;
-        if (peer.Wire.Closed.IsCancellationRequested)
+        if (peer.Wire.Closed.IsCancellationRequested || peer.NeedsFreshChannel)
         {
-            if (retried || !TryRepair(peer)) notify("远程桌面通道已断开。请重新连接设备后再试。");
+            if (retried || !TryRepair(peer)) notify("远程桌面通道未恢复。请重新连接设备后再试，无需重新配对。");
             return;
         }
         peer.WakeOffered=null;
@@ -214,7 +215,11 @@ internal sealed partial class RemoteDesktop : IDisposable
             End(s,"远程桌面请求已超时。");
         }
         else if (clock.GetElapsedTime(Interlocked.Read(ref s.LastHeard))>SilenceTime)
+        {
+            // Do not send the next request behind the old stream's queued pixels.
+            s.Peer.NeedsFreshChannel=s.Peer.CanRepair;
             End(s,"远程桌面连接超时（超过 6 秒未收到对方响应），已结束。");
+        }
         else return false;
         return true;
     }
@@ -233,7 +238,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         pendingRepair=pending;
         if (peer.Repair!(peer.Wire))
         {
-            notify("远程请求未得到回应，正在重建远程桌面通道并重试…");
+            notify("正在重建远程桌面通道，恢复后会重试…");
             _=WatchRepair(pending);
             return true;
         }
@@ -300,8 +305,12 @@ internal sealed partial class RemoteDesktop : IDisposable
                     else if (kind is DesktopMessage.Frame or DesktopMessage.Pixels)
                     {
                         if (s.Phase!=Phase.Viewing) continue; // no display is decoded before local consent exchange
+                        DesktopFrame? frame=null;
                         if (kind==DesktopMessage.Frame) s.Frames.Start(body.Span);
-                        else if (s.Frames.Read(body.Span) is { } frame) await Display(s,frame).ConfigureAwait(false);
+                        else frame=s.Frames.Read(body.Span);
+                        // A valid fragment is progress even if congestion delays the rest of the frame.
+                        Interlocked.Exchange(ref s.LastHeard,clock.GetTimestamp());
+                        if (frame is not null) await Display(s,frame).ConfigureAwait(false);
                     }
                     else if (kind==DesktopMessage.Cursor && body.Length==5 && body.Span[0]<=1 && s.Phase==Phase.Viewing)
                     {
@@ -480,6 +489,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         { TrySend(peer,id,DesktopMessage.Decline); return; }
         peer.LastRequest=Stopwatch.GetTimestamp();
         if (!DesktopInputTarget.IsInteractiveDesktop()) { TrySend(peer,id,DesktopMessage.Decline); return; }
+        peer.NeedsFreshChannel=false; // A new request arrived on this lane, so it is usable.
         var s=session=new(peer,id,Phase.Approval,clock.GetTimestamp()) { VerifiedKey=key };
         var monitors=Forms.Screen.AllScreens;
         DesktopGrant? grant=null;

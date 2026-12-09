@@ -49,6 +49,7 @@ try
         return;
     }
     DesktopSmoke.ValidateProtocol();
+    await DesktopSmoke.CongestionAsync(ct);
     BrowserSmoke.ValidateClipboardBinding();
     if (args.Contains("--desktop-smoke"))
     {

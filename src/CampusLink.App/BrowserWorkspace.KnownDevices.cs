@@ -239,6 +239,10 @@ internal sealed partial class BrowserWorkspace
     // The remote-access shortcut shares the saved-device path; it still asks if the peer has not granted trust.
     private async Task Reconnect(RememberedDevice selected)
     {
+        // The remote-access shortcut can still be clicked while the device page is
+        // waiting. Don't cancel the active automatic attempt only to find PairBusy.
+        if (attempt is { KnownAutomatic:true,SavedDevice:{ } active } && active.Mailbox==selected.Device.Mailbox)
+            return;
         CancelRecovery();
         await Reconnect(selected.Device.Mailbox,false);
     }
@@ -249,7 +253,7 @@ internal sealed partial class BrowserWorkspace
         if (PairBusy || closed) return false;
         Attempt? current=null;
         string? failure=null;
-        bool posted=false;
+        bool posted=false,relayOperation=false,waitingForPeer=false;
         try
         {
             if (known.Find(mailbox) is not { } selected)
@@ -269,12 +273,20 @@ internal sealed partial class BrowserWorkspace
             current.Lifetime.CancelAfter(TimeSpan.FromSeconds(50));
             var ct=current.Lifetime.Token;
             if (!automatic || knownNotice.Text.Length==0) KnownStatus($"正在联系「{target.Name}」…");
+            relayOperation=true;
             await relay.WaitAsync(ct);
+            relayOperation=false;
             var sdp=await current.Rtc.LocalDescriptionAsync(true,ct);
+            relayOperation=true;
             await SendKnown(target,new(current.SavedRequest,"offer",current.KnownExpires,sdp,Automatic:automatic),ct);
+            relayOperation=false;
             posted=true;
-            if (!automatic) KnownStatus($"等待「{target.Name}」接受连接…");
-            var reply=await current.KnownReply.Task.WaitAsync(ct);
+            KnownStatus(automatic ? $"已发出重连请求，等待「{target.Name}」应答…" : $"等待「{target.Name}」接受连接…");
+            waitingForPeer=true;
+            var reply=automatic
+                ? await current.KnownReply.Task.WaitAsync(TimeSpan.FromSeconds(15),ct)
+                : await current.KnownReply.Task.WaitAsync(ct);
+            waitingForPeer=false;
             if (reply.Kind=="deny")
             {
                 failure="对方未允许此设备自动连接，请重新配对或让对方开启信任。";
@@ -288,7 +300,12 @@ internal sealed partial class BrowserWorkspace
             return false;
         }
         catch (Exception ex) when (Expected(ex) || ex is TimeoutException or CryptographicException)
-        { failure=KnownRelayMessage(ex); }
+        {
+            failure=relayOperation ? KnownRelayMessage(ex)
+                : waitingForPeer && ex is (TimeoutException or OperationCanceledException)
+                    ? "重连请求已发出，但对方未及时应答。请确认对方的 CampusLink 仍在运行。"
+                    : KnownDirectMessage(ex);
+        }
         finally
         {
             if (current is not null)
@@ -338,7 +355,7 @@ internal sealed partial class BrowserWorkspace
     {
         Attempt? current=null;
         string? failure=null;
-        bool answered=false, refused=false;
+        bool answered=false, refused=false, relayOperation=false;
         try
         {
             current=Begin(false,knownConnection:true);
@@ -363,11 +380,14 @@ internal sealed partial class BrowserWorkspace
                 throw new IOException("此设备的重连授权已撤销。");
             }
             ct.ThrowIfCancellationRequested();
+            relayOperation=true;
             await SendKnown(peer.Device,offer with {Kind="answer",Sdp=sdp},ct);
+            relayOperation=false;
             answered=true;
             await Connect(current,peer.Device.Name);
         }
-        catch (Exception ex) when (Expected(ex) || ex is CryptographicException) { failure=KnownRelayMessage(ex); }
+        catch (Exception ex) when (Expected(ex) || ex is TimeoutException or CryptographicException)
+        { failure=relayOperation ? KnownRelayMessage(ex) : KnownDirectMessage(ex); }
         finally
         {
             if (current is not null && ReferenceEquals(attempt,current))
@@ -387,14 +407,17 @@ internal sealed partial class BrowserWorkspace
             KnownDeviceOfflineException => official
                 ? "对方未在线。请让对方打开 CampusLink，并确认能连接 Cloudflare 配对服务；如需代理，请在对方电脑上开启系统代理。"
                 : "对方未在线。请让对方打开 CampusLink，并确认能连接已配置的配对服务。",
-            TimeoutException or HttpRequestException or OperationCanceledException { InnerException: TimeoutException } =>
+            TimeoutException or HttpRequestException or OperationCanceledException =>
                 (official
-                    ? "本机无法连接 Cloudflare 配对服务。请检查网络；如需代理，请在本机开启系统代理后重试。"
-                    : "本机无法连接已配置的配对服务。请检查服务地址和网络后重试。")
+                    ? "本机未能通过 Cloudflare 配对服务交换重连信令。请检查网络；如需代理，请在本机开启系统代理后重试。"
+                    : "本机未能通过已配置的配对服务交换重连信令。请检查服务地址和网络后重试。")
                 + "也可改用「附近配对」或「离线配对」。",
             _ => Message(failure)
         };
     }
+
+    private static string KnownDirectMessage(Exception failure) =>
+        failure is TimeoutException ? "等待加密直连确认超时。请检查两台设备间的网络后重试。" : Message(failure);
 
     private void KnownStatus(string message) { knownNotice.Text=message; Status(message); Refresh(); }
 
