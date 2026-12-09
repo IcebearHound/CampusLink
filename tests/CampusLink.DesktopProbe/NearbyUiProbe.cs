@@ -32,7 +32,7 @@ internal static class NearbyUiProbe
     internal static int Run(string? output)
     {
         var app=new Fixture(output) { ShutdownMode=ShutdownMode.OnExplicitShutdown };
-        foreach (string resource in new[] {"Palettes/Light.xaml","Theme.xaml"})
+        foreach (string resource in new[] {"Palettes/Dark.xaml","Theme.xaml"})
             app.Resources.MergedDictionaries.Add(new ResourceDictionary {Source=new($"pack://application:,,,/CampusLink;component/{resource}")});
         return app.Run();
     }
@@ -55,6 +55,19 @@ internal static class NearbyUiProbe
             Click(main,"先继续，稍后检查");
             main.UpdateLayout();
             if (output is not null) Directory.CreateDirectory(output);
+            await Until(()=>Buttons(main).Any(b=>Name(b)=="创建配对" &&
+                AutomationProperties.GetHelpText(b).Contains("不可用")),"Cloudflare availability check");
+            var create=Buttons(main).Single(b=>Name(b)=="创建配对");
+            Check(create.IsEnabled && create.Background.Equals(main.FindResource("Inset")),
+                "unavailable create is dimmed but remains clickable");
+            Click(main,"创建配对");
+            var unavailable=await Dialog("使用离线配对");
+            Check(Find<TextBlock>(unavailable).Any(t=>t.Text.Contains("无法连接 Cloudflare")),
+                "clicking the dimmed action explains the service outage and offers offline pairing");
+            Click(unavailable,"重试创建");
+            await WaitForText(unavailable,t=>t.Contains("仍无法连接"));
+            await Capture(unavailable,"cloud-unavailable.png");
+            unavailable.Close();
             Click(main,"加入配对");
             var join=await Dialog("加入");
             var code=Find<PairCodeInput>(join).Single();
@@ -72,16 +85,45 @@ internal static class NearbyUiProbe
 
             Click(main,"附近配对");
             var radar=await Dialog("请求连接");
-            await WaitForText(radar,t=>t.StartsWith("正在扫描 · ") && t.EndsWith("可见"));
+            await WaitForText(radar,t=>t.EndsWith("可见"));
             Check(Find<TextBlock>(radar).Any(t=>t.Text.Length==6 && t.Text.All(char.IsAsciiDigit)) &&
                 Find<ListBox>(radar).Any(list=>AutomationProperties.GetName(list)=="附近设备") &&
                 Buttons(radar).All(b=>Name(b)!="查找设备" && Name(b)!="让对方找到我"),
                 "one radar both advertises its number and scans; there is no role chooser");
             Check(!Buttons(radar).Single(b=>Name(b)=="请求连接").IsEnabled,
                 "without a selected device, nearby pairing cannot start a connection");
+            var rotation=Find<Canvas>(radar).Select(c=>c.RenderTransform).OfType<RotateTransform>().Single(r=>r.CenterX==76);
+            double angle=rotation.Angle;
+            if (SystemParameters.ClientAreaAnimation)
+            {
+                await Task.Delay(220,token);
+                Check(Math.Abs(rotation.Angle-angle)>.5,"radar sweep advances while the dialog is open");
+            }
+            Check(BrowserWorkspace.NearbyDialOrder(true,2).SequenceEqual(new int?[]{null,0,1}) &&
+                BrowserWorkspace.NearbyDialOrder(false,1).SequenceEqual(new int?[]{0}),
+                "Bluetooth is tried first; advertised LAN paths are the fallback");
             await Capture(radar,"nearby-radar.png");
             Click(radar,"关闭");
             await Until(()=>!main.WebSessionBusy,"radar cancellation");
+
+            var previewBody=new StackPanel { Margin=new(18) };
+            var preview=new PopupWindow("附近配对 · 设备预览",480,main) { Content=previewBody };
+            var previewRadar=new NearbyRadarView(previewBody);
+            previewRadar.SetCode("868065");
+            previewRadar.Update(2,"蓝牙与局域网可见",connecting:null);
+            var cards=new ListBox { Background=Brushes.Transparent,BorderThickness=new(0),Padding=new(0) };
+            previewBody.Children.Add(cards);
+            var card=new BrowserWorkspace.DeviceChoiceItem("设备 703650","蓝牙优先 · 局域网备用","monitor");
+            cards.Items.Add(card);
+            cards.Items.Add(new BrowserWorkspace.DeviceChoiceItem("设备 465802","蓝牙","monitor"));
+            cards.SelectedIndex=0;
+            preview.Show();
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            var title=Find<TextBlock>(card).Single(t=>t.Text=="设备 703650");
+            Check(title.Foreground is SolidColorBrush foreground && foreground.Color.R>220,
+                "revealed device names use the dark palette's readable foreground");
+            await Capture(preview,"nearby-devices-dark.png");
+            preview.Close();
 
             using var check=new CancellationTokenSource(TimeSpan.FromSeconds(1));
             try { await NearbyDiscovery.ScanAsync(NearbySubnet.Available(),_=>{},check.Token); }
@@ -96,18 +138,27 @@ internal static class NearbyUiProbe
             var popup=verification ?? throw new IOException("Bluetooth verification dialog did not open.");
             await Capture(popup,"nearby-confirm-bluetooth.png");
             var preference=Find<CheckBox>(popup).Single();
-            Check(popup.ShowInTaskbar && main.Requests.Contains(popup) && preference.IsChecked==true,
-                "Bluetooth verification opens an independent request with LAN preference enabled");
-            preference.IsChecked=false;
+            Check(popup.ShowInTaskbar && main.Requests.Contains(popup) && preference.IsChecked==false,
+                "Bluetooth verification opens an independent request with IP selected by default");
             Click(popup,"一致，允许连接");
-            Check(await confirm && preferLan==false && !preference.IsEnabled,
-                "Bluetooth-only preference is captured when approving the code");
+            Check(await confirm && preferLan==true && !preference.IsEnabled,
+                "by default Bluetooth verification requests an IP link");
             popup.Close();
             Check(popup.WindowState==WindowState.Minimized && main.Requests.Contains(popup),
                 "an approved code remains accessible while the other device decides");
             pending.Cancel();
             popup.Close();
             Check(!main.Requests.Contains(popup),"the request is removed after the pairing handshake");
+
+            using var manual=CancellationTokenSource.CreateLinkedTokenSource(token);
+            var manualConfirm=BrowserWorkspace.ShowNearbyVerification(main.Requests,"0123 4567",true,
+                value=>preferLan=value,manual.Token,window=>verification=window);
+            popup=verification ?? throw new IOException("Manual Bluetooth verification dialog did not open.");
+            Find<CheckBox>(popup).Single().IsChecked=true;
+            Click(popup,"一致，允许连接");
+            Check(await manualConfirm && preferLan==false,"explicit Bluetooth files are distinct from the default IP mode");
+            manual.Cancel();
+            popup.Close();
         }
         finally
         {

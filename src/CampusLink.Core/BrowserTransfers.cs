@@ -208,13 +208,15 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
             if (offset < 0 || offset > item.Size) throw new IOException("对方返回了无效的续传偏移。");
             SentProgress?.Invoke(item,offset);
             input.Position = offset;
-            var buffer = new byte[Chunk];
+            int chunkSize = link.Transport is WorkspaceStreamTransport ? WorkspaceStreamTransport.FileChunk : Chunk;
+            int windowSize = WindowBytes / Chunk * chunkSize;
+            var buffer = new byte[chunkSize];
             while (offset < item.Size)
             {
-                long checkpoint = Math.Min(item.Size,offset+WindowBytes);
+                long checkpoint = Math.Min(item.Size,offset+windowSize);
                 while (offset < checkpoint)
                 {
-                    int count = (int)Math.Min(Chunk,checkpoint-offset);
+                    int count = (int)Math.Min(chunkSize,checkpoint-offset);
                     await input.ReadExactlyAsync(buffer.AsMemory(0,count),ct).ConfigureAwait(false);
                     Check();
                     link.Transport.Send(buffer.AsSpan(0,count));

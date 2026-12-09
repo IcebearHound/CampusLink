@@ -8,13 +8,13 @@ const pairPort = Number(process.env.CAMPUSLINK_TEST_PAIR_PORT || 43137);
 const headers = { ".html":"text/html; charset=utf-8", ".js":"text/javascript; charset=utf-8", ".css":"text/css; charset=utf-8", ".svg":"image/svg+xml", ".png":"image/png", ".webmanifest":"application/manifest+json" };
 createServer(async (req,res) => {
   const path = new URL(req.url,"http://127.0.0.1").pathname;
-  if (/^\/api\/web\/[a-z]+$/.test(path)) {
+  if (path === "/api/health" || /^\/api\/web\/[a-z]+$/.test(path)) {
     // Browser contexts run on one loopback address in CI. Treat their
     // connections as separate simulated networks so independent scenarios
     // don't exhaust a shared minute of the real Worker's write budget.
     const source = req.socket.remotePort;
-    const headers = {"content-type":req.headers["content-type"],
-      "cf-connecting-ip":"2001:db8::"+source.toString(16)};
+    const headers = {"cf-connecting-ip":"2001:db8::"+source.toString(16)};
+    if (req.headers["content-type"]) headers["content-type"]=req.headers["content-type"];
     const proxy = request({hostname:"127.0.0.1",port:pairPort,path,method:req.method,headers},result => {
       res.writeHead(result.statusCode,result.headers);
       result.pipe(res);

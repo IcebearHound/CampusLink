@@ -41,7 +41,7 @@ internal sealed partial class BrowserWorkspace
         DesktopConnections.Select(p=>p.Desktop).OfType<RemoteDesktop.Peer>().Where(CanRequestDesktop);
 
     internal static string? StreamingBlocker(BrowserTransfers engine, RemoteDesktop.Peer? peer) =>
-        engine.UsesBluetooth ? "当前是纯蓝牙连接，无法共享桌面。请让两台电脑接入可互通的 Wi-Fi 或有线网络，再重新连接。" :
+        engine.UsesBluetooth ? "当前是纯蓝牙传输，不能共享桌面。请在两端用可互通的 IPv6 或局域网重新连接，不要勾选「仅用蓝牙传文件」。" :
         peer is not null ? RemoteDesktop.StreamingBlocker(peer) :
         "当前连接没有远程桌面通道。请确认两端都使用 Windows 客户端，再重新连接。";
 

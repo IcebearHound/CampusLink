@@ -15,6 +15,7 @@ public partial class FirstRunGuide : UserControl
     private readonly DragPractice practice = new();
     private readonly TextBlock pairStatus = Copy("", 13, "Soft", true);
     private readonly WrapPanel pairActions = new();
+    private Button? createPair;
     private readonly bool replay;
     private int step;
 
@@ -30,7 +31,8 @@ public partial class FirstRunGuide : UserControl
         network = new(diagnostics, () => browser.SessionBusy);
         network.Changed += RefreshButtons;
         main.ConnectionViewChanged += RefreshPair;
-        Unloaded += (_, _) => main.ConnectionViewChanged -= RefreshPair;
+        Unloaded += (_, _) => { main.ConnectionViewChanged -= RefreshPair; browser.ShowGuideCloud(false); };
+        IsVisibleChanged+=(_,_)=>browser.ShowGuideCloud(step==1 && IsVisible);
         Loaded += async (_, _) => await network.RunAsync();
         ShowStep();
     }
@@ -38,6 +40,7 @@ public partial class FirstRunGuide : UserControl
     private void ShowStep()
     {
         StepBody.Children.Clear();
+        createPair=null;
         ArtTitle.Text = step switch { 0 => "先通路，再连接", 1 => "两端建立直连", 2 => "拖进来，就位", _ => "把常用操作放在手边" };
         StepCounter.Text = $"STEP 0{step + 1} / 04";
         StepTitle.Text = StepsLabel[step];
@@ -85,6 +88,7 @@ public partial class FirstRunGuide : UserControl
         }
         ArtHost.Content = art;
         RefreshButtons();
+        browser.ShowGuideCloud(step==1 && IsVisible);
         StepScroll.ScrollToTop();
         if (SystemParameters.ClientAreaAnimation)
         {
@@ -113,7 +117,7 @@ public partial class FirstRunGuide : UserControl
         StepBody.Children.Add(lead);
         pairActions.Children.Clear();
         StepBody.Children.Add(pairActions);
-        if (route) Button(pairActions, "创建配对", "qr", browser.GuideCreate, true);
+        createPair=Button(pairActions, "创建配对", "qr", browser.GuideCreate, route);
         Button(pairActions, "附近配对", "radar", () => _ = browser.OpenNearby(), !route);
         Button(pairActions, "加入配对", "enter", browser.GuideJoin);
         Button(pairActions, "离线配对", "link", browser.GuideOffline);
@@ -129,6 +133,7 @@ public partial class FirstRunGuide : UserControl
 
     private void RefreshPair()
     {
+        if (createPair is not null) browser.ApplyCloudAppearance(createPair);
         pairActions.Visibility = browser.SessionBusy ? Visibility.Collapsed : Visibility.Visible;
         pairStatus.Text = browser.Connected ? $"已连接 · {browser.PeerName}" : browser.Pairing ?
             "正在配对，在配对窗口内继续。" : "身边没有第二台设备？可以先学习拖拽，之后再配对。";

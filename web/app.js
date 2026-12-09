@@ -2,7 +2,7 @@ import qrcode from "qrcode-generator";
 import { setupWebInstall } from "./install.js";
 import { icon } from "./icons.js";
 import { confirmAction } from "./confirm.js";
-import { Pairing } from "./pairing.js";
+import { checkPairingService, Pairing } from "./pairing.js";
 import { pairingScanner } from "./qr-scanner.js";
 import { pairCodeField } from "./pair-code.js";
 import { cleanName, codePattern, confirmationBytes, inviteUrl, largeClipboard, maxFile, packFolder, pairingTarget, parseInvite } from "./protocol.js";
@@ -20,6 +20,19 @@ const tellDesktop = message => desktop?.postMessage("campuslink:" + message);
 if (desktop) document.documentElement.dataset.embedded = "true";
 else setupWebInstall();
 let ticketLink = "", folderBusy = false, pairing, primaryTransfers, mesh;
+let cloudAvailable, cloudCheck;
+function setCloudAvailability(available) {
+  cloudAvailable = available;
+  $("create").toggleAttribute("data-unavailable",!available);
+  text("create-detail",available ? "让对方扫码，或分享配对码和链接" : "配对服务不可用 · 点击查看");
+}
+function refreshCloudAvailability() {
+  cloudCheck ??= checkPairingService().then(available=>{
+    setCloudAvailability(available);
+    return available;
+  }).finally(()=>{ cloudCheck=undefined; });
+  return cloudCheck;
+}
 const status = (value, on = false) => { text("connection",value); $("connection").dataset.on = on; };
 const error = message => {
   const id = $("pair-dialog").open ? "dialog-error" : "pair-error";
@@ -43,12 +56,13 @@ function refreshCode() {
   paintCode();
   $("join").disabled = !codeField.value.trim();
 }
-let scene = "", ticketTimer, opener, manualLink = "";
+let scene = "", sceneEpoch = 0, ticketTimer, opener, manualLink = "";
 let offlineAttempt = false;
-const dialogParts = ["join-form","ticket","ticket-link-field","approval","manual","disconnect-actions","failure-actions","pair-progress","dialog-foot","cloud-alternative"];
+const dialogParts = ["join-form","ticket","ticket-link-field","approval","manual","disconnect-actions","failure-actions","pair-progress","dialog-foot","cloud-alternative","cloud-unavailable"];
 const feedback = message => text("pair-feedback",message);
 function renderPair(next, title, message, icon, parts = []) {
   const changed = scene !== next;
+  if (changed) sceneEpoch++;
   scene = next;
   for (const id of dialogParts) hidden(id,!parts.includes(id));
   hidden("pair-debug",!["waiting","failure","offline-host","offline-guest"].includes(next));
@@ -77,6 +91,7 @@ function renderPair(next, title, message, icon, parts = []) {
 }
 function closePair() {
   clearInterval(ticketTimer);
+  sceneEpoch++;
   scene = "";
   manualLink = "";
   $("code").value = $("manual-output").value = $("manual-input").value = $("ticket-link").value = "";
@@ -124,6 +139,7 @@ function startDirect(mode, inviteOrCode) {
   else mesh.history.add(engine);
   session = pairing = new Pairing({
     live: pairLive,
+    availability: setCloudAvailability,
     diagnostics: () => hidden("last-pair-debug",false),
     reset(message, wasConnected) {
       if (peer) target.peers.delete(peer.id);
@@ -504,7 +520,26 @@ function closeOrCancel() {
 dialog.addEventListener("cancel", e => { e.preventDefault(); closeOrCancel(); });
 handle("close-pair",closeOrCancel);
 handle("cancel-pair",closeOrCancel);
-handle("create",() => { offlineAttempt = false; return startDirect("host"); });
+function createOnline() {
+  offlineAttempt = false;
+  return startDirect("host");
+}
+handle("create",() => {
+  if (cloudAvailable !== false) return createOnline();
+  renderPair("unavailable","暂时无法创建配对",
+    "无法连接 Cloudflare 配对服务。检查网络后重试，也可以直接使用离线配对。","alert",["cloud-unavailable"]);
+});
+handle("retry-cloud",async e=>{
+  const button=e.currentTarget, epoch=sceneEpoch;
+  button.disabled=true;
+  feedback("正在重新检测配对服务…");
+  try {
+    const available=await refreshCloudAvailability();
+    if (sceneEpoch !== epoch || !dialog.open) return;
+    if (available) await createOnline();
+    else feedback("仍无法连接，可以改用离线配对。");
+  } finally { button.disabled=false; }
+});
 handle("group-create",()=>mesh.local());
 handle("group-select",e => mesh.select([...mesh.rooms].find(r=>r.id===e.target.value)),"change");
 handle("join-open",() => openJoin());
@@ -529,6 +564,7 @@ handle("keep-connected",closePair);
 handle("disconnect",() => { soloPeer()?.stop?.(); closePair(); });
 const startOffline = () => { offlineAttempt = true; return startDirect("manual"); };
 handle("manual-open",startOffline);
+handle("unavailable-offline",startOffline);
 handle("cloud-offline",() => { pairing.stop(); return startOffline(); });
 handle("try-offline",startOffline);
 handle("return-options",closePair);
@@ -989,4 +1025,11 @@ void loadWorkspace();
 readFragment();
 workState();
 tellDesktop("ready");
+void refreshCloudAvailability();
+window.addEventListener("online",()=>void refreshCloudAvailability());
+window.addEventListener("offline",()=>void refreshCloudAvailability());
+document.addEventListener("visibilitychange",()=>{
+  if (!document.hidden) void refreshCloudAvailability();
+});
+setInterval(()=>{ if (!document.hidden) void refreshCloudAvailability(); },25_000);
 if ("serviceWorker" in navigator) void navigator.serviceWorker.register("./sw.js").catch(() => {});

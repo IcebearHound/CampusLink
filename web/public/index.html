@@ -57,7 +57,7 @@
         <div class="card-title connect-title"><h2 id="connect-title">配对设备</h2><span id="connection" class="status" role="status">未连接</span></div>
         <div id="pair-form">
           <div class="pair-options">
-            <button type="button" class="pair-option featured" id="create"><span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-qr"/></svg></span><span class="option-copy"><strong>创建配对</strong><small>让对方扫码，或分享配对码和链接</small></span><svg class="icon option-arrow" aria-hidden="true"><use href="#i-arrow"/></svg></button>
+            <button type="button" class="pair-option featured" id="create"><span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-qr"/></svg></span><span class="option-copy"><strong>创建配对</strong><small id="create-detail">让对方扫码，或分享配对码和链接</small></span><svg class="icon option-arrow" aria-hidden="true"><use href="#i-arrow"/></svg></button>
             <button type="button" class="pair-option" id="scan-open" hidden aria-haspopup="dialog"><span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-scan"/></svg></span><span class="option-copy"><strong>扫码加入</strong><small>用手机扫描对方的配对二维码</small></span><svg class="icon option-arrow" aria-hidden="true"><use href="#i-arrow"/></svg></button>
             <button type="button" class="pair-option" id="join-open"><span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-enter"/></svg></span><span class="option-copy"><strong>加入配对</strong><small>输入对方的配对码，或粘贴链接</small></span><svg class="icon option-arrow" aria-hidden="true"><use href="#i-arrow"/></svg></button>
             <button type="button" class="pair-option" id="manual-open"><span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg></span><span class="option-copy"><strong>离线配对</strong><small>无配对服务，直接交换邀请链接</small></span><svg class="icon option-arrow" aria-hidden="true"><use href="#i-arrow"/></svg></button>
@@ -189,6 +189,10 @@
     <p id="pair-message" class="pair-message" role="status"></p>
     <div id="pair-progress" class="pair-progress" aria-hidden="true" hidden></div>
     <div id="cloud-alternative" class="dialog-actions" hidden><button type="button" id="cloud-offline"><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg>改用离线配对</button></div>
+    <div id="cloud-unavailable" class="dialog-actions" hidden>
+      <button type="button" id="retry-cloud"><svg class="icon" aria-hidden="true"><use href="#i-history"/></svg>重试创建</button>
+      <button type="button" id="unavailable-offline" class="primary"><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg>使用离线配对</button>
+    </div>
     <form id="join-form" hidden>
       <label for="code">8 位配对码或邀请链接</label>
       <div class="pair-code" id="pair-code">

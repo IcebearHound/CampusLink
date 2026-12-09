@@ -293,6 +293,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
             current.Ticket=host
                 ? await signaling.ReserveAsync(name,ct)
                 : await signaling.JoinAsync(name,shortCode!,ct);
+            SetCloudAvailability(true);
             current.OwnsTicket=true;
             ct.ThrowIfCancellationRequested();
             current.Lifetime.CancelAfter(TimeSpan.FromMilliseconds(Math.Max(0,current.Ticket.Expires-DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())));
@@ -346,6 +347,9 @@ internal sealed partial class BrowserWorkspace : IDisposable
         catch(BrowserCodeNotFound) when (tryRoom && current is { Ticket:null,Canceled:false }) { fallbackRoom=true; }
         catch(Exception ex) when(Expected(ex))
         {
+            if (host && (ex is HttpRequestException ||
+                ex is OperationCanceledException { InnerException:TimeoutException } && current?.Lifetime.IsCancellationRequested==false))
+                SetCloudAvailability(false);
             if(current?.SwitchOffline!=true)
                 failure=ex switch
                 {
@@ -558,7 +562,8 @@ internal sealed partial class BrowserWorkspace : IDisposable
                 else await peer.Engine.AttachAsync(bluetooth,token);
                 token.ThrowIfCancellationRequested();
                 group.FirstDevice ??= name;
-                peer.State=bluetooth is null ? "已直连" : "蓝牙直连";
+                peer.State=bluetooth is not null ? "蓝牙传输" :
+                    current.Rtc.AddressFamilyLabel() is { } route ? route+" 直连" : "已直连";
                 group.Peers.Add(member.Id,peer);
                 current.Attached=true;
                 TrackGroupPeer(peer);
@@ -606,8 +611,8 @@ internal sealed partial class BrowserWorkspace : IDisposable
             live.Received += (revision,kind,bytes) => main.Dispatcher.InvokeAsync(
                 () => main.ApplyBoundClipboard(live,revision,kind,bytes,source));
         }
-        channel = bluetooth is not null ? "蓝牙 · 加密直连" :
-            current.Nearby ? $"局域网{(family is null ? "" : " " + family)} · 加密直连" :
+        channel = bluetooth is not null ? "蓝牙 · 文件与剪贴板" :
+            current.Nearby ? (family=="IPv6" ? "IPv6" : "局域网") + " · 加密直连" :
             family is null ? "WebRTC · 加密直连" : family + " · WebRTC 加密直连";
         var primary=AddPrimaryPeer(peerName,target);
         primary.Desktop=desktopPeer;
@@ -990,6 +995,9 @@ internal sealed partial class BrowserWorkspace : IDisposable
     public void Dispose()
     {
         closed=true; knownLifetime.Cancel(); nearbyDiscovery?.Cancel(); desktop.Dispose();
+        cloudProbeTimer?.Stop();
+        cloudProbeLifetime.Cancel();
+        cloudProbeLifetime.Dispose();
         foreach (var group in rooms.ToArray()) LeaveRoom(group);
         DismissDialog(); sending?.Cancel(); attempt?.Lifetime.Cancel();
         foreach (var request in receiveRequests.Values) request.Dispose();

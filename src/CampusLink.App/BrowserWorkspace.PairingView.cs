@@ -19,7 +19,7 @@ internal sealed partial class BrowserWorkspace
     private DispatcherTimer? codeClock;
     private string dialogScene = "";
 
-    internal void GuideCreate() => _ = Cloud(true);
+    internal void GuideCreate() => _ = StartOnline();
     internal void GuideJoin() => OpenJoin();
     internal void GuideOffline() => _ = ManualOffer();
 
@@ -44,7 +44,8 @@ internal sealed partial class BrowserWorkspace
         pair.Children.Add(header);
         pair.Children.Add(choices);
 
-        PairChoice("qr","创建配对","分享在线邀请码、二维码或链接", async () => await Cloud(true),true);
+        (createPairButton,createPairCaption)=PairChoice("qr","创建配对","分享在线邀请码、二维码或链接",
+            async () => await StartOnline(),true);
         PairChoice("enter","加入配对","输入对方的配对码，或粘贴链接",()=>OpenJoin());
         PairChoice("radar","附近配对","同时发现并显示附近的 Windows 电脑",()=>_ = OpenNearby());
         PairChoice("link","离线配对","不依赖配对服务，直接交换邀请链接",async ()=>await ManualOffer());
@@ -80,10 +81,11 @@ internal sealed partial class BrowserWorkspace
         info.Children.Add(currentPeer);
         Caption(info,"已建立加密直连");
         AddKnownDevices(root);
+        root.IsVisibleChanged+=(_,_)=>WatchCloudAvailability();
         return root;
     }
 
-    private void PairChoice(string icon,string title,string detail,Action action,bool featured=false)
+    private (Button Button,TextBlock Caption) PairChoice(string icon,string title,string detail,Action action,bool featured=false)
     {
         var row = new DockPanel { LastChildFill=true };
         var tile = IconTile(icon,43,featured);
@@ -106,9 +108,10 @@ internal sealed partial class BrowserWorkspace
         AutomationProperties.SetName(button,title);
         button.Click+=(_,_)=>action();
         choices.Children.Add(button);
+        return (button,caption);
     }
 
-    private StackPanel Present(string scene,string title,string detail,string icon)
+    private StackPanel Present(string scene,string title,string detail,string icon,bool compact=false)
     {
         codeClock?.Stop();
         dialogScene=scene;
@@ -131,10 +134,21 @@ internal sealed partial class BrowserWorkspace
         dialog.Content=new ScrollViewer { Content=frame,VerticalScrollBarVisibility=ScrollBarVisibility.Auto };
         var badge=IconTile(icon,43);
         badge.HorizontalAlignment=HorizontalAlignment.Left;
-        frame.Children.Add(badge);
+        if (!compact) frame.Children.Add(badge);
         var heading=new TextBlock { Text=title,FontSize=23,FontWeight=FontWeights.SemiBold,Margin=new(0,10,0,0),Focusable=true };
         AutomationProperties.SetHeadingLevel(heading,AutomationHeadingLevel.Level1);
-        frame.Children.Add(heading);
+        if (compact)
+        {
+            badge.Margin=new(0,0,10,0);
+            heading.Margin=new(0);
+            heading.VerticalAlignment=VerticalAlignment.Center;
+            heading.FocusVisualStyle=null;
+            var lead=new DockPanel { Margin=new(0,2,0,2) };
+            lead.Children.Add(badge);
+            lead.Children.Add(heading);
+            frame.Children.Add(lead);
+        }
+        else frame.Children.Add(heading);
         Caption(frame,detail);
         var body=new StackPanel { Margin=new(0,10,0,0) };
         frame.Children.Add(body);

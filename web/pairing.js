@@ -8,6 +8,20 @@ const cloudFailure = reason => reason + "请开启代理或切换到中国大陆
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const pageUrl = () => new URL("./", location.href);
 
+export async function checkPairingService() {
+  const ctrl = new AbortController();
+  const timer = setTimeout(()=>ctrl.abort(),6000);
+  try {
+    const response = await fetch(origin+"/api/health",{
+      signal:ctrl.signal, cache:"no-store", credentials:"omit", redirect:"error", referrerPolicy:"no-referrer"
+    });
+    if (!response.ok) return false;
+    const health = await response.json();
+    return health?.product === "CampusLink" && health.protocol === 1;
+  } catch { return false; }
+  finally { clearTimeout(timer); }
+}
+
 async function api(action, body, signal, observed) {
   let response;
   try {
@@ -217,13 +231,18 @@ export class Pairing {
     const timeout = setTimeout(() => {
       if (!p.connected) {
         timedOut = true;
+        if (p.mode === "host") this.ui.availability?.(false);
         p.debug.request(route,"timeout",p.debug.ms()-started);
         this.finish(p, cloudFailure("Cloudflare 配对服务响应超时。"),false,"api-timeout");
       }
     }, 12000);
     try {
       return await api(route, { ...p.ticket, ...fields }, p.controller.signal,result => {
-        if (!timedOut && result !== "aborted") p.debug.request(route,result,p.debug.ms()-started);
+        if (!timedOut && result !== "aborted") {
+          if (route === "create")
+            this.ui.availability?.(Number.isInteger(result) ? result < 500 : false);
+          p.debug.request(route,result,p.debug.ms()-started);
+        }
       });
     }
     finally { clearTimeout(timeout); }

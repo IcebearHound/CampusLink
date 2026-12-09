@@ -18,7 +18,7 @@ internal sealed partial class BrowserWorkspace
         return list;
     }
 
-    private sealed class DeviceChoiceItem : ListBoxItem
+    internal sealed class DeviceChoiceItem : ListBoxItem
     {
         private readonly TextBlock secondary=new() { TextWrapping=TextWrapping.Wrap };
 
@@ -31,7 +31,9 @@ internal sealed partial class BrowserWorkspace
             row.Children.Add(icon);
             var copy=new StackPanel();
             row.Children.Add(copy);
-            copy.Children.Add(new TextBlock { Text=title, FontWeight=FontWeights.SemiBold, TextWrapping=TextWrapping.Wrap });
+            var heading=new TextBlock { Text=title,FontWeight=FontWeights.SemiBold,TextWrapping=TextWrapping.Wrap };
+            heading.SetResourceReference(TextBlock.ForegroundProperty,"Ink");
+            copy.Children.Add(heading);
             secondary.SetResourceReference(FrameworkElement.StyleProperty,"Low");
             copy.Children.Add(secondary);
             Content=row;
