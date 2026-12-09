@@ -255,16 +255,12 @@ internal sealed partial class BrowserWorkspace
         Refresh();
     }
 
-    private void ShowApproval(string? name,TaskCompletionSource<bool> request)
+    private Task<bool> AskConnection(string? name,CancellationToken token)
     {
         string peer=string.IsNullOrWhiteSpace(name)?"对方设备":name;
         Status($"「{peer}」请求连接。");
-        var body=Present("approve","允许此设备连接？", $"「{peer}」请求连接。只允许你认识的设备。","lock");
-        var actions=Actions(body);
-        actions.HorizontalAlignment=HorizontalAlignment.Right;
-        DialogButton(actions,"拒绝","",()=>request.TrySetResult(false));
-        DialogButton(actions,"允许连接","check",()=>request.TrySetResult(true),true);
         Refresh();
+        return main.Requests.AskAsync("设备连接请求", $"「{peer}」请求连接。只允许你认识的设备。","允许连接",token);
     }
 
     private void ShowOffline(BrowserInvitation invite,bool host,string? name=null,bool directUnavailable=false)

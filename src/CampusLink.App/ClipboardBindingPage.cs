@@ -75,15 +75,16 @@ public partial class MainWindow
         if (live is null || request is null) return;
         var stop = new CancellationTokenSource();
         clipboardPrompt = (live,request,stop);
-        _ = Dispatcher.InvokeAsync(() =>
+        _ = Dispatcher.InvokeAsync(async () =>
         {
             try
             {
-                int answer = Prompt("同意绑定剪贴板？",
+                bool answer = await Requests.AskAsync("同意绑定剪贴板？",
                     $"「{browser.ClipboardPeerName}」请求绑定剪贴板。同意后，两端新复制的文本和图片会自动同步，任一方都可解除。",
-                    [("拒绝",0),("同意绑定",1)],stop.Token);
-                if (!stop.IsCancellationRequested && live == browser.ClipboardBinding) live.Respond(request,answer == 1);
+                    "同意绑定",stop.Token);
+                if (!stop.IsCancellationRequested && live == browser.ClipboardBinding) live.Respond(request,answer);
             }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
             catch (IOException) { ToastMessage("连接已断开，未能回复绑定请求。"); }
             finally
             {

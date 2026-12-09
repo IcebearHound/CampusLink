@@ -13,8 +13,10 @@ internal sealed class TrayMenu : Forms.ContextMenuStrip
 {
     private readonly Icon icon;
     private readonly Func<(bool Visible, bool Available)> widgetState;
+    private readonly Func<int> requestCount;
     private readonly Forms.ToolStripLabel brand = new("CampusLink");
     private readonly Forms.ToolStripMenuItem open = new("打开主窗口");
+    private readonly Forms.ToolStripMenuItem requests = new();
     private readonly Forms.ToolStripMenuItem widget = new();
     private readonly Forms.ToolStripMenuItem quit = new("退出 CampusLink");
     private readonly Font textFont = new("Segoe UI", 10);
@@ -24,18 +26,20 @@ internal sealed class TrayMenu : Forms.ContextMenuStrip
     private int menuDpi;
 
     internal TrayMenu(Icon icon, Action showMain, Action toggleWidget, Action exit,
-        Func<(bool Visible, bool Available)> widgetState)
+        Func<(bool Visible, bool Available)> widgetState, Func<int> requestCount, Action openRequest)
     {
         this.icon = icon;
         this.widgetState = widgetState;
+        this.requestCount = requestCount;
         ShowImageMargin = false;
         ShowItemToolTips = false;
         Font = textFont;
         brand.Font = brandFont;
         open.Click += (_, _) => showMain();
+        requests.Click += (_, _) => openRequest();
         widget.Click += (_, _) => toggleWidget();
         quit.Click += (_, _) => exit();
-        Items.AddRange([brand, new Forms.ToolStripSeparator(), open, widget, new Forms.ToolStripSeparator(), quit]);
+        Items.AddRange([brand, new Forms.ToolStripSeparator(), open, requests, widget, new Forms.ToolStripSeparator(), quit]);
         Renderer = new MenuRenderer(this);
     }
 
@@ -44,6 +48,9 @@ internal sealed class TrayMenu : Forms.ContextMenuStrip
         (bool visible, bool available) = widgetState();
         widget.Text = visible ? "隐藏小组件" : "显示小组件";
         widget.Enabled = available;
+        int count = requestCount();
+        requests.Available = count > 0;
+        requests.Text = $"查看设备请求（{count}）";
         highContrast = Forms.SystemInformation.HighContrast;
         LayoutRows();
         base.OnOpening(e);
@@ -85,6 +92,7 @@ internal sealed class TrayMenu : Forms.ContextMenuStrip
                 using var smallIcon = new Icon(icon, Scale(18), Scale(18));
                 images[brand] = smallIcon.ToBitmap();
                 images[open] = DrawGlyph("monitor", TextColor(open, false), Scale(19));
+                if (requests.Available) images[requests] = DrawGlyph("devices", TextColor(requests, false), Scale(19));
                 images[widget] = DrawGlyph("widget", TextColor(widget, false), Scale(19));
                 images[quit] = DrawGlyph("close", TextColor(quit, false), Scale(19));
             }
@@ -132,7 +140,7 @@ internal sealed class TrayMenu : Forms.ContextMenuStrip
 
     private Color TextColor(Forms.ToolStripItem item, bool selected) => highContrast
         ? !item.Enabled ? SystemColors.GrayText : selected ? SystemColors.HighlightText : SystemColors.MenuText
-        : ColorFor(!item.Enabled ? "Soft" : item == open ? "Accent" : item == quit ? "Warn" : "Ink");
+        : ColorFor(!item.Enabled ? "Soft" : item == open || item == requests ? "Accent" : item == quit ? "Warn" : "Ink");
 
     private void DisposeImages()
     {
@@ -171,7 +179,7 @@ internal sealed class TrayMenu : Forms.ContextMenuStrip
             using var path = Outline(new(left, 1, menu.ClientSize.Width - 2 * inset, e.Item.Height - 2),
                 menu.highContrast ? 0 : menu.Scale(7));
             using var fill = new SolidBrush(menu.highContrast ? SystemColors.Highlight
-                : ColorFor(e.Item == menu.quit ? "WarnFill" : e.Item == menu.open ? "Tint" : "Hover"));
+                : ColorFor(e.Item == menu.quit ? "WarnFill" : e.Item == menu.open || e.Item == menu.requests ? "Tint" : "Hover"));
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
             e.Graphics.FillPath(fill, path);
         }

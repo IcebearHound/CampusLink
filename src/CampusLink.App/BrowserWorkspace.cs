@@ -30,6 +30,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
     private readonly ProgressBar sendMeter = new() { Margin = new(0,6,0,0), Visibility = Visibility.Collapsed };
     private readonly StackPanel incomingList = new();
     private readonly Dictionary<BrowserIncoming,(Border Container, TextBlock Status, ProgressBar Meter, WrapPanel Actions)> incoming = [];
+    private readonly Dictionary<BrowserIncoming,DeviceRequestAlerts.Offer> receiveRequests = [];
     private readonly Button cancel, pause, retry, abandon;
     private readonly MainWindow main;
     private Attempt? attempt;
@@ -302,9 +303,8 @@ internal sealed partial class BrowserWorkspace : IDisposable
                 }
                 if(host && reply.Phase=="requested")
                 {
-                    var request=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-                    ShowApproval(reply.Name,request);
-                    bool accept=await request.Task.WaitAsync(ct);
+                    Progress("收到设备连接请求，请在请求弹窗中处理。");
+                    bool accept=await AskConnection(reply.Name,ct);
                     Progress(accept?"正在建立加密直连…":"正在拒绝连接…");
                     if(accept) await signaling.ApproveAsync(current.Ticket,await offerTask!,ct);
                     else
@@ -468,9 +468,8 @@ internal sealed partial class BrowserWorkspace : IDisposable
                 try
                 {
                     var token=current.Lifetime.Token;
-                    var decision=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-                    ShowApproval(request.Answer.Name,decision);
-                    bool allow=await decision.Task.WaitAsync(token);
+                    Progress("收到设备连接请求，请在请求弹窗中处理。");
+                    bool allow=await AskConnection(request.Answer.Name,token);
                     await request.RespondAsync(allow,token);
                     if(allow) await ConnectOfflineHost(current,request.Answer);
                     else failure="已拒绝连接。";
@@ -807,6 +806,23 @@ internal sealed partial class BrowserWorkspace : IDisposable
     private BrowserTransfers Receiver(BrowserIncoming row) => roomOffers.TryGetValue(row,out var source) ? source.Engine : transfers;
     private void PaintIncoming(BrowserIncoming row)
     {
+        var engine = Receiver(row);
+        if (row.Status == "waiting" && engine.Peer == row.Peer)
+        {
+            if (!receiveRequests.ContainsKey(row))
+            {
+                string peer = roomOffers.TryGetValue(row,out var roomSource) ? roomSource.Name : peerName;
+                bool folder = row.Group is not null;
+                string name = folder ? row.Relative!.Split('/')[0] : row.Relative ?? row.Name;
+                string sender = string.IsNullOrWhiteSpace(peer) ? "对方设备" : peer;
+                string payload = row.Kind switch { "file" => folder ? "文件夹" : "文件", _ => "剪贴板内容" };
+                string size = FileSize.Format(row.Group?.Size ?? row.Size);
+                receiveRequests[row] = main.Requests.ShowOffer($"接收{payload}请求",
+                    $"「{sender}」发来{payload}：{name} · {size}。",folder ? "接收文件夹" : "接收",
+                    allow => RespondToTransfer(row,allow));
+            }
+        }
+        else if (receiveRequests.Remove(row,out var request)) request.Dispose();
         if(row.Status=="expired")
         {
             roomOffers.Remove(row);
@@ -831,8 +847,6 @@ internal sealed partial class BrowserWorkspace : IDisposable
             ui=(container,detail,meter,Actions(body));
             label.Text=row.Relative ?? row.Name;
             incoming[row]=ui;
-            if (row.Status=="waiting") main.ToastMessage(row.Group is not null
-                ? $"收到大文件夹邀请：{row.Relative?.Split('/')[0]}" : $"等待接收：{row.Name}");
         }
         var stage=row.Status switch { "waiting"=>"等待接收","receiving"=>"接收中","checking"=>"正在校验","done"=>"已完成",
             "paused"=>"已暂停","interrupted"=>"已中断","canceled"=>"已取消","skipped"=>"已拒绝",_=>"失败" };
@@ -844,7 +858,6 @@ internal sealed partial class BrowserWorkspace : IDisposable
         ui.Meter.Maximum=Math.Max(1,row.Size);
         ui.Meter.Value=row.Count;
         Show(ui.Meter,row.Status is "receiving" or "checking" or "paused" or "interrupted");
-        var engine = Receiver(row);
         bool canRetry = engine.CanRetry(row);
         bool active = engine.Peer == row.Peer;
         var actionState = (row.Status,canRetry,active);
@@ -853,8 +866,8 @@ internal sealed partial class BrowserWorkspace : IDisposable
         ui.Actions.Children.Clear();
         if(row.Status=="waiting")
         {
-            Button(ui.Actions,row.Group is null ? "接收" : "接收文件夹",() => Decide(row,true),"download");
-            Button(ui.Actions,"拒绝",() => Decide(row,false));
+            Button(ui.Actions,row.Group is null ? "接收" : "接收文件夹",() => RespondToTransfer(row,true),"download");
+            Button(ui.Actions,"拒绝",() => RespondToTransfer(row,false));
         }
         if (row.Status=="receiving") Button(ui.Actions,"暂停接收",() => RunReceiveAction(() => engine.PauseAsync(row)));
         if (canRetry) Button(ui.Actions,row.Status=="paused" ? "继续接收" : "重试接收",() => engine.RequestRetry(row),"history");
@@ -873,6 +886,8 @@ internal sealed partial class BrowserWorkspace : IDisposable
         }
     }
     private Task Decide(BrowserIncoming row,bool accept) => RunReceiveAction(() => Receiver(row).DecideAsync(row,accept));
+    private Task RespondToTransfer(BrowserIncoming row,bool accept) =>
+        RunReceiveAction(() => Receiver(row).DecideAsync(row,accept,onlyWaiting:true));
     private async Task RunReceiveAction(Func<Task> action)
     {
         try { await action(); }
@@ -936,6 +951,8 @@ internal sealed partial class BrowserWorkspace : IDisposable
         closed=true; knownLifetime.Cancel(); desktop.Dispose();
         foreach (var group in rooms.ToArray()) LeaveRoom(group);
         DismissDialog(); sending?.Cancel(); attempt?.Lifetime.Cancel();
+        foreach (var request in receiveRequests.Values) request.Dispose();
+        receiveRequests.Clear();
         transfers.Dispose();
     }
 

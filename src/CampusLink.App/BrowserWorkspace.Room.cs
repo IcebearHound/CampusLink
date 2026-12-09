@@ -35,6 +35,8 @@ internal sealed partial class BrowserWorkspace
         public readonly string? JoinCode = joinCode;
         public readonly CancellationTokenSource Lifetime = new();
         public readonly Dictionary<string,RoomPeer> Peers = [];
+        public readonly Dictionary<string,DeviceRequestAlerts.Offer> Requests = [];
+        public readonly HashSet<string> Deciding = [];
         public MeshTicket? Ticket;
         public bool Active, Inviting, SignalingEnded, Renewing, InviteExpanded = joinCode is null;
         public int InviteRevision = -1;
@@ -113,7 +115,7 @@ internal sealed partial class BrowserWorkspace
                     if (!rooms.Contains(current)) return;
                     if (!current.Active) throw new IOException("房主拒绝了请求，或邀请已失效。");
                     current.SignalingEnded=true;
-                    current.Pending=[];
+                    UpdateRoomRequests(current,[]);
                     current.Inviting=false;
                     current.Notice="邀请服务已结束，已建立的直连仍可传输。";
                     Refresh();
@@ -191,7 +193,7 @@ internal sealed partial class BrowserWorkspace
                         _=LinkRoomPeer(current,p,dial,member.Offer);
                     }
                 }
-                current.Pending=snapshot.Pending;
+                UpdateRoomRequests(current,snapshot.Pending);
                 Refresh();
             }
         }
@@ -245,6 +247,24 @@ internal sealed partial class BrowserWorkspace
         RenderRoomMembers(current);
     }
 
+    private void UpdateRoomRequests(Room current,MeshMember[] pending)
+    {
+        current.Pending=pending;
+        var ids=pending.Select(p=>p.Id).ToHashSet();
+        foreach (var old in current.Requests.Keys.Where(id=>!ids.Contains(id)).ToArray())
+        {
+            if (current.Requests.Remove(old,out var alert)) alert.Dispose();
+            current.Deciding.Remove(old);
+        }
+        foreach (var request in pending)
+        {
+            if (current.Requests.ContainsKey(request.Id)) continue;
+            current.Requests[request.Id]=main.Requests.ShowOffer("加入设备组请求",
+                $"「{request.Name}」请求加入「{current.Name}」。","允许加入",
+                allow=>DecideRoom(current,request.Id,allow));
+        }
+    }
+
     private void RenderRoomMembers(Room current)
     {
         var signature=current.Name+"|"+string.Join("|",current.Pending.Select(p=>p.Id).Concat(current.Peers.Values.Select(p=>p.Member.Id+p.State)));
@@ -264,8 +284,17 @@ internal sealed partial class BrowserWorkspace
     }
     private async Task DecideRoom(Room current,string id,bool allow)
     {
-        try { await meshApi.DecideAsync(current.Ticket!,id,allow,current.Lifetime.Token); }
-        catch (Exception ex) when (Expected(ex)) { if (!closed && rooms.Contains(current)) main.ToastMessage(Message(ex)); }
+        if (!rooms.Contains(current) || !current.Requests.TryGetValue(id,out var alert) || !current.Deciding.Add(id)) return;
+        try
+        {
+            await meshApi.DecideAsync(current.Ticket!,id,allow,current.Lifetime.Token);
+            alert.Dispose();
+        }
+        catch (Exception ex) when (Expected(ex))
+        {
+            current.Deciding.Remove(id);
+            if (!closed && rooms.Contains(current)) main.ToastMessage(Message(ex));
+        }
     }
 
     private async Task ToggleRoomInvite(Room? target,bool renew=false)
@@ -372,6 +401,7 @@ internal sealed partial class BrowserWorkspace
     private void LeaveRoom(Room current)
     {
         if (!rooms.Remove(current)) return;
+        UpdateRoomRequests(current,[]);
         if (room==current) room=rooms.LastOrDefault();
         current.Lifetime.Cancel();
         foreach (var p in current.Peers.Values) FinishPeer(p,"已离开");

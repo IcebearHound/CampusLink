@@ -214,9 +214,17 @@ public partial class App : Application
         {
             if (widget?.IsVisible == true) HideWidget();
             else ShowWidget();
-        }, Quit, () => (widget?.IsVisible == true, !remoteViewFocused));
+        }, Quit, () => (widget?.IsVisible == true, !remoteViewFocused),
+            () => main?.Requests.Count ?? 0, () => main?.Requests.OpenLatest());
         tray = new Forms.NotifyIcon { Icon = icon, Text = "CampusLink", ContextMenuStrip = menu, Visible = true };
         tray.MouseDoubleClick += (_, e) => { if (e.Button == Forms.MouseButtons.Left) ShowMain(); };
+        if (main is { } workspace)
+            workspace.Requests.Changed += () =>
+            {
+                int count = workspace.Requests.Count;
+                if (tray is not null && !Quitting)
+                    tray.Text = count > 0 ? $"CampusLink · {count} 项设备请求" : "CampusLink";
+            };
     }
 
     internal void ShowMain()

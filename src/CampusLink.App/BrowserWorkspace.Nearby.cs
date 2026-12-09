@@ -42,8 +42,13 @@ internal sealed partial class BrowserWorkspace
                 throw new IOException("未找到可用的 IPv4 局域网。请让两台电脑接入同一 Wi-Fi 或热点后重试。");
             using var link=host ? await WaitForNearby(networks,token) : await FindNearby(networks,token);
             current.Lifetime.CancelAfter(NearbyWindow);
-            if (!await link.ConfirmAsync(CheckNearbyCode,token))
-                throw new IOException("连接未获双方确认。请重新查找，并先核对两台屏幕上的验证码。");
+            Window? verification = null;
+            try
+            {
+                if (!await link.ConfirmAsync((code, ct) => CheckNearbyCode(code,ct,window=>verification=window),token))
+                    throw new IOException("连接未获双方确认。请重新查找，并先核对两台屏幕上的验证码。");
+            }
+            finally { if (verification?.IsVisible == true) verification.Close(); }
 
             Progress("正在建立局域网加密直连…");
             string name=BrowserInvitation.NameFor(device.Text);
@@ -212,21 +217,36 @@ internal sealed partial class BrowserWorkspace
         throw new IOException("对方未响应。请确认其窗口仍打开，且所在网络允许设备互通。");
     }
 
-    private async Task<bool> CheckNearbyCode(string code,CancellationToken token)
+    private Task<bool> CheckNearbyCode(string code,CancellationToken token,Action<Window> opened)
     {
-        var body=Present("nearby-confirm","核对配对验证码","请直接查看另一台电脑的屏幕。只有两台电脑显示相同验证码时，才在两边确认。","lock");
+        token.ThrowIfCancellationRequested();
+        Progress("收到附近配对请求，请在请求弹窗中核对验证码。");
+        var window=main.Requests.Create("核对配对验证码",out var body);
+        DeviceRequestAlerts.Detail(body,"请直接查看另一台电脑的屏幕。只有两台电脑显示相同验证码时，才在两边确认。");
         NearbyNumber(body,code);
+        var hint=NearbyHint(body);
         var decision=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var actions=Actions(body);
-        DialogButton(actions,"不一致，拒绝","",()=>decision.TrySetResult(false));
-        var accept=DialogButton(actions,"一致，允许连接","check",()=>
+        var actions=DeviceRequestAlerts.Actions(body);
+        DeviceRequestAlerts.Button(actions,"不一致，拒绝",()=>decision.TrySetResult(false));
+        DeviceRequestAlerts.Button(actions,"一致，允许连接",()=>
         {
             actions.IsEnabled=false;
-            Feedback("已确认，等待对方确认…");
+            hint.Text="已确认，等待对方确认…";
             decision.TrySetResult(true);
-        },true);
-        Focus(accept);
-        return await decision.Task.WaitAsync(token);
+        },primary:true);
+        window.Closing+=(_, e)=>
+        {
+            if (!token.IsCancellationRequested && decision.Task.IsCompletedSuccessfully && decision.Task.Result)
+            {
+                // Keep the code available to the other device until its decision arrives.
+                e.Cancel=true;
+                window.WindowState=WindowState.Minimized;
+            }
+        };
+        window.Closed+=(_,_)=>decision.TrySetResult(false);
+        opened(window);
+        main.Requests.Show(window);
+        return decision.Task.WaitAsync(token);
     }
 
     private static async Task StopNearbyDiscovery(Task task)

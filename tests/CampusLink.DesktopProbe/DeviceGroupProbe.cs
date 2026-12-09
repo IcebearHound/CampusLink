@@ -82,9 +82,19 @@ internal static partial class Program
             Press(guest,button);
             var popup=await WaitWindow("CampusLink · 配对设备",ct);
             Elements<TextBox>(popup).Single(t=>AutomationProperties.GetName(t)==field).Text=InviteCode();
+            bool backgroundGroup=button=="加入设备组";
+            var selector=Elements<ComboBox>(host).Single(c=>AutomationProperties.GetName(c)=="当前连接");
+            if (backgroundGroup) selector.SelectedIndex=0;
+            else host.Hide();
             Press(popup,"加入");
-            await Until(()=>FindButton(host,"允许加入") is not null,"房主看到加入请求");
-            Press(host,"允许加入");
+            var request=await WaitWindow("加入设备组请求",ct);
+            if ((backgroundGroup ? host.DeviceDisplayName!="设备组 1" : host.IsVisible) ||
+                !host.Requests.Contains(request) || !request.ShowInTaskbar || request.Owner is not null)
+                throw new IOException("主界面收起或切到其他组时，房主没有收到独立请求弹窗。");
+            Press(request,"允许加入");
+            await Until(()=>host.Requests.Count==0,"处理后收起提醒");
+            host.Show();
+            if (backgroundGroup) selector.SelectedIndex=1;
             await Until(()=>host.DeviceConnected && guest.DeviceConnected,"组内 Windows 直连");
         }
         async Task Until(Func<bool> ready,string description)
