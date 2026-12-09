@@ -188,8 +188,9 @@ const until = async check => {
 };
 const row = service => [...service.rows.values()].at(-1);
 
-test("registers data-channel messages before open and sends hello only once", async () => {
-  const a = new Transfers(() => {},() => {},store), b = new Transfers(() => {},() => {},store);
+test("an early remote hello is retained, but ready fires once after the local channel opens", async () => {
+  let ready = 0;
+  const a = new Transfers(() => {},() => ready++,store), b = new Transfers(() => {},() => {},store);
   const x = new Wire(), y = new Wire();
   x.peer = y; y.peer = x;
   x.readyState = "connecting";
@@ -197,11 +198,14 @@ test("registers data-channel messages before open and sends hello only once", as
   x.check = m => { sent.push(m.type); return true; };
   try {
     a.attach(x);
-    b.attach(y); // WebKit may deliver the peer's hello as the channel opens.
+    b.attach(y);
+    await until(() => a.link.peer);
+    assert.equal(x.readyState,"connecting");
+    assert.equal(ready,0);
     x.readyState = "open";
     x.dispatchEvent(new Event("open"));
     x.dispatchEvent(new Event("open"));
-    await until(() => a.link.peer && b.link.peer);
+    await until(() => ready === 1 && b.link.peer);
     assert.deepEqual(sent,["hello"]);
   } finally { x.close(); }
 });
