@@ -61,7 +61,9 @@ internal sealed partial class RemoteDesktop : IDisposable
         public HwndSource? Source;
         public bool Hotkey, Control;
         public string? VerifiedKey, AutomaticMailbox;
-        public long LastProbe, LastWorkspaceRequest;
+        public long LastWorkspaceRequest;
+        public DesktopLinkMonitor? Link;
+        public bool PeerReportsQueue;
         public bool Workspace, Clipboard, FeaturesReceived;
     }
 
@@ -142,12 +144,16 @@ internal sealed partial class RemoteDesktop : IDisposable
         var viewer=new DesktopViewer(peer.Name,input=>SendInput(s,input),text=>SendText(s,text),()=>End(s),
             folder=>RequestWorkspace(s,folder),path=>RequestFile(s,path),enabled=>SetClipboard(s,enabled));
         s.Window=s.Viewer=viewer;
+        viewer.DisplayPowerChanged+=awake=>
+        {
+            if (session==s && s.Phase==Phase.Viewing)
+                Send(s,DesktopMessage.ViewerDisplay,[(byte)(awake ? 1 : 0)]);
+        };
         viewer.Activated+=(_,_)=>WorkspaceOwner?.SetRemoteViewFocus(true);
         viewer.Deactivated+=(_,_)=>WorkspaceOwner?.SetRemoteViewFocus(false);
         viewer.Closed+=(_,_)=>WorkspaceOwner?.SetRemoteViewFocus(false);
         ConfirmViewerClose(s,viewer);
-        // Keep the workbench (and its connection) alive behind the independent viewer.
-        main.Hide();
+        // Leave the workbench's taskbar button available while the viewer has focus.
         viewer.Show();
         _=Watch(s);
         _=BeginRequest(s);
@@ -184,19 +190,28 @@ internal sealed partial class RemoteDesktop : IDisposable
             while (await timer.WaitForNextTickAsync(ct))
             {
                 if (session!=s || EndIfExpired(s)) return;
-                if (s.Phase is Phase.Approval or Phase.Requesting || s.Peer.Wire.BufferedBytes >= 384 * 1024) continue;
                 if (s.Streaming && s.StreamHost is { Running:false })
                 { End(s,"Sunshine 已退出，新版远程桌面已结束。"); return; }
-                if (Send(s,DesktopMessage.Pulse) && s.Phase==Phase.Viewing && !s.Streaming)
-                {
-                    s.LastProbe=Stopwatch.GetTimestamp();
-                    var probe=new byte[8];
-                    BinaryPrimitives.WriteInt64LittleEndian(probe,s.LastProbe);
-                    TrySend(s.Peer,s.Id,DesktopMessage.Probe,probe);
-                }
+                if (s.Phase is Phase.Approval or Phase.Requesting) continue;
+                int queued=s.Peer.Wire.BufferedBytes;
+                const int pauseAt=384*1024;
+                if (queued<pauseAt && !Send(s,DesktopMessage.Pulse)) return;
+                if (s.Link is { } link) UpdateLink(s,link,queued,queued<pauseAt);
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+    }
+
+    private static void UpdateLink(Session s,DesktopLinkMonitor link,int queued,bool canProbe)
+    {
+        link.Tick(queued);
+        if (canProbe)
+        {
+            Span<byte> body=stackalloc byte[sizeof(long)+1];
+            int size=link.StartProbe(body,s.PeerReportsQueue);
+            if (size>0 && !TrySend(s.Peer,s.Id,DesktopMessage.Probe,body[..size])) link.CancelProbe();
+        }
+        s.Viewer?.UpdateLink(link.Snapshot());
     }
 
     // A retry or incoming request can run before the watchdog's next dispatcher tick.
@@ -428,7 +443,7 @@ internal sealed partial class RemoteDesktop : IDisposable
     private bool CanApplyInput(Session s)
     {
         if (session!=s || s.Phase!=Phase.Hosting || !s.Control || s.Peer.Wire.Closed.IsCancellationRequested) return false;
-        if (DesktopInputTarget.IsInteractiveDesktop()) return true;
+        if (DesktopInputTarget.IsInteractiveDesktop()) return s.Stream?.ViewerAwake==true;
         End(s,"Windows 已锁定或切换到安全桌面，共享已停止。");
         return false;
     }
@@ -448,15 +463,26 @@ internal sealed partial class RemoteDesktop : IDisposable
             s.Control=body.Span[0]==1;
             Interlocked.Exchange(ref s.LastHeard,clock.GetTimestamp());
             s.Phase=Phase.Viewing;
+            s.Link=new();
             s.Clipboard=s.Peer.Clipboard is not null;
             if (s.Clipboard) SetClipboardSession(s,true);
             s.Viewer?.Accepted(s.Control,s.Peer.Wire.SupportsTextInput);
+            if (s.Viewer?.DisplayAwake==false) Send(s,DesktopMessage.ViewerDisplay,[0]);
         }
-        else if (kind==DesktopMessage.Probe && s.Phase==Phase.Hosting && body.Length==8)
-            TrySend(s.Peer,s.Id,DesktopMessage.ProbeReply,body.Span);
-        else if (kind==DesktopMessage.ProbeReply && s.Phase==Phase.Viewing && body.Length==8 &&
-            BinaryPrimitives.ReadInt64LittleEndian(body.Span)==s.LastProbe && s.LastProbe!=0)
-            s.Viewer?.UpdateLatency(Stopwatch.GetElapsedTime(s.LastProbe).TotalMilliseconds);
+        else if (kind==DesktopMessage.ViewerDisplay && s.Phase==Phase.Hosting && body.Length==1 && body.Span[0]<=1)
+        {
+            bool awake=body.Span[0]==1;
+            s.Stream?.SetViewerAwake(awake);
+            if (!awake) s.Input?.Release();
+        }
+        else if (kind==DesktopMessage.Probe && s.Phase==Phase.Hosting)
+        {
+            Span<byte> reply=stackalloc byte[sizeof(long)+sizeof(int)];
+            int size=DesktopLinkMonitor.WriteReply(body.Span,s.Peer.Wire.BufferedBytes,reply);
+            if (size>0) TrySend(s.Peer,s.Id,DesktopMessage.ProbeReply,reply[..size]);
+        }
+        else if (kind==DesktopMessage.ProbeReply && s.Link is { } link && link.ReceiveReply(body.Span))
+            s.Viewer?.UpdateLink(link.Snapshot());
         else if (FeatureSignal(s,kind,body)) return;
         else if (kind==DesktopMessage.Decline && s.Phase==Phase.Requesting)
         {
@@ -558,6 +584,8 @@ internal sealed partial class RemoteDesktop : IDisposable
         window.Left=SystemParameters.WorkArea.Right-window.Width-16;
         window.Top=SystemParameters.WorkArea.Top+40;
         MinimizeOnClose(s,window);
+        RemoteDesktopTaskbar.Separate(window);
+        window.Closing+=(_,e)=> { if (!e.Cancel) RemoteDesktopTaskbar.Clear(window); };
         approval?.Close();
 
         string? shortcut=null;
@@ -649,7 +677,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         s.Clipboard=clipboard && s.Peer.Clipboard is not null;
         if (s.Clipboard || s.AutomaticMailbox is not null) SetClipboardSession(s,true);
         TrySend(s.Peer,s.Id,DesktopMessage.Features,[(byte)((s.Clipboard ? 1 : 0) | (s.Workspace ? 2 : 0) |
-            (wakeLogin ? 4 : 0) | (s.AutomaticMailbox is null ? 8 : 0))]);
+            (wakeLogin ? 4 : 0) | (s.AutomaticMailbox is null ? 8 : 0) | DesktopLinkMonitor.QueueFeature)]);
         if (remember && s.VerifiedKey is { } trustedKey)
         {
             try
@@ -750,8 +778,9 @@ internal sealed partial class RemoteDesktop : IDisposable
 
     private void SendInput(Session s,DesktopInput input)
     {
-        if (session!=s || s.Phase!=Phase.Viewing || !s.Control) return;
-        if (s.Peer.Wire.BufferedBytes>96*1024)
+        if (session!=s || s.Phase!=Phase.Viewing || !s.Control ||
+            input.Kind!=DesktopInputKind.ReleaseAll && s.Viewer?.DisplayAwake!=true) return;
+        if (input.Kind!=DesktopInputKind.ReleaseAll && s.Peer.Wire.BufferedBytes>96*1024)
         {
             if (input.Kind==DesktopInputKind.Move) return;
             End(s,"网络积压过多，已停止键鼠协助。");
@@ -761,7 +790,7 @@ internal sealed partial class RemoteDesktop : IDisposable
     }
 
     private bool SendText(Session s,string text) =>
-        session==s && s.Phase==Phase.Viewing && s.Control && s.Peer.Wire.SupportsTextInput &&
+        session==s && s.Phase==Phase.Viewing && s.Control && s.Viewer?.DisplayAwake==true && s.Peer.Wire.SupportsTextInput &&
         s.Peer.Wire.BufferedBytes<=96*1024 && DesktopText.Encode(text) is { } payload &&
         Send(s,DesktopMessage.InputText,payload);
 

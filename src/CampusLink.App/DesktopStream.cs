@@ -10,6 +10,8 @@ internal sealed class DesktopStream(DesktopVideoFormats formats=DesktopVideoForm
     private readonly DesktopVideoEncoder video=new(formats);
     internal void RefuseVideo(DesktopVideoFormats format) => video.Refuse(format);
     internal void Presented(int sequence) => pacing.Presented(sequence);
+    internal bool ViewerAwake => (pacing.DisplayEpoch&1)==0;
+    internal void SetViewerAwake(bool awake) => pacing.SetViewerAwake(awake);
 
     internal void Run(Drawing.Rectangle area,DesktopTransport wire,Guid id,CancellationToken ct,Action<DesktopCapture>? draw=null,
         Action<int,long>? frameSent=null)
@@ -22,7 +24,8 @@ internal sealed class DesktopStream(DesktopVideoFormats formats=DesktopVideoForm
         DesktopCapture? capture=null;
         var cursor=new byte[5];
         var priorCursor=new byte[5];
-        int edge=0,next=1;
+        int edge=0,next=1,previousEpoch=0;
+        bool refreshing=false;
         long lastChange=Stopwatch.GetTimestamp(),captureAt=0;
         try
         {
@@ -30,8 +33,17 @@ internal sealed class DesktopStream(DesktopVideoFormats formats=DesktopVideoForm
             while (!ct.IsCancellationRequested)
             {
                 long started=Stopwatch.GetTimestamp();
-                var plan=pacing.Next(video.Available);
                 if (!DesktopInputTarget.IsInteractiveDesktop()) throw new IOException("Windows 已锁定或切换到安全桌面，共享已停止。");
+                int epoch=pacing.DisplayEpoch;
+                if ((epoch&1)!=0) { clock.Wait(20); continue; }
+                if (epoch!=previousEpoch)
+                {
+                    previousEpoch=epoch;
+                    refreshing=true;
+                    capture?.Refresh();
+                    captureAt=0;
+                }
+                var plan=pacing.Next(video.Available);
                 int buffered=wire.BufferedBytes;
                 if (started>=captureAt && buffered<96*1024)
                 {
@@ -48,12 +60,13 @@ internal sealed class DesktopStream(DesktopVideoFormats formats=DesktopVideoForm
                 DrainPatches();
                 if (credit && pipeline?.Take() is { } output)
                 {
+                    // Drain ordered video references before the new full image, without sampling their delay.
                     Send(output.Frame,output.Work,true,output.Warmup,
                         new DesktopVideoSample(DesktopVideoEncoder.Flag(output.Frame.Format),output.Trial,
-                            Stopwatch.GetElapsedTime(output.CapturedAt).TotalMilliseconds),capturedAt:output.CapturedAt);
+                            Stopwatch.GetElapsedTime(output.CapturedAt).TotalMilliseconds),capturedAt:output.CapturedAt,stale:refreshing);
                     credit=pacing.CanCapture(plan,wire.BufferedBytes);
                 }
-                if (started>=captureAt && credit)
+                if (started>=captureAt && credit && (!refreshing || pipeline is not { Busy:true }))
                 {
                     if (edge!=plan.Edge && pipeline is not { Busy:true })
                     {
@@ -75,6 +88,7 @@ internal sealed class DesktopStream(DesktopVideoFormats formats=DesktopVideoForm
                         }
                         if (update is { } frame)
                         {
+                            refreshing=false;
                             lastCapturedAt=before;
                             Send(frame,Stopwatch.GetElapsedTime(before).TotalMilliseconds,cost.Motion,cost.Initial,capturedAt:before);
                             credit=pacing.CanCapture(plan,wire.BufferedBytes);
@@ -88,7 +102,7 @@ internal sealed class DesktopStream(DesktopVideoFormats formats=DesktopVideoForm
                 }
 
                 double left=(captureAt-Stopwatch.GetTimestamp())*1000d/Stopwatch.Frequency;
-                clock.Wait(!credit ? 5 : pipeline is { Busy:true } ? Math.Clamp(left,0,3) : Math.Max(0,left));
+                clock.Wait(!credit ? 5 : pipeline is { Busy:true } ? Math.Clamp(left,refreshing ? 1 : 0,3) : Math.Max(0,left));
 
                 void DrainPatches()
                 {
@@ -99,12 +113,12 @@ internal sealed class DesktopStream(DesktopVideoFormats formats=DesktopVideoForm
                     }
                 }
 
-                void Send(DesktopFrame frame,double work,bool motion,bool initial,DesktopVideoSample? observation=null,bool continuation=false,long capturedAt=0)
+                void Send(DesktopFrame frame,double work,bool motion,bool initial,DesktopVideoSample? observation=null,bool continuation=false,long capturedAt=0,bool stale=false)
                 {
                     lastChange=started;
                     ct.ThrowIfCancellationRequested();
                     int sequence=next++;
-                    pacing.Sent(sequence,frame.Image.Length,work,motion,initial,observation,continuation);
+                    pacing.Sent(sequence,frame.Image.Length,work,motion,initial,observation,continuation,stale ? epoch-1 : epoch);
                     frameSent?.Invoke(sequence,capturedAt);
                     (frame with { Sequence=sequence }).Send(wire,id,ct);
                 }

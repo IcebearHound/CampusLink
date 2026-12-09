@@ -23,6 +23,7 @@ internal sealed partial class RemoteDesktop
             if (s.Phase==Phase.Viewing && body.Length==1 && !s.FeaturesReceived)
             {
                 s.FeaturesReceived=true;
+                s.PeerReportsQueue=(body.Span[0]&DesktopLinkMonitor.QueueFeature)!=0;
                 s.Clipboard=(body.Span[0]&1)!=0 && s.Peer.Clipboard is not null;
                 s.Workspace=(body.Span[0]&2)!=0;
                 if ((body.Span[0]&8)!=0)

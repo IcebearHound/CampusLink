@@ -8,7 +8,7 @@ internal sealed class DesktopPacing(bool preferVideo=false,TimeProvider? time=nu
     private const int MaxBytes=1024*1024;
     private readonly TimeProvider clock=time ?? TimeProvider.System;
     private readonly object gate=new();
-    private readonly Queue<(int Sequence,long At,int Bytes,bool Initial,DesktopVideoSample? Video)> waiting=[];
+    private readonly Queue<(int Sequence,long At,int Bytes,bool Initial,DesktopVideoSample? Video,int DisplayEpoch)> waiting=[];
     private readonly DesktopCodecChoice codecs=new();
     private int level=preferVideo ? 3 : Edges.Length-1, fps=60, quality=77, outstanding, samples, pressure, recovery;
     private double sendDelay, minimumDelay, workTime, payload;
@@ -17,17 +17,34 @@ internal sealed class DesktopPacing(bool preferVideo=false,TimeProvider? time=nu
     private long lastRate=(time ?? TimeProvider.System).GetTimestamp();
     private long lastChange=(time ?? TimeProvider.System).GetTimestamp();
     private bool gpu,constrained;
+    private int displayEpoch; // Odd while paused; new epochs ignore feedback from older frames.
 
     internal void SetCapture(bool accelerated)
     {
         lock (gate) gpu=accelerated;
     }
 
+    internal int DisplayEpoch=>Volatile.Read(ref displayEpoch);
+
+    internal void SetViewerAwake(bool awake)
+    {
+        lock (gate)
+        {
+            if (awake==((displayEpoch&1)==0)) return;
+            Volatile.Write(ref displayEpoch,displayEpoch+1);
+            // Keep the selected resolution/rate. Delay while the viewer was off is not link pressure.
+            sendDelay=minimumDelay;
+            lastVideo=null;
+            Changed();
+        }
+    }
+
     internal Plan Next(DesktopVideoFormats available)
     {
         lock (gate)
         {
-            var oldest=waiting.TryPeek(out var first) && !first.Initial ? clock.GetElapsedTime(first.At).TotalMilliseconds : 0;
+            var oldest=(displayEpoch&1)==0 && waiting.TryPeek(out var first) &&
+                first.DisplayEpoch==displayEpoch && !first.Initial ? clock.GetElapsedTime(first.At).TotalMilliseconds : 0;
             bool video=lastVideo is { } last && clock.GetElapsedTime(last).TotalSeconds<1;
             if (video && (oldest>145 || sendDelay>Math.Max(92,minimumDelay+48))) AdjustBitrate(false);
             if (oldest>220 && (!video || bitrate<=3_000_000)) Slow(video);
@@ -47,13 +64,15 @@ internal sealed class DesktopPacing(bool preferVideo=false,TimeProvider? time=nu
                 (!preferVideo || !waiting.TryPeek(out var front) || front.Sequence!=1);
     }
 
-    internal void Sent(int sequence,int bytes,double millis,bool motion,bool initial,DesktopVideoSample? observation=null,bool continuation=false)
+    internal void Sent(int sequence,int bytes,double millis,bool motion,bool initial,DesktopVideoSample? observation=null,bool continuation=false,int? frameEpoch=null)
     {
         lock (gate)
         {
             long now=clock.GetTimestamp();
-            waiting.Enqueue((sequence,now,bytes,initial,observation));
+            int epoch=frameEpoch ?? displayEpoch;
+            waiting.Enqueue((sequence,now,bytes,initial,observation,epoch));
             outstanding+=bytes;
+            if (epoch!=displayEpoch || (epoch&1)!=0) return;
             bool video=observation is not null;
             if (video) lastVideo=now;
             // Skip startup and count several patches from one capture as one work sample.
@@ -99,6 +118,7 @@ internal sealed class DesktopPacing(bool preferVideo=false,TimeProvider? time=nu
                 throw new IOException("远程桌面帧确认顺序无效。");
             waiting.Dequeue();
             outstanding-=first.Bytes;
+            if (first.DisplayEpoch!=displayEpoch || (displayEpoch&1)!=0) return;
             double elapsed=clock.GetElapsedTime(first.At).TotalMilliseconds;
             if (first.Initial)
             {

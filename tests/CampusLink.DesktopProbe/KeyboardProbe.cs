@@ -77,7 +77,19 @@ internal static partial class Program
             Assert([LeftWin,Tab,-Tab,-LeftWin,'G',-'G'],[]);
             if (!box.Text.Equals("g",StringComparison.OrdinalIgnoreCase))
                 throw new IOException("Local text input was not restored.");
-            Console.WriteLine("PASS native keyboard capture: Win, Win+Tab, Alt+Tab, repeats, fullscreen shortcuts, view-only and focus-loss release");
+            if (!stage.Focus()) throw new IOException("Could not focus the stage for the display power test.");
+            await Keys(LeftWin);
+            Assert([],[LeftWin]);
+            NotifyDisplayPower(viewer,0);
+            if (!inputs.SequenceEqual([new DesktopInput(DesktopInputKind.ReleaseAll)]) || !stage.IsKeyboardFocused)
+                throw new IOException("Display off did not release the remote modifier while retaining viewer focus.");
+            inputs.Clear();
+            await Keys(LeftWin,-LeftWin,Tab,-Tab);
+            Assert([Tab,-Tab],[]);
+            NotifyDisplayPower(viewer,1);
+            await Keys(LeftWin,-LeftWin);
+            Assert([],[LeftWin,-LeftWin]);
+            Console.WriteLine("PASS native keyboard capture: shortcuts, repeats, view-only, focus loss, display off and wake");
         }
         finally
         {

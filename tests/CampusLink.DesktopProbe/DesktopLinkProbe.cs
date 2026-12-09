@@ -1,0 +1,87 @@
+using System;
+using System.Buffers.Binary;
+using System.IO;
+using CampusLink.App;
+
+internal static partial class Program
+{
+    private sealed class LinkClock : TimeProvider
+    {
+        private long ticks;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => ticks;
+        internal void Step(int ms) => ticks+=TimeSpan.FromMilliseconds(ms).Ticks;
+    }
+
+    private static void DesktopLinkPolicy()
+    {
+        var clock=new LinkClock();
+        var link=new DesktopLinkMonitor(clock);
+        var request=new byte[9];
+        var reply=new byte[12];
+        void Check(bool ok,string what)
+        {
+            if (!ok) throw new IOException("Desktop network quality: "+what);
+        }
+        DesktopLinkQuality Sample(int ms,int? queue=null)
+        {
+            link.Tick(0);
+            int length=link.StartProbe(request,queue.HasValue);
+            int response=DesktopLinkMonitor.WriteReply(request.AsSpan(0,length),queue ?? 0,reply);
+            Check(length==(queue.HasValue ? 9 : 8) && response==(queue.HasValue ? 12 : 8),"probe size must match the peer's capability");
+            Check(reply.AsSpan(0,8).SequenceEqual(request.AsSpan(0,8)),"the echoed timestamp changed");
+            clock.Step(ms);
+            Check(link.ReceiveReply(reply.AsSpan(0,response)),"matching reply rejected");
+            Check(!link.ReceiveReply(reply.AsSpan(0,response)),"duplicate reply accepted");
+            var result=link.Snapshot();
+            clock.Step(1000-ms);
+            return result;
+        }
+
+        Check(link.Snapshot().Bars==0,"no data must not show a healthy link");
+        Check(Sample(10) is { Bars:4,LatencyMs:10,JitterMs:null,HostQueueBytes:null },"a fast legacy reply must work without host queue data");
+        Check(Sample(54) is { Bars:2,LatencyMs:32,JitterMs:44 },"jitter alone must degrade a link with low median RTT");
+        clock.Step(8000);
+        Check(Sample(24,215*1024) is { Bars:2,LatencyMs:24,HostQueueBytes:215*1024 },"host queue alone must degrade a low-RTT link");
+        Check(Sample(25,0).Bars==2,"a brief queue dip must not immediately erase a recent backlog");
+        clock.Step(3000);
+        Check(Sample(24,0) is { Bars:4,HostQueueBytes:0 },"the short queue window must recover after the backlog clears");
+
+        link.Tick(400*1024);
+        Check(link.Snapshot() is { Bars:1,TimeoutCount:0,ViewerQueueBytes:400*1024 },"local congestion must count even when the probe is skipped");
+        clock.Step(4000);
+        link.Tick(0);
+        Check(link.Snapshot().TimeoutCount==0,"a skipped probe was counted as a timeout");
+        for (int i=1;i<=3;i++)
+        {
+            int length=link.StartProbe(request,requestQueue:false);
+            Check(length==8 && link.StartProbe(new byte[9],requestQueue:false)==0,"overlapping probes");
+            BinaryPrimitives.WriteInt64LittleEndian(reply,BinaryPrimitives.ReadInt64LittleEndian(request)+1);
+            Check(!link.ReceiveReply(reply.AsSpan(0,8)),"an unmatched timestamp was accepted");
+            request.AsSpan(0,8).CopyTo(reply);
+            clock.Step(1000);
+            Check(!link.ReceiveReply(reply.AsSpan(0,8)),"late reply below the timeout metric");
+            link.Tick(0);
+            var result=link.Snapshot();
+            Check(result.TimeoutCount==i && result.Bars==4-i,"confirmed timeouts must lower the signal");
+        }
+        clock.Step(8000);
+        Check(Sample(24,0) is { Bars:4,TimeoutCount:0 },"expired timeouts must not affect the recovered link");
+        clock.Step(8000);
+        Check(link.Snapshot() is { Bars:0,LatencyMs:null,ProbeCount:0,HostQueueBytes:null },"stale readings must not stay on the HUD");
+
+        link=new DesktopLinkMonitor(clock);
+        Check(Sample(321).Bars==1,"RTT alone can still lower the signal");
+        link=new DesktopLinkMonitor(clock);
+        Check(link.StartProbe(request,requestQueue:false)==8,"could not reserve the first probe");
+        link.CancelProbe();
+        clock.Step(1000);
+        link.Tick(int.MaxValue);
+        Check(link.Snapshot() is { Bars:0,ProbeCount:0,ViewerQueueBytes:null },"a failed send and unavailable queue must not appear as network measurements");
+        Check(link.StartProbe(request,requestQueue:false)==8,"could not retry a cancelled probe");
+        clock.Step(1000);
+        link.Tick(0);
+        Check(link.Snapshot() is { Bars:0,TimeoutCount:1,ProbeCount:1 },"a never-confirmed peer must stay gray");
+        Console.WriteLine("PASS link-quality policy: latency, jitter, timeout, local/host backlog, expiry, legacy probes and recovery.");
+    }
+}

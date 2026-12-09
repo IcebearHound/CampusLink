@@ -22,8 +22,17 @@ internal sealed class DesktopViewer : Window
     private readonly MenuItem full, close, textAction, fileAction, clipboardAction, monitorAction;
     private readonly TextBlock stats = new(), filesState = new() { TextWrapping=TextWrapping.Wrap };
     private readonly StackPanel monitor = new() { Orientation=Orientation.Horizontal };
+    private readonly TextBlock signalDetails = new() { LineHeight=19 };
     private readonly StackPanel signal = new() { Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Center,Background=Brushes.Transparent };
     private readonly Border[] signalBars = new Border[4];
+    private static readonly Brush[] SignalColors=
+    [
+        SignalBrush(0xA4,0xB1,0xC3), // 未测得
+        SignalBrush(0xFB,0x71,0x85), // 红
+        SignalBrush(0xFB,0x92,0x3C), // 橙
+        SignalBrush(0xFA,0xCC,0x15), // 黄
+        SignalBrush(0x4A,0xDE,0x80)  // 绿
+    ];
     private readonly Border fileDock;
     private readonly Border fullscreenChrome;
     private readonly Button fileUp, takeFile;
@@ -31,8 +40,7 @@ internal sealed class DesktopViewer : Window
     private readonly Action<string> listFiles, getFile;
     private readonly Action<bool> syncClipboard;
     private string folder="", pending="正在联系对方电脑…";
-    private double? measuredLatency, measuredFps;
-    private long lastLatency;
+    private double? measuredFps;
     private bool clipboardAvailable, clipboardOn, workspaceAvailable, monitorVisible=true;
     private readonly TextBox textInput = new() { MaxLength=DesktopText.MaxCharacters, FontSize=16, MinWidth=100 };
     private readonly DockPanel textPanel = new() { Margin=new(12,0,12,59),Visibility=Visibility.Collapsed,
@@ -45,6 +53,10 @@ internal sealed class DesktopViewer : Window
     private readonly DispatcherTimer moves,activity;
     private readonly HashSet<int> pressed = [], keys = [];
     private DesktopKeyboardCapture? keyboard;
+    private DesktopDisplayPower? displayPower;
+    internal bool? DisplayAwake { get; private set; }=true;
+    internal event Action<bool>? DisplayPowerChanged;
+    private bool CanForward=>control && DisplayAwake==true;
     private DesktopInput? move;
     private WriteableBitmap? bitmap;
     private bool control, canSendText, fullscreen, remotePointerVisible;
@@ -61,11 +73,11 @@ internal sealed class DesktopViewer : Window
         this.getFile=getFile;
         this.syncClipboard=syncClipboard;
         Title = "远程桌面 · " + device;
-        Icon = BitmapFrame.Create(new Uri("pack://application:,,,/CampusLink;component/Assets/RemoteDesktop.ico"));
         Width = 360;
         SizeToContent = SizeToContent.Height;
         ResizeMode = ResizeMode.CanMinimize;
         ShowInTaskbar = true;
+        RemoteDesktopTaskbar.Separate(this);
         PopupWindow.ApplyChrome(this);
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         SetResourceReference(BackgroundProperty,"Panel");
@@ -130,6 +142,7 @@ internal sealed class DesktopViewer : Window
         sendButton.SetResourceReference(StyleProperty,"Primary");
         sendButton.Click+=(_,_) =>
         {
+            if (!CanForward) { textHint.Text="本机显示器不可用，键鼠已暂停。"; return; }
             if (!sendText(textInput.Text)) { textHint.Text="文字未发送。请检查连接后重试。"; return; }
             textInput.Clear();
             CloseTextPanel();
@@ -191,12 +204,13 @@ internal sealed class DesktopViewer : Window
         for (int i=0;i<signalBars.Length;i++)
         {
             var bar=new Border { Width=3,Height=4+i*3,Margin=new(0,0,2,0),
-                VerticalAlignment=VerticalAlignment.Bottom,CornerRadius=new(1),Background=Brushes.WhiteSmoke };
+                VerticalAlignment=VerticalAlignment.Bottom,CornerRadius=new(1) };
             signalBars[i]=bar;
             signal.Children.Add(bar);
         }
         signal.Visibility=Visibility.Collapsed;
         signal.Margin=new(8,0,1,0);
+        signal.ToolTip=signalDetails;
         monitor.Children.Add(signal);
         monitor.Children.Add(stats);
         var hudRow=new StackPanel { Orientation=Orientation.Horizontal };
@@ -208,6 +222,7 @@ internal sealed class DesktopViewer : Window
         viewport.Children.Add(textPanel);
         viewport.Children.Add(hud);
         root.Children.Add(viewport);
+        UpdateLink(default);
         RenderHud();
         var minimizeFullscreen=FullscreenButton("minimize","最小化");
         minimizeFullscreen.Command=SystemCommands.MinimizeWindowCommand;
@@ -235,8 +250,6 @@ internal sealed class DesktopViewer : Window
         activity=new(DispatcherPriority.Background,Dispatcher) {Interval=TimeSpan.FromMilliseconds(400)};
         activity.Tick+=(_,_) =>
         {
-            if (lastLatency!=0 && Stopwatch.GetElapsedTime(lastLatency).TotalSeconds>4)
-            { lastLatency=0; measuredLatency=null; RenderHud(); }
             if (lastFrame==0 || Stopwatch.GetElapsedTime(lastFrame).TotalMilliseconds<1200 || bitmap is null) return;
             lastFrame=0;
             measuredFps=null;
@@ -245,7 +258,7 @@ internal sealed class DesktopViewer : Window
         stage.MouseMove += (_,e) =>
         {
             Pointer();
-            if (!control || !IsActive || !stage.IsKeyboardFocused || !Point(e,out ushort x,out ushort y)) return;
+            if (!CanForward || !IsActive || !stage.IsKeyboardFocused || !Point(e,out ushort x,out ushort y)) return;
             move=new(DesktopInputKind.Move,x,y);
             if (Stopwatch.GetElapsedTime(lastMove).TotalMilliseconds>=8) FlushPosition();
         };
@@ -255,7 +268,7 @@ internal sealed class DesktopViewer : Window
         stage.PreviewMouseUp += (_,e) => Button(e,false);
         stage.PreviewMouseWheel += (_,e) =>
         {
-            if (!control || !IsActive || !stage.IsKeyboardFocused || !Point(e,out ushort x,out ushort y)) return;
+            if (!CanForward || !IsActive || !stage.IsKeyboardFocused || !Point(e,out ushort x,out ushort y)) return;
             move = null;
             send(new(DesktopInputKind.Wheel,x,y,Math.Clamp(e.Delta,-1200,1200)));
             e.Handled = true;
@@ -274,19 +287,30 @@ internal sealed class DesktopViewer : Window
         PreviewKeyUp += (_,e) => KeyEvent(e,false);
         Deactivated += (_,_) => Release();
         StateChanged += (_,_) => { if (WindowState==WindowState.Normal && bitmap is not null) OpenStage(); };
-        Closed += (_,_) => { keyboard?.Dispose(); moves.Stop(); activity.Stop(); Release(); };
+        Closed += (_,_) => { displayPower?.Dispose(); keyboard?.Dispose(); moves.Stop(); activity.Stop(); Release(); };
     }
 
     protected override void OnSourceInitialized(EventArgs e)
     {
         base.OnSourceInitialized(e);
-        DesktopViewerTaskbar.SetIdentity(new WindowInteropHelper(this).Handle,true);
+        var hwnd=new WindowInteropHelper(this).Handle;
+        displayPower=new DesktopDisplayPower(HwndSource.FromHwnd(hwnd),OnDisplayPowerChanged);
+        if (!displayPower.Registered) DisplayAwake=null;
+    }
+
+    private void OnDisplayPowerChanged(bool awake)
+    {
+        if (DisplayAwake==awake) return;
+        DisplayAwake=awake;
+        if (!awake) Release(); // End remote drags / key holds even if WPF retains focus.
+        RenderHud();
+        DisplayPowerChanged?.Invoke(awake);
     }
 
     protected override void OnClosing(CancelEventArgs e)
     {
         base.OnClosing(e);
-        if (!e.Cancel) DesktopViewerTaskbar.SetIdentity(new WindowInteropHelper(this).Handle,false);
+        if (!e.Cancel) RemoteDesktopTaskbar.Clear(this);
     }
 
     internal void WaitingForPeer(bool received)
@@ -415,21 +439,41 @@ internal sealed class DesktopViewer : Window
         RenderHud();
     }
 
-    internal void UpdateLatency(double milliseconds)
+    internal void UpdateLink(DesktopLinkQuality link)
     {
-        measuredLatency=milliseconds;
-        lastLatency=Stopwatch.GetTimestamp();
-        RenderHud();
+        int bars=link.Bars;
+        string state=bars switch { 4=>"稳定",3=>"一般",2=>"不稳",1=>"较差",_=>"暂无数据" };
+        string title=$"网络质量：{state}（{bars} 格）";
+        string timing=$"往返延迟：{Millis(link.LatencyMs)}　抖动：{Millis(link.JitterMs)}";
+        string timeouts=link.ProbeCount>0 ? $"{link.TimeoutCount}/{link.ProbeCount}" : "—";
+        string queue=$"发送排队（近 3 秒采样峰值）：本机 {Size(link.ViewerQueueBytes)} · 对方 {Size(link.HostQueueBytes)}";
+        signalDetails.Text=$"{title}\n{timing}\n探测超时（近 8 秒）：{timeouts}\n{queue}";
+        AutomationProperties.SetName(signal,$"{title}，{timing}，探测超时：{timeouts}，{queue}");
+        for (int i=0;i<signalBars.Length;i++)
+        {
+            bool lit=i<bars;
+            signalBars[i].Background=SignalColors[lit ? bars : 0];
+            signalBars[i].Opacity=lit ? 1 : .34;
+        }
+
+        static string Millis(double? value) => value is { } ms ? $"{ms:F0} ms" : "—";
+        static string Size(int? value) => value is { } bytes ? $"{bytes/1024d:F0} KiB" : "—";
+    }
+
+    private static Brush SignalBrush(byte red,byte green,byte blue)
+    {
+        var brush=new SolidColorBrush(Color.FromRgb(red,green,blue));
+        brush.Freeze();
+        return brush;
     }
 
     private void RenderHud()
     {
-        int quality=measuredLatency switch { <=60=>4, <=120=>3, <=250=>2, >250=>1, _=>0 };
-        string network=quality switch { 4=>"延迟低",3=>"延迟适中",2=>"有明显延迟",1=>"延迟较高",_=>"正在测速" };
-        string description=measuredLatency is { } ms ? $"网络质量：{network}（往返延迟 {ms:F0} ms）" : "网络质量：暂无延迟数据";
-        signal.ToolTip=description;
-        AutomationProperties.SetName(signal,description);
-        for (int i=0;i<signalBars.Length;i++) signalBars[i].Opacity=i<quality ? 1 : .25;
+        if (control && DisplayAwake is null)
+        {
+            stats.Text="无法检测本机显示状态 · 键鼠已暂停";
+            return;
+        }
         if (bitmap is null)
         {
             stats.Text=pending;
@@ -526,7 +570,7 @@ internal sealed class DesktopViewer : Window
     private void Pointer()
     {
         var bounds = DisplayBounds;
-        bool local = control && bounds.Contains(Mouse.GetPosition(stage));
+        bool local = CanForward && bounds.Contains(Mouse.GetPosition(stage));
         if (remotePointerVisible && !local && !bounds.IsEmpty)
         {
             Canvas.SetLeft(arrow,bounds.X + cursorX/65535d*bounds.Width);
@@ -549,7 +593,7 @@ internal sealed class DesktopViewer : Window
 
     private void Button(MouseButtonEventArgs e,bool down)
     {
-        if (!control || !Point(e,out ushort x,out ushort y)) return;
+        if (!CanForward || !Point(e,out ushort x,out ushort y)) return;
         int button=e.ChangedButton switch { MouseButton.Left=>1, MouseButton.Right=>2, MouseButton.Middle=>3, MouseButton.XButton1=>4, _=>5 };
         if (down)
         {
@@ -589,15 +633,16 @@ internal sealed class DesktopViewer : Window
         if (keyboard is { Installed:true } || !HasRemoteKeyboardFocus()) return;
         Key key=e.Key switch { Key.System=>e.SystemKey,Key.ImeProcessed=>e.ImeProcessedKey,_=>e.Key };
         int vk=KeyInterop.VirtualKeyFromKey(key);
-        if (vk is <=0 or >254 or 0x5b or 0x5c) return;
+        if (vk is <=0 or >254 or 0x5b or 0x5c || down && e.IsRepeat && !keys.Contains(vk)) return;
         SendKey(vk,down);
         e.Handled=true;
     }
 
-    private bool HasRemoteKeyboardFocus() => control && IsActive && stage.IsKeyboardFocused && bitmap is not null;
+    private bool HasRemoteKeyboardFocus() => CanForward && IsActive && stage.IsKeyboardFocused && bitmap is not null;
 
     private void SendKey(int vk,bool down)
     {
+        if (!CanForward) return;
         if (down) keys.Add(vk);
         else if (!keys.Remove(vk)) return;
         send(new(down ? DesktopInputKind.KeyDown : DesktopInputKind.KeyUp,Detail:vk));
@@ -607,6 +652,7 @@ internal sealed class DesktopViewer : Window
     {
         if (move is not { } position) return;
         move=null;
+        if (!CanForward) return;
         lastMove=Stopwatch.GetTimestamp();
         send(position);
     }

@@ -4,7 +4,7 @@ using System.IO.Compression;
 
 namespace CampusLink.Core;
 
-public enum DesktopMessage : byte { Request = 1, Accept, Decline, End, Pulse, Frame, Pixels, Presented, Input, Cursor, InputText, Probe, ProbeReply, Features, WorkspaceList, WorkspaceEntries, WorkspaceGet, VideoFallback, RequestReceived, StreamRequest, StreamReady, StreamPaired, StreamPin }
+public enum DesktopMessage : byte { Request = 1, Accept, Decline, End, Pulse, Frame, Pixels, Presented, Input, Cursor, InputText, Probe, ProbeReply, Features, WorkspaceList, WorkspaceEntries, WorkspaceGet, VideoFallback, RequestReceived, ViewerDisplay, StreamRequest, StreamReady, StreamPaired, StreamPin }
 public enum DesktopPixels : byte { Jpeg, LosslessBgr32, H264, Av1, Hevc, Scroll }
 
 [Flags]

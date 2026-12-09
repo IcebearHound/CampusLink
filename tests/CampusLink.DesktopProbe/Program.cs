@@ -33,6 +33,7 @@ internal static partial class Program
         if (args.FirstOrDefault() is "--trusted-reconnect" or "--known-signal-guidance" or "--device-request-flow") return KnownReconnectProbe.Run(args);
         if (args.FirstOrDefault()=="--nearby-ui") return NearbyUiProbe.Run(args.ElementAtOrDefault(1));
         if (args.FirstOrDefault()=="--device-groups") return RunDeviceGroups(args);
+        if (args.FirstOrDefault()=="--tray") return TrayProbe.Run(args.ElementAtOrDefault(1));
         var app=new Application { ShutdownMode=ShutdownMode.OnExplicitShutdown };
         foreach (string resource in new[] { "Palettes/Light.xaml","Theme.xaml" })
             app.Resources.MergedDictionaries.Add(new ResourceDictionary { Source=new($"pack://application:,,,/CampusLink;component/{resource}") });
@@ -48,9 +49,9 @@ internal static partial class Program
                 else if (args.FirstOrDefault()=="--streaming-desktop") await StreamingDesktopProbe.RunAsync(limit.Token);
                 else if (args.FirstOrDefault()=="--bundled-components") await MoonlightProbe.CheckBundleAsync(args[1],args.ElementAtOrDefault(2),limit.Token);
                 else if (args.FirstOrDefault()=="--desktop-timeout-retry") await DesktopTimeoutRetry(limit.Token);
+                else if (args.FirstOrDefault()=="--desktop-display-resume") await DesktopDisplayResume(limit.Token);
                 else if (args.FirstOrDefault()=="--keyboard") await KeyboardProbe(limit.Token);
                 else if (args.FirstOrDefault()=="--popups") await PopupProbe.RunAsync(args.ElementAtOrDefault(1),limit.Token);
-                else if (args.FirstOrDefault()=="--tray") await TrayProbe.RunAsync(args.ElementAtOrDefault(1),limit.Token);
                 else if (args.FirstOrDefault()=="--request-alerts") await RequestAlertProbe.RunAsync(args.ElementAtOrDefault(1),limit.Token);
                 else if (args.FirstOrDefault()=="--codec-loopback") await DesktopMotionProbe.VerifyCodecsAsync(limit.Token);
                 else if (args.FirstOrDefault() is "--scroll-bench" or "--scroll-pixels")
@@ -70,6 +71,7 @@ internal static partial class Program
 
     private static void ViewerPreview(string? destination)
     {
+        DesktopLinkPolicy();
         string? viewedPath=null, pulledFile=null;
         bool? sync=null;
         var viewer=new DesktopViewer("实验室电脑",_=>{},_=>true,()=>{},path=>viewedPath=path,path=>pulledFile=path,on=>sync=on);
@@ -86,7 +88,6 @@ internal static partial class Program
         if (Action("全屏").Visibility!=Visibility.Collapsed || Action("取消请求").Visibility!=Visibility.Visible)
             throw new IOException("The compact request did not keep its primary action in the HUD menu.");
         viewer.Accepted(true,true);
-        viewer.UpdateLatency(24);
         viewer.ShowFrame(new DesktopRegion(960,540,0,0,960,540),new byte[960*540*4]);
         viewer.Features(true,true);
         if (viewedPath is null) Press("显示目标文件");
@@ -99,13 +100,25 @@ internal static partial class Program
         Press("暂停剪贴板同步");
         if (sync!=false) throw new IOException("The remote clipboard could not be paused.");
         var signal=Elements<StackPanel>(root).Single(x=>AutomationProperties.GetName(x).StartsWith("网络质量：",StringComparison.Ordinal));
-        int Bars() => signal.Children.OfType<Border>().Count(x=>x.Opacity==1);
-        if (Bars()!=4 || !AutomationProperties.GetName(signal).Contains("24 ms",StringComparison.Ordinal) ||
-            Elements<TextBlock>(root).Any(x=>x.Text.Contains("IPv6",StringComparison.Ordinal) || x.Text.Contains("键鼠协助",StringComparison.Ordinal)))
-            throw new IOException("The HUD didn't compact network quality into the icon without a top status strip.");
-        viewer.UpdateLatency(320);
-        if (Bars()!=1) throw new IOException("The network quality icon did not change with RTT.");
-        viewer.UpdateLatency(24);
+        void CheckSignal(DesktopLinkQuality reading,Color color)
+        {
+            viewer.UpdateLink(reading);
+            var bars=signal.Children.OfType<Border>().ToArray();
+            if (bars.Length!=4 || bars.Take(reading.Bars).Any(b=>b.Opacity!=1 || (b.Background as SolidColorBrush)?.Color!=color) ||
+                bars.Skip(reading.Bars).Any(b=>b.Opacity>=1 || (b.Background as SolidColorBrush)?.Color!=Color.FromRgb(0xA4,0xB1,0xC3)) ||
+                !AutomationProperties.GetName(signal).Contains($"{reading.Bars} 格",StringComparison.Ordinal))
+                throw new IOException($"The HUD did not show {reading.Bars} bars in the correct color.");
+        }
+        CheckSignal(default,Colors.Transparent);
+        CheckSignal(new(1,24,3,3,8,0,null),Color.FromRgb(0xFB,0x71,0x85));
+        CheckSignal(new(2,24,3,0,8,0,215*1024),Color.FromRgb(0xFB,0x92,0x3C));
+        if (signal.ToolTip is not TextBlock { Text:var details } || !details.Contains("往返延迟：24 ms　抖动：3 ms",StringComparison.Ordinal) ||
+            !details.Contains("探测超时（近 8 秒）：0/8",StringComparison.Ordinal) || !details.Contains("对方 215 KiB",StringComparison.Ordinal))
+            throw new IOException("The hover details must explain the downgrade despite low RTT.");
+        CheckSignal(new(3,24,14,0,8,0,0),Color.FromRgb(0xFA,0xCC,0x15));
+        CheckSignal(new(4,24,3,0,8,0,0),Color.FromRgb(0x4A,0xDE,0x80));
+        if (Elements<TextBlock>(root).Any(x=>x.Text.Contains("IPv6",StringComparison.Ordinal) || x.Text.Contains("键鼠协助",StringComparison.Ordinal)))
+            throw new IOException("The HUD should keep network details within the icon.");
         Press("隐藏监控数据");
         if (signal.Parent is not UIElement { Visibility:Visibility.Collapsed } || more.Visibility!=Visibility.Visible)
             throw new IOException("Hiding monitoring must leave the HUD settings available.");
@@ -337,18 +350,18 @@ internal static partial class Program
             byte[] request=await Next();
             if (!DesktopProtocol.TryRead(request,out var kind,out id) || kind!=DesktopMessage.Request) throw new IOException("Controller did not request consent.");
             var viewer=await WaitWindow("远程桌面 · 实验室电脑",token);
-            if (fixture.IsVisible || viewer.Owner is not null || !viewer.ShowInTaskbar ||
+            if (!fixture.IsVisible || viewer.Owner is not null || !viewer.ShowInTaskbar ||
                 viewer.Icon?.ToString().Contains("/RemoteDesktop.ico",StringComparison.Ordinal)!=true)
-                throw new IOException("The viewer did not replace the main window with an independent window and icon.");
+                throw new IOException("The viewer did not open beside the workbench with an independent window and icon.");
             await CheckCompact(viewer,preview is null ? null : Path.ChangeExtension(preview,".waiting.png"));
             ClickCloseButton(viewer);
             var cancelClose=await WaitWindow("关闭远程桌面？",token);
-            if (cancelClose.Owner!=viewer || fixture.IsVisible)
-                throw new IOException("The viewer must own the confirmation without restoring the workbench.");
+            if (cancelClose.Owner!=viewer || !fixture.IsVisible)
+                throw new IOException("The viewer must own the confirmation without hiding the workbench.");
             if (preview is not null) await SaveWindow(cancelClose,Path.ChangeExtension(preview,".confirm.png"));
             Click(cancelClose,"取消");
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
-            if (!viewer.IsVisible || fixture.IsVisible)
+            if (!viewer.IsVisible || !fixture.IsVisible)
                 throw new IOException("Cancelling close interrupted the remote workspace.");
             await ClickViewerMenu(viewer,"最小化");
             DesktopProtocol.Send(peer,DesktopMessage.Accept,id,[1]);

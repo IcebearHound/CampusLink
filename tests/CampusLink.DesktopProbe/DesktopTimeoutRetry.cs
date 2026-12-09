@@ -1,7 +1,9 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Threading;
 using System.Threading.Tasks;
@@ -52,8 +54,9 @@ internal static partial class Program
             remote.Request(tracked);
             Guid first=await Read(DesktopMessage.Request);
             DesktopProtocol.Send(wire,DesktopMessage.Accept,first,[0]);
-            await Read(DesktopMessage.Pulse,first);
+            DesktopProtocol.Send(wire,DesktopMessage.Features,first,[DesktopLinkMonitor.QueueFeature]);
             var firstViewer=remote.Viewer ?? throw new IOException("No viewer for first request.");
+            await VerifyLinkProbe(first,firstViewer,215*1024);
             remote.Request(tracked);
             if (notices.Count!=1 || !notices[0].Contains("请先结束") || remote.Viewer!=firstViewer)
                 throw new IOException("A healthy viewer must retain its session.");
@@ -62,7 +65,7 @@ internal static partial class Program
             clock.Advance(7);
             remote.Request(tracked);
             var secondViewer=remote.Viewer;
-            if (secondViewer is null || secondViewer==firstViewer || firstViewer.IsVisible || main.IsVisible ||
+            if (secondViewer is null || secondViewer==firstViewer || firstViewer.IsVisible || !main.IsVisible ||
                 notices.Count!=2 || !notices[1].Contains("超时"))
                 throw new IOException("An expired viewer blocked the retry: "+string.Join(" / ",notices));
             await Read(DesktopMessage.End,first);
@@ -70,7 +73,8 @@ internal static partial class Program
             if (second==first) throw new IOException("The retry reused the expired session ID.");
             DesktopProtocol.Send(wire,DesktopMessage.End,first);
             DesktopProtocol.Send(wire,DesktopMessage.Accept,second,[0]);
-            await Read(DesktopMessage.Pulse,second);
+            await VerifyLinkProbe(second,secondViewer,hostQueue:null);
+            Console.WriteLine("PASS negotiated host queue and legacy RTT-only probe over the desktop channel.");
 
             // This time allow the watchdog to end the silent session without a user action.
             clock.Advance(7);
@@ -130,6 +134,26 @@ internal static partial class Program
             if (remote.Viewer is not { } recovered || !HasStatus(recovered,"正在接收画面…"))
                 throw new IOException("The retried request did not proceed into the viewer.");
             Console.WriteLine("PASS a missing receipt repairs the desktop lane and retries without reconnecting files.");
+
+            async Task VerifyLinkProbe(Guid id,DesktopViewer viewer,int? hostQueue)
+            {
+                await Read(DesktopMessage.Probe,id);
+                byte[] body=incoming.Current[DesktopProtocol.HeaderSize..];
+                int expected=hostQueue.HasValue ? 9 : 8;
+                if (body.Length!=expected || (hostQueue.HasValue && body[8]!=1))
+                    throw new IOException("The viewer did not negotiate the expected probe format.");
+                var reply=new byte[hostQueue.HasValue ? 12 : 8];
+                body.AsSpan(0,8).CopyTo(reply);
+                if (hostQueue is { } bytes) BinaryPrimitives.WriteInt32LittleEndian(reply.AsSpan(8),bytes);
+                DesktopProtocol.Send(wire,DesktopMessage.ProbeReply,id,reply);
+                string queue=hostQueue is { } queued ? $"对方 {queued/1024} KiB" : "对方 —";
+                var signal=Elements<StackPanel>(viewer).Single(panel=>AutomationProperties.GetName(panel).StartsWith("网络质量：",StringComparison.Ordinal));
+                if (signal.ToolTip is not TextBlock tip) throw new IOException("The viewer has no network details.");
+                while (!tip.Text.Contains(" ms",StringComparison.Ordinal) ||
+                    !tip.Text.Contains(queue,StringComparison.Ordinal)) await Task.Delay(15,token);
+                if (hostQueue.HasValue && tip.Text.Contains("4 格",StringComparison.Ordinal))
+                    throw new IOException("The negotiated queue did not affect the viewer signal.");
+            }
 
             static bool HasStatus(DesktopViewer viewer,string value) => Elements<TextBlock>(viewer).Any(t=>t.Text==value);
 
