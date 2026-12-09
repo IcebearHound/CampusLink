@@ -409,7 +409,7 @@ internal sealed partial class BrowserWorkspace
                 : "对方未在线。请让对方打开 CampusLink，并确认能连接已配置的配对服务。",
             TimeoutException or HttpRequestException or OperationCanceledException =>
                 (official
-                    ? "本机未能通过 Cloudflare 配对服务交换重连信令。请检查网络；如需代理，请在本机开启系统代理后重试。"
+                    ? "本机未能通过 Cloudflare 配对服务交换重连信令。请检查网络，或在本机开启系统代理后重试。"
                     : "本机未能通过已配置的配对服务交换重连信令。请检查服务地址和网络后重试。")
                 + "也可改用「附近配对」或「离线配对」。",
             _ => Message(failure)

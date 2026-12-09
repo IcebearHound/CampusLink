@@ -20,6 +20,8 @@ jobs:
       - run: ./scripts/get-libdatachannel.ps1
       - run: dotnet build CampusLink.sln -c Release
       - run: dotnet run --project tests/CampusLink.Smoke -c Release --no-build
+      - name: Verify nearby Bluetooth TLS on the Windows socket adapter
+        run: dotnet run --project tests/CampusLink.DesktopProbe -c Release --no-build -- --nearby-socket
       - name: Check lossless updates for sparse desktop changes
         run: dotnet run --project tests/CampusLink.DesktopProbe -c Release --no-build -- --office-deltas
       - name: Check lossless spreadsheet scrolling in the viewer

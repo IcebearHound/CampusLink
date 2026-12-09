@@ -10,6 +10,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="CampusLink.Smoke" />
     <InternalsVisibleTo Include="CampusLink" />
+    <InternalsVisibleTo Include="CampusLink.DesktopProbe" />
   </ItemGroup>
   <Target Name="RequireWebRtcRuntimeOnPublish" BeforeTargets="ComputeFilesToPublish"
           Condition="'$(RuntimeIdentifier)' == 'win-x64' and !Exists('$(WebRtcRuntime)')">

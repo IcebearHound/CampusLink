@@ -37,7 +37,7 @@ internal static class DesktopMotionProbe
                     tick++;
                     for (int i=0;i<pixels.Length;i+=512)
                         pixels.Slice(i,Math.Min(512,pixels.Length-i)).Fill((uint)(((i/512+tick*3)%47)*0x050403));
-                });
+                },runSeconds:15);
             Console.WriteLine($"PASS live synthetic capture through WebRTC; negotiated and decoded each codec | {result}");
         }
         finally { temp.Delete(); }
@@ -94,7 +94,7 @@ internal static class DesktopMotionProbe
     }
 
     private static async Task<string> Measure(Drawing.Rectangle area,string root,int delay,int mbps,DesktopVideoFormats video,CancellationToken token,
-        Action<DesktopCapture>? draw=null,bool measureScroll=false,bool scroll=false)
+        Action<DesktopCapture>? draw=null,bool measureScroll=false,bool scroll=false,double runSeconds=7.5)
     {
         using var local=new BrowserRtc(true,useStun:false,desktopEnabled:true,desktopVideo:video,desktopScroll:scroll);
         using var remote=new BrowserRtc(false,useStun:false,desktopEnabled:true,desktopVideo:video,desktopScroll:scroll);
@@ -110,7 +110,7 @@ internal static class DesktopMotionProbe
         if (host.RemoteScroll!=scroll || viewer.RemoteScroll!=scroll) throw new IOException("Desktop scroll negotiation did not match the fixture.");
 
         using var lifetime=CancellationTokenSource.CreateLinkedTokenSource(token);
-        lifetime.CancelAfter(TimeSpan.FromSeconds(7.5));
+        lifetime.CancelAfter(TimeSpan.FromSeconds(runSeconds));
         var ct=lifetime.Token;
         var stream=new DesktopStream(host.RemoteVideo);
         using var decoder=new DesktopVideoDecoder();
@@ -167,7 +167,7 @@ internal static class DesktopMotionProbe
                 if (delay==0 && mbps==0) DesktopPresentation.Acknowledge(viewer,id,frame.Sequence);
                 else painted.Writer.TryWrite((frame.Sequence,delivered+delay*Stopwatch.Frequency/1000));
                 bool captured=captureTimes.TryRemove(frame.Sequence,out long capturedAt);
-                if (!drawn || Stopwatch.GetElapsedTime(start,delivered).TotalSeconds>7.5) continue;
+                if (!drawn || Stopwatch.GetElapsedTime(start,delivered).TotalSeconds>runSeconds) continue;
                 now=delivered;
                 if (Stopwatch.GetElapsedTime(start,now).TotalSeconds<2.5) continue;
                 times.Add(now);
@@ -185,7 +185,8 @@ internal static class DesktopMotionProbe
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         }
         if (draw is not null && !measureScroll && deliveredFormats!=video)
-            throw new IOException($"Automatic selection sent {deliveredFormats}; expected trials for {video}.");
+            throw new IOException($"Automatic selection sent {deliveredFormats}; expected trials for {video}. " +
+                $"Drawn after startup: {string.Join(", ",widths.Select(kv=>$"{kv.Key}:{kv.Value}"))}.");
         if (times.Count<5) throw new IOException("Motion capture produced too few frames.");
         int moved=widths.Where(x=>x.Key.Format==DesktopPixels.Scroll).Sum(x=>x.Value);
         if (measureScroll && (scroll ? moved<times.Count*.75 : moved!=0))

@@ -33,6 +33,7 @@ internal static partial class Program
         if (args.FirstOrDefault()=="--office-deltas") { OfficeDeltaProbe.Run(); return 0; }
         if (args.FirstOrDefault() is "--trusted-reconnect" or "--known-signal-guidance" or "--device-request-flow") return KnownReconnectProbe.Run(args);
         if (args.FirstOrDefault()=="--nearby-ui") return NearbyUiProbe.Run(args.ElementAtOrDefault(1));
+        if (args.FirstOrDefault()=="--nearby-socket") { NearbySocketProbe.RunAsync().GetAwaiter().GetResult(); return 0; }
         if (args.FirstOrDefault()=="--device-groups") return RunDeviceGroups(args);
         if (args.FirstOrDefault()=="--tray") return TrayProbe.Run(args.ElementAtOrDefault(1));
         var app=new Application { ShutdownMode=ShutdownMode.OnExplicitShutdown };

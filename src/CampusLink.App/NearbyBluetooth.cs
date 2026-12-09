@@ -193,7 +193,7 @@ internal static class NearbyBluetooth
     }
 
     // Combine WinRT's separately projected input/output streams for SslStream; socket owns both.
-    private sealed class RadioStream(StreamSocket socket) : Stream
+    internal sealed class RadioStream(StreamSocket socket) : Stream
     {
         private readonly Stream input = socket.InputStream.AsStreamForRead(0);
         private readonly Stream output = socket.OutputStream.AsStreamForWrite(0);
@@ -209,6 +209,13 @@ internal static class NearbyBluetooth
         public override void Write(byte[] buffer,int offset,int count) => output.Write(buffer,offset,count);
         public override async ValueTask<int> ReadAsync(Memory<byte> buffer,CancellationToken token=default)
         {
+            // SslStream probes with an empty buffer before reading a TLS frame.
+            // WinRT socket input rejects a zero count instead of returning 0.
+            if (buffer.IsEmpty)
+            {
+                token.ThrowIfCancellationRequested();
+                return 0;
+            }
             try { return await input.ReadAsync(buffer,token).ConfigureAwait(false); }
             catch (Exception ex) when (Unavailable(ex)) { throw new IOException("蓝牙连接已断开。",ex); }
         }
