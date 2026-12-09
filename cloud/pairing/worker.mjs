@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { webApi, handleWebRoom } from "./web-api.mjs";
+import { webApi, handleWebRoom, webOrigin } from "./web-api.mjs";
 import { knownApi, KnownMailbox } from "./known-api.mjs";
 
 
@@ -32,7 +32,13 @@ export default {
     const path = new URL(req.url).pathname;
     if (path.startsWith("/api/known/")) return knownApi(req, env, limitedJson);
     if (path.startsWith("/api/web/")) return webApi(req, env, limitedJson);
-    if (path === "/api/health" && req.method === "GET") return json({ product: "CampusLink", protocol: 1 });
+    if (path === "/api/health" && req.method === "GET") {
+      const health = json({ product: "CampusLink", protocol: 1 });
+      const origin = req.headers.get("Origin");
+      health.headers.set("Vary","Origin");
+      if (origin === webOrigin) health.headers.set("Access-Control-Allow-Origin",origin);
+      return health;
+    }
     return error(404, "未知接口。");
   }
 };
