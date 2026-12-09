@@ -22,27 +22,39 @@ export class Transfers {
   attach(channel, traceHandshake) {
     const link = { channel, traceHandshake };
     this.link = link;
-    let guard;
     const hello = () => {
-      if (this.link !== link || channel.readyState !== "open") return;
-      guard = setTimeout(() => {
+      if (this.link !== link || channel.readyState !== "open" || link.helloSent) return;
+      link.guard = setTimeout(() => {
         traceHandshake?.("hello-timeout");
         channel.close();
       },8000);
       this.send(link, {type:"hello", version:1, session:this.session, clipboard:this.clipboard ? 1 : 0, paths:!!this.commitFile, transferControl:1});
+      link.helloSent = true;
       traceHandshake?.("hello-sent");
+      this.checkReady(link);
     };
     channel.addEventListener("close", () => {
-      clearTimeout(guard);
+      clearTimeout(link.guard);
       this.inbox = this.inbox.then(() => this.detach(link)).catch(console.error);
     });
     channel.addEventListener("message", event => {
       this.inbox = this.inbox.then(async () => {
-        if (this.link === link) await this.message(link, event.data, guard);
+        if (this.link === link) await this.message(link, event.data);
       }).catch(() => channel.close());
     });
     if (channel.readyState === "open") hello();
     else channel.addEventListener("open", hello, {once:true});
+  }
+
+  checkReady(link) {
+    // A peer can deliver its hello before this side's open event. Preserve it,
+    // but announce readiness only once our own hello has also been sent.
+    if (this.link !== link || link.ready || !link.helloSent || !link.peer || link.channel.readyState !== "open") return;
+    link.ready = true;
+    clearTimeout(link.guard);
+    this.ready();
+    this.update();
+    void this.pump();
   }
 
   async detach(link) {
@@ -190,7 +202,7 @@ export class Transfers {
     } finally { clearTimeout(timeout); row.wait = null; }
   }
 
-  async message(link, data, guard) {
+  async message(link, data) {
     if (typeof data !== "string") {
       if (data instanceof ArrayBuffer && data.byteLength === clipFrameSize) { link.clipboard?.frame(data); return; }
       const row = link.in;
@@ -228,10 +240,7 @@ export class Transfers {
             }
           }
         }, row => this.clipboard.receive(link.clipboard,row));
-      clearTimeout(guard);
-      this.ready();
-      this.update();
-      void this.pump();
+      this.checkReady(link);
       return;
     }
     if (typeof m?.type === "string" && m.type.startsWith("clip-")) { link.clipboard?.control(m); return; }
