@@ -36,6 +36,7 @@ internal static partial class Program
         if (args.FirstOrDefault()=="--nearby-socket") { NearbySocketProbe.RunAsync().GetAwaiter().GetResult(); return 0; }
         if (args.FirstOrDefault()=="--device-groups") return RunDeviceGroups(args);
         if (args.FirstOrDefault()=="--settings-ui") return RunSettingsUi(args.ElementAtOrDefault(1));
+        if (args.FirstOrDefault()=="--titlebar-status") return RunTitlebarStatus(args.ElementAtOrDefault(1));
         if (args.FirstOrDefault()=="--tray") return TrayProbe.Run(args.ElementAtOrDefault(1));
         var app=new Application { ShutdownMode=ShutdownMode.OnExplicitShutdown };
         foreach (string resource in new[] { "Palettes/Light.xaml","Theme.xaml" })

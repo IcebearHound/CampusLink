@@ -51,6 +51,9 @@ internal sealed partial class BrowserWorkspace : IDisposable
     public object? FileConnection => PrimaryOnly ? transfers.Connection : null;
     public bool Connected => room is null ? transfers.Peer is not null : RoomConnected;
     public bool Pairing => attempt is not null || room is { Starting:true } or { Active:false,Ticket:not null };
+    internal bool HasConnectedDevice => transfers.Peer is not null || AllRoomPeers.Any(p=>!p.Ended && p.Engine.Peer is not null);
+    internal bool PairingAnyDevice => attempt is not null || rooms.Any(r=>r is { Starting:true } or { Active:false,Ticket:not null }) ||
+        AllRoomPeers.Any(p=>p.Started && !p.Ended && p.Engine.Peer is null);
     public string PeerName => room?.Name ?? peerName;
     public string Channel => PrimaryOnly ? channel : "设备直连 · " + ReadyRoomPeers.Count() + " 台";
     public string Detail => room?.Notice ?? detail;

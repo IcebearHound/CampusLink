@@ -73,7 +73,6 @@ internal sealed partial class BrowserWorkspace
         info.Children.Add(currentPeer);
         Caption(info,"已建立加密直连");
         AddKnownDevices(root);
-        root.IsVisibleChanged+=(_,_)=>WatchCloudAvailability();
         return root;
     }
 

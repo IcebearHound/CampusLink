@@ -10,14 +10,21 @@
   <Grid.RowDefinitions><RowDefinition Height="56"/><RowDefinition Height="*"/></Grid.RowDefinitions>
   <Border Background="{DynamicResource Rail}" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1" MouseLeftButtonDown="MoveWindow">
    <Grid Margin="21,0,8,0">
+    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" IsHitTestVisible="False">
      <Image Source="Assets/CampusLink.png" Width="30" Height="30" Margin="0,0,10,0" RenderOptions.BitmapScalingMode="HighQuality"/>
      <TextBlock Text="CampusLink" FontSize="19" FontWeight="SemiBold" VerticalAlignment="Center"/>
-     <TextBlock Text="桌面 App" Style="{StaticResource Low}" FontSize="12" Margin="11,3,0,0" VerticalAlignment="Center"/>
     </StackPanel>
-    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-     <Button Style="{StaticResource Quiet}" ui:Glyph.Icon="link" Content="配对设备" Click="GoConnect" Margin="0,0,4,0"/>
-     <Button Style="{StaticResource Quiet}" ui:Glyph.Icon="widget" Content="小组件" Click="ShowWidget" ToolTip="打开小组件 · Ctrl+Shift+W" Margin="0,0,9,0"/>
+    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="15,0,8,0">
+     <Border Width="1" Height="17" Background="{DynamicResource Line}" Margin="0,0,14,0"/>
+     <Ellipse x:Name="TitleDeviceDot" Width="7" Height="7" Margin="0,0,6,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
+     <TextBlock x:Name="TitleDeviceStatus" Style="{StaticResource Low}" FontSize="12" VerticalAlignment="Center"/>
+     <Ellipse x:Name="TitleCloudDot" Width="7" Height="7" Margin="14,0,6,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
+     <TextBlock x:Name="TitleCloudStatus" Style="{StaticResource Low}" FontSize="12" VerticalAlignment="Center"/>
+    </StackPanel>
+    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+     <Button Style="{StaticResource Quiet}" ui:Glyph.Icon="link" Content="配对设备" Click="GoConnect" Padding="6,8" Margin="0,0,4,0"/>
+     <Button Style="{StaticResource Quiet}" ui:Glyph.Icon="widget" Content="小组件" Click="ShowWidget" Padding="6,8" ToolTip="打开小组件 · Ctrl+Shift+W" Margin="0,0,9,0"/>
      <local:AppearancePicker x:Name="ToolbarAppearance" Width="112" Margin="0,0,13,0" SelectedValue="{Binding Appearance, Mode=TwoWay}" ToolTip="外观主题"/>
      <Border Width="1" Height="22" Background="{DynamicResource Line}" Margin="0,0,6,0"/>
      <Button Style="{StaticResource Chrome}" ui:Glyph.Icon="minimize" Click="Minimize" AutomationProperties.Name="最小化" ToolTip="最小化"/>

@@ -14,7 +14,8 @@ internal sealed partial class BrowserWorkspace
     private Button createPairButton=null!;
     private TextBlock createPairCaption=null!;
 
-    internal bool CloudUnavailable => cloudAvailable==false;
+    internal bool? CloudAvailable => cloudAvailable;
+    internal bool CloudUnavailable => CloudAvailable==false;
 
     internal void ShowGuideCloud(bool visible)
     {
@@ -22,10 +23,10 @@ internal sealed partial class BrowserWorkspace
         WatchCloudAvailability();
     }
 
-    private void WatchCloudAvailability()
+    internal void WatchCloudAvailability()
     {
         if (closed) return;
-        if (!guideShowsCloud && !PairingPanel.IsVisible)
+        if (main.WindowState==WindowState.Minimized || (!guideShowsCloud && !main.ShowingConnectionIndicators))
         {
             cloudProbeTimer?.Stop();
             return;

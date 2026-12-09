@@ -37,7 +37,15 @@ internal static partial class Program
     {
         var host=Make("甲电脑");
         var guest=Make("乙电脑");
+        TextBlock DeviceStatus(MainWindow window)=>(TextBlock)window.FindName("TitleDeviceStatus");
+        void CheckDeviceStatus(string status,params MainWindow[] windows)
+        {
+            if (windows.Any(window=>DeviceStatus(window).Text!="设备 · "+status))
+                throw new IOException("标题栏设备状态应为："+status);
+        }
+        CheckDeviceStatus("未连接",host,guest);
         await JoinGroup(false);
+        CheckDeviceStatus("已连接",host,guest);
         string first=InviteCode();
         var confirm=host.Dispatcher.InvokeAsync(()=>Press(host,"换新邀请码"));
         Press(await WaitWindow("换新邀请码？",ct),"换新邀请码");
@@ -56,6 +64,7 @@ internal static partial class Program
         await Leave(host,"乙电脑");
         await Until(()=>host.DeviceDisplayName=="甲组" && host.DeviceConnected && scopes.Items.Count==1,"退出第二组后保留第一组");
         await Leave(host,"甲组");
+        await Until(()=>DeviceStatus(host).Text=="设备 · 未连接","最后一个连接关闭后的标题栏状态");
         await Leave(guest,"乙电脑");
         await Until(()=>!guest.DeviceConnected,"结束第二组直连");
         await Leave(guest,"乙电脑");
@@ -108,6 +117,7 @@ internal static partial class Program
         {
             var old=InviteCode();
             Press(host,"新建设备组");
+            if (backgroundGroup) CheckDeviceStatus("已连接",host);
             Press(host,"在线组邀请");
             await Until(()=>InviteCode() is { Length:8 } code && code!=old,"创建设备组邀请码");
             Press(guest,"加入配对");
@@ -118,6 +128,7 @@ internal static partial class Program
             else host.Hide();
             Press(popup,"加入");
             var request=await WaitWindow("加入设备组请求",ct);
+            if (!backgroundGroup) CheckDeviceStatus("配对中",guest);
             if ((backgroundGroup ? host.DeviceDisplayName!="甲组" : host.IsVisible) ||
                 !host.Requests.Contains(request) || !request.ShowInTaskbar || request.Owner is not null)
                 throw new IOException("主界面收起或切到其他组时，房主没有收到独立请求弹窗。");

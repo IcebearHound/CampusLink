@@ -35,6 +35,7 @@ public partial class MainWindow : Window
     internal Window? RemoteViewer => browser.RemoteViewer;
     internal DeviceRequestAlerts Requests { get; }
     internal bool DeviceConnected => browser.Connected;
+    internal bool ShowingConnectionIndicators => DesktopShell.IsVisible;
     internal string DeviceConnectionStatus => DeviceConnected ? "已连接" : browser.Pairing ? "正在配对" : "未连接";
     internal string DeviceDisplayName => browser.Connected ? browser.PeerName : "还未连接设备";
     internal bool CacheCleaning { get; private set; }
@@ -66,6 +67,7 @@ public partial class MainWindow : Window
             if (IsVisible && state.Options.FirstRunGuideCompleted == false && !initialGuidePresented)
                 ShowGuide();
         };
+        DesktopShell.IsVisibleChanged += (_, _) => browser.WatchCloudAvailability();
         RefreshConnectionView();
         toastClock = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
         toastClock.Tick += (_, _) => { toastClock.Stop(); Toast.Visibility = Visibility.Collapsed; };
@@ -84,6 +86,7 @@ public partial class MainWindow : Window
             string label = maximized ? "还原窗口" : "最大化";
             AutomationProperties.SetName(MaximizeButton, label);
             MaximizeButton.ToolTip = label;
+            browser.WatchCloudAvailability();
         };
     }
 
@@ -122,6 +125,7 @@ public partial class MainWindow : Window
 
     internal void RefreshConnectionView()
     {
+        RefreshTitleStatusLights();
         bool active = DeviceConnected;
         ConnectionStatus.Text = DeviceConnectionStatus;
         ConnectionBadge.SetResourceReference(Border.BackgroundProperty, active ? "SuccessFill" : "Inset");
@@ -142,6 +146,25 @@ public partial class MainWindow : Window
         diskWatch?.SetPeer(state.Options.ShareFolderWrites ? FileConnection : null);
         foreach (var button in workspaceSendButtons) button.IsEnabled = active;
         ConnectionViewChanged?.Invoke();
+    }
+
+    private void RefreshTitleStatusLights()
+    {
+        var (deviceStatus, deviceBrush) = browser.HasConnectedDevice ? ("已连接", "Success") :
+            browser.PairingAnyDevice ? ("配对中", "Accent") : ("未连接", "InputLine");
+        TitleDeviceStatus.Text = "设备 · " + deviceStatus;
+        TitleDeviceStatus.ToolTip = "设备连接：" + deviceStatus + "（所有设备组和直连设备）";
+        TitleDeviceDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, deviceBrush);
+
+        var (cloudStatus, cloudBrush, cloudHint) = browser.CloudAvailable switch
+        {
+            true => ("可用", "Success", "可访问在线配对服务。"),
+            false => ("不可用", "Warn", "无法访问在线配对服务；附近配对和已建立的直连不受影响。"),
+            null => ("检测中", "InputLine", "正在检测在线配对服务。")
+        };
+        TitleCloudStatus.Text = "Cloudflare · " + cloudStatus;
+        TitleCloudStatus.ToolTip = "Cloudflare：" + cloudHint;
+        TitleCloudDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, cloudBrush);
     }
 
     internal void RecordReceived(Guid id,string path,long size,bool temporary=false,bool notify=false) =>
