@@ -178,7 +178,22 @@ internal static partial class Program
                 throw new IOException("Approved view-only desktop session did not auto-bind the clipboard.");
             var sharing=await WaitWindow("正在共享 · CampusLink",token);
             await CheckCompact(sharing,preview is null ? null : Path.ChangeExtension(preview,".sharing.png"));
-            await MinimizeFromClose(sharing);
+            double right=sharing.Left+sharing.ActualWidth, top=sharing.Top, fullWidth=sharing.ActualWidth;
+            var sharingHandle=new WindowInteropHelper(sharing).Handle;
+            if (Math.Abs(right-(SystemParameters.WorkArea.Right-16))>1 || Math.Abs(top-(SystemParameters.WorkArea.Top+40))>1)
+                throw new IOException("The sharing status is not inset from the upper-right work area.");
+            InvokeButton(sharing,"收起为小图标");
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            if (Math.Abs(sharing.ActualWidth-44)>1 || Math.Abs(sharing.ActualHeight-44)>1 ||
+                Math.Abs(sharing.Left+sharing.ActualWidth-right)>1 || Math.Abs(sharing.Top-top)>1 ||
+                sharing.WindowState!=WindowState.Normal || !sharing.ShowInTaskbar || !sharing.Topmost ||
+                new WindowInteropHelper(sharing).Handle!=sharingHandle)
+                throw new IOException($"The sharing icon did not stay visible in place: {sharing.ActualWidth} × {sharing.ActualHeight}, at {sharing.Left}, {sharing.Top} (desired width {sharing.Width}).");
+            var iconCenter=sharing.PointToScreen(new Point(sharing.ActualWidth/2,sharing.ActualHeight/2));
+            var screenPoint=(nint)((ushort)(int)iconCenter.X | (ushort)(int)iconCenter.Y << 16);
+            if (SendMessage(sharingHandle,0x84,0,screenPoint)!=1) // WM_NCHITTEST / HTCLIENT
+                throw new IOException("Window chrome intercepted clicks on the sharing icon.");
+            if (preview is not null) await SaveWindow(sharing,Path.ChangeExtension(preview,".sharing-icon.png"));
             var animation=((Grid)fixture.Content).Children.OfType<Border>().Last();
             int samples=0;
             EventHandler tick=(_,_)=>animation.Background=new SolidColorBrush(Color.FromRgb((byte)(50+samples++%100),92,148));
@@ -216,7 +231,6 @@ internal static partial class Program
                     if (Stopwatch.GetElapsedTime(started,stamp).TotalSeconds>=1) peak=Math.Max(peak,recent.Count);
                     Ack(frame);
                 }
-                if (!confirmedLatencyProbe) throw new IOException("The active peer did not return the HUD RTT sample.");
                 if (!statusOnly && (frames<12 || delta==0)) throw new IOException("Capture did not stream changing areas continuously.");
                 double seconds=Stopwatch.GetElapsedTime(started).TotalSeconds;
                 if (!statusOnly)
@@ -239,9 +253,22 @@ internal static partial class Program
                 }
             }
             finally { CompositionTarget.Rendering-=tick; }
-            do { accept=await Next(); }
-            while (DesktopProtocol.TryRead(accept,out var type,out _) && type is not (DesktopMessage.Pulse or DesktopMessage.End));
-            Verify(accept,id,DesktopMessage.Pulse);
+            InvokeButton(sharing,"正在共享屏幕，展开共享提示");
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            if (Math.Abs(sharing.ActualWidth-fullWidth)>1 || Math.Abs(sharing.Left+sharing.ActualWidth-right)>1 ||
+                Math.Abs(sharing.Top-top)>1 || !Elements<Button>(sharing).Any(b=>b.IsVisible && Equals(b.Content,"结束共享")))
+                throw new IOException($"The sharing panel did not restore its position and stop action: {sharing.ActualWidth} × {sharing.ActualHeight} at {sharing.Left}, {sharing.Top}, expected {fullWidth} wide and right edge {right}.");
+            await MinimizeFromClose(sharing);
+            bool receivedPulse=false;
+            while (!receivedPulse || !confirmedLatencyProbe)
+            {
+                var message=await Next();
+                if (!DesktopProtocol.TryRead(message,out var type,out var messageId) || messageId!=id) continue;
+                if (type==DesktopMessage.End) throw new IOException("Sharing ended while checking the pulse and HUD RTT.");
+                if (type==DesktopMessage.Pulse) receivedPulse=true;
+                if (type==DesktopMessage.ProbeReply && message.AsSpan(DesktopProtocol.HeaderSize).SequenceEqual(sentProbe))
+                    confirmedLatencyProbe=true;
+            }
             if (!localClipboard.Active || !peerClipboard.Active)
                 throw new IOException("Minimizing the sharing status broke clipboard binding.");
             sharing.WindowState=WindowState.Normal;
@@ -254,7 +281,7 @@ internal static partial class Program
                 var message=await Next();
                 if (DesktopProtocol.TryRead(message,out var m,out var s) && m==DesktopMessage.End && s==id) break;
             }
-            Console.WriteLine("PASS compact sharing status, native × minimizes, pulses continue, and End stops");
+            Console.WriteLine("PASS sharing panel inset, collapse to icon, live capture, expand, minimize and stop");
 
             if (statusOnly)
             {
@@ -569,8 +596,11 @@ internal static partial class Program
         SendMessage(new WindowInteropHelper(window).Handle,0x0112,0xf060,0); // WM_SYSCOMMAND / SC_CLOSE
 
     private static void ClickCloseButton(Window window)
+        => InvokeButton(window,"关闭窗口");
+
+    private static void InvokeButton(Window window,string name)
     {
-        var button=Elements<Button>(window).Single(b=>b.IsVisible && AutomationProperties.GetName(b)=="关闭窗口");
+        var button=Elements<Button>(window).Single(b=>b.IsVisible && AutomationProperties.GetName(b)==name);
         ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)).Invoke();
     }
 

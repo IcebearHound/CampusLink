@@ -7,6 +7,7 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using CampusLink.UI;
 using Microsoft.Win32;
 using Forms = System.Windows.Forms;
 
@@ -408,13 +409,14 @@ internal sealed partial class RemoteDesktop : IDisposable
         if (session!=s || s.Phase!=Phase.Approval) return;
         if (!DesktopInputTarget.IsInteractiveDesktop()) { End(s,"当前桌面不可共享。",decline:true); return; }
         var approval=s.Window;
-        var window=s.Window=NewHostWindow("正在共享 · CampusLink",334);
+        const double panelWidth=334;
+        var window=s.Window=NewHostWindow("正在共享 · CampusLink",panelWidth);
         window.WindowStartupLocation=WindowStartupLocation.Manual;
         window.ShowActivated=false;
         window.ShowInTaskbar=true;
         window.ResizeMode=ResizeMode.CanMinimize;
         window.Left=SystemParameters.WorkArea.Right-window.Width-16;
-        window.Top=SystemParameters.WorkArea.Top+16;
+        window.Top=SystemParameters.WorkArea.Top+40;
         MinimizeOnClose(s,window);
         approval?.Close();
 
@@ -439,6 +441,12 @@ internal sealed partial class RemoteDesktop : IDisposable
             s.Input=new DesktopInputTarget(monitor.Bounds);
         }
         var body=new DockPanel();
+        var collapse=new Button { Width=34,Padding=new(0),Margin=new(8,0,0,0),VerticalAlignment=VerticalAlignment.Center,
+            ToolTip="收起为小图标" };
+        Glyph.SetIcon(collapse,"widget");
+        AutomationProperties.SetName(collapse,"收起为小图标");
+        DockPanel.SetDock(collapse,Dock.Right);
+        body.Children.Add(collapse);
         var stop=ActionButton(body,"结束共享",()=>End(s),primary:true);
         DockPanel.SetDock(stop,Dock.Right);
         stop.VerticalAlignment=VerticalAlignment.Center;
@@ -458,7 +466,26 @@ internal sealed partial class RemoteDesktop : IDisposable
             info.Children.Add(hint);
         }
         body.Children.Add(info);
-        var panel=new Border { Padding=new(18,4,14,12),Child=body };
+        var panel=new Border { Width=panelWidth-2,Padding=new(18,4,14,12),Child=body }; // Excludes the popup's border.
+        const double iconSize=44;
+        var icon=new Button { Width=iconSize,Height=iconSize,Padding=new(0),ToolTip="正在共享屏幕 · 点击展开" };
+        icon.SetResourceReference(FrameworkElement.StyleProperty,"Primary");
+        Glyph.SetIcon(icon,"monitor");
+        AutomationProperties.SetName(icon,"正在共享屏幕，展开共享提示");
+        // Use the same window (and HWND) so the stop shortcut and taskbar entry stay registered.
+        collapse.Click+=(_,_)=>ShowStatus(compact:true);
+        icon.Click+=(_,_)=>ShowStatus(compact:false);
+        void ShowStatus(bool compact)
+        {
+            double width=compact ? iconSize : panelWidth;
+            double right=window.Left+(compact ? panelWidth : iconSize);
+            window.SetResourceReference(FrameworkElement.StyleProperty,compact ? "SharingIconWindow" : "PopupWindow");
+            window.Content=compact ? icon : panel;
+            window.Left=right-width;
+            (compact ? icon : collapse).Focus();
+        }
+        window.ClearValue(FrameworkElement.WidthProperty);
+        window.SizeToContent=SizeToContent.WidthAndHeight;
         window.Content=panel;
         window.Show();  // Remains available from the taskbar, even if the main window is hidden.
 
