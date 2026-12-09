@@ -30,13 +30,14 @@ public sealed class DesktopTransport
 
     public CancellationToken Closed { get; }
     public bool SupportsTextInput { get; internal set; }
+    public bool SupportsRemoteApp { get; internal set; }
     public bool SupportsRequestReceipt { get; internal set; }
     internal int Generation { get; }
     internal DesktopTransport Next(int generation) => new(buffered,send,generation,LocalChallenge)
     {
         LocalVideo=LocalVideo,RemoteVideo=RemoteVideo,SupportsTextInput=SupportsTextInput,
         LocalScroll=LocalScroll,RemoteScroll=RemoteScroll,
-        SupportsRequestReceipt=SupportsRequestReceipt,LocalFingerprint=LocalFingerprint,
+        SupportsRequestReceipt=SupportsRequestReceipt,SupportsRemoteApp=SupportsRemoteApp,LocalFingerprint=LocalFingerprint,
         RemoteFingerprint=RemoteFingerprint,RemoteChallenge=RemoteChallenge
     };
     public DesktopVideoFormats LocalVideo { get; init; }
