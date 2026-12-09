@@ -112,14 +112,13 @@
    </ControlTemplate.Triggers>
   </ControlTemplate></Setter.Value></Setter>
  </Style>
- <Style x:Key="SharingIconWindow" TargetType="Window" BasedOn="{StaticResource PopupWindow}">
-  <Setter Property="Background" Value="{DynamicResource Accent}"/>
+ <Style x:Key="SharingStatusWindow" TargetType="Window" BasedOn="{StaticResource PopupWindow}">
   <Setter Property="shell:WindowChrome.WindowChrome">
    <Setter.Value><shell:WindowChrome CaptionHeight="0" ResizeBorderThickness="0" GlassFrameThickness="0"
      CornerRadius="16" UseAeroCaptionButtons="False"/></Setter.Value>
   </Setter>
   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Window">
-   <Border Background="{TemplateBinding Background}">
+   <Border Background="{TemplateBinding Background}" KeyboardNavigation.TabNavigation="Cycle">
     <ContentPresenter ContentSource="Content"/>
    </Border>
   </ControlTemplate></Setter.Value></Setter>
