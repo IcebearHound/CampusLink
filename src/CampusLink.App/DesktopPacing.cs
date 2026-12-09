@@ -3,26 +3,27 @@ namespace CampusLink.App;
 /// <summary>Trades image size and JPEG quality for responsive delivery before reducing the frame cadence.</summary>
 internal sealed class DesktopPacing(bool preferVideo=false,TimeProvider? time=null)
 {
-    internal readonly record struct Plan(int Edge,int Fps,int MotionQuality,int CreditFrames,int Bitrate,bool PreferAv1);
+    internal readonly record struct Plan(int Edge,int Fps,int MotionQuality,int CreditFrames,DesktopVideoRequest Video);
     private static readonly int[] Edges=[960,1280,1600,1920,2560];
     private const int MaxBytes=1024*1024;
     private readonly TimeProvider clock=time ?? TimeProvider.System;
     private readonly object gate=new();
-    private readonly Queue<(int Sequence,long At,int Bytes,bool Initial)> waiting=[];
+    private readonly Queue<(int Sequence,long At,int Bytes,bool Initial,DesktopVideoSample? Video)> waiting=[];
+    private readonly DesktopCodecChoice codecs=new();
     private int level=preferVideo ? 3 : Edges.Length-1, fps=60, quality=77, outstanding, samples, pressure, recovery;
     private double sendDelay, minimumDelay, workTime, payload;
     private int bitrate=10_000_000;
     private long? lastVideo;
     private long lastRate=(time ?? TimeProvider.System).GetTimestamp();
     private long lastChange=(time ?? TimeProvider.System).GetTimestamp();
-    private bool gpu,preferAv1;
+    private bool gpu,constrained;
 
     internal void SetCapture(bool accelerated)
     {
         lock (gate) gpu=accelerated;
     }
 
-    internal Plan Next()
+    internal Plan Next(DesktopVideoFormats available)
     {
         lock (gate)
         {
@@ -35,7 +36,7 @@ internal sealed class DesktopPacing(bool preferVideo=false,TimeProvider? time=nu
             int credits=oldest>180 || sendDelay>130
                 ? 2
                 : Math.Clamp((int)Math.Ceiling(Math.Max(sendDelay,16)*cadence/1000)+2,3,8);
-            return new(Edges[level],cadence,quality,credits,bitrate,preferAv1);
+            return new(Edges[level],cadence,quality,credits,codecs.Plan(available,Edges[level],constrained,bitrate));
         }
     }
 
@@ -46,13 +47,14 @@ internal sealed class DesktopPacing(bool preferVideo=false,TimeProvider? time=nu
                 (!preferVideo || !waiting.TryPeek(out var front) || front.Sequence!=1);
     }
 
-    internal void Sent(int sequence,int bytes,double millis,bool motion,bool initial,bool video=false,bool continuation=false)
+    internal void Sent(int sequence,int bytes,double millis,bool motion,bool initial,DesktopVideoSample? observation=null,bool continuation=false)
     {
         lock (gate)
         {
             long now=clock.GetTimestamp();
-            waiting.Enqueue((sequence,now,bytes,initial));
+            waiting.Enqueue((sequence,now,bytes,initial,observation));
             outstanding+=bytes;
+            bool video=observation is not null;
             if (video) lastVideo=now;
             // Skip startup and count several patches from one capture as one work sample.
             if (initial || continuation) return;
@@ -110,6 +112,7 @@ internal sealed class DesktopPacing(bool preferVideo=false,TimeProvider? time=nu
             }
             sendDelay=Smooth(sendDelay,elapsed,.15);
             minimumDelay=minimumDelay==0 ? elapsed : Math.Min(elapsed,minimumDelay+.02);
+            if (first.Video is { } video) codecs.Observe(video,first.Bytes,elapsed,bitrate);
         }
     }
 
@@ -126,8 +129,8 @@ internal sealed class DesktopPacing(bool preferVideo=false,TimeProvider? time=nu
         bitrate=next;
         lastRate=clock.GetTimestamp();
         // Favor compression at a low rate, but don't restart the encoder on small rate fluctuations.
-        if (next<=8_000_000) preferAv1=true;
-        else if (next>=12_000_000) preferAv1=false;
+        if (next<=8_000_000) constrained=true;
+        else if (next>=12_000_000) constrained=false;
     }
 
     private void Slow(bool video)

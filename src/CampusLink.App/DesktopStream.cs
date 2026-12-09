@@ -11,10 +11,10 @@ internal sealed class DesktopStream(DesktopVideoFormats formats=DesktopVideoForm
     internal void RefuseVideo(DesktopVideoFormats format) => video.Refuse(format);
     internal void Presented(int sequence) => pacing.Presented(sequence);
 
-    internal void Run(Drawing.Rectangle area,DesktopTransport wire,Guid id,CancellationToken ct)
+    internal void Run(Drawing.Rectangle area,DesktopTransport wire,Guid id,CancellationToken ct,Action<DesktopCapture>? draw=null)
     {
         using var clock=new DesktopFrameClock(ct);
-        using var gpu=DesktopDuplication.TryOpen(area);
+        using var gpu=draw is null ? DesktopDuplication.TryOpen(area) : null;
         using var encoder=video;
         using var pipeline=formats==DesktopVideoFormats.None ? null : new DesktopVideoPipeline(video,ct);
         pacing.SetCapture(gpu is not null);
@@ -28,7 +28,7 @@ internal sealed class DesktopStream(DesktopVideoFormats formats=DesktopVideoForm
             while (!ct.IsCancellationRequested)
             {
                 long started=Stopwatch.GetTimestamp();
-                var plan=pacing.Next();
+                var plan=pacing.Next(video.Available);
                 if (!DesktopInputTarget.IsInteractiveDesktop()) throw new IOException("Windows 已锁定或切换到安全桌面，共享已停止。");
                 int buffered=wire.BufferedBytes;
                 if (started>=captureAt && buffered<96*1024)
@@ -46,7 +46,9 @@ internal sealed class DesktopStream(DesktopVideoFormats formats=DesktopVideoForm
                 DrainPatches();
                 if (credit && pipeline?.Take() is { } output)
                 {
-                    Send(output.Frame,output.Work,true,output.Warmup,true);
+                    Send(output.Frame,output.Work,true,output.Warmup,
+                        new DesktopVideoSample(DesktopVideoEncoder.Flag(output.Frame.Format),output.Trial,
+                            Stopwatch.GetElapsedTime(output.CapturedAt).TotalMilliseconds));
                     credit=pacing.CanCapture(plan,wire.BufferedBytes);
                 }
                 if (started>=captureAt && credit)
@@ -61,9 +63,17 @@ internal sealed class DesktopStream(DesktopVideoFormats formats=DesktopVideoForm
                     if (edge==plan.Edge && capture is not null)
                     {
                         long before=Stopwatch.GetTimestamp();
-                        if (capture.Capture(plan.MotionQuality,gpu,plan.Fps>60,out var cost,pipeline,plan.Bitrate,plan.PreferAv1) is { } frame)
+                        DesktopCapture.FrameCost cost;
+                        DesktopFrame? update;
+                        if (draw is null) update=capture.Capture(plan.MotionQuality,gpu,plan.Fps>60,out cost,pipeline,plan.Video);
+                        else
                         {
-                            Send(frame,Stopwatch.GetElapsedTime(before).TotalMilliseconds,cost.Motion,cost.Initial,false);
+                            draw(capture);
+                            update=capture.EncodeCaptured(before,plan.MotionQuality,plan.Fps>60,out cost,pipeline,plan.Video);
+                        }
+                        if (update is { } frame)
+                        {
+                            Send(frame,Stopwatch.GetElapsedTime(before).TotalMilliseconds,cost.Motion,cost.Initial);
                             credit=pacing.CanCapture(plan,wire.BufferedBytes);
                             DrainPatches();
                         }
@@ -81,17 +91,17 @@ internal sealed class DesktopStream(DesktopVideoFormats formats=DesktopVideoForm
                 {
                     while (credit && capture?.TakePending() is { } patch)
                     {
-                        Send(patch,0,false,false,false,continuation:true);
+                        Send(patch,0,false,false,continuation:true);
                         credit=pacing.CanCapture(plan,wire.BufferedBytes);
                     }
                 }
 
-                void Send(DesktopFrame frame,double work,bool motion,bool initial,bool temporal,bool continuation=false)
+                void Send(DesktopFrame frame,double work,bool motion,bool initial,DesktopVideoSample? observation=null,bool continuation=false)
                 {
                     lastChange=started;
                     ct.ThrowIfCancellationRequested();
                     int sequence=next++;
-                    pacing.Sent(sequence,frame.Image.Length,work,motion,initial,temporal,continuation);
+                    pacing.Sent(sequence,frame.Image.Length,work,motion,initial,observation,continuation);
                     (frame with { Sequence=sequence }).Send(wire,id,ct);
                 }
             }

@@ -45,6 +45,8 @@ internal sealed partial class RemoteDesktop : IDisposable
         public readonly DesktopVideoDecoder Video = new();
         public readonly DesktopVideoBounds VideoBounds = new();
         public int UndrawnVideo;
+        public DesktopRegion LastVideoRegion;
+        public DesktopPixels LastVideoFormat;
         public DesktopVideoFormats VideoRejected;
         public HwndSource? Source;
         public bool Hotkey, Control;
@@ -199,7 +201,7 @@ internal sealed partial class RemoteDesktop : IDisposable
                         Interlocked.Exchange(ref s.LastHeard,clock.GetTimestamp());
                     }
                     else if (kind==DesktopMessage.VideoFallback && s.Phase==Phase.Hosting && body.Length==1 &&
-                        body.Span[0] is (byte)DesktopVideoFormats.H264 or (byte)DesktopVideoFormats.Av1)
+                        body.Span[0] is (byte)DesktopVideoFormats.H264 or (byte)DesktopVideoFormats.Av1 or (byte)DesktopVideoFormats.Hevc)
                         s.Stream?.RefuseVideo((DesktopVideoFormats)body.Span[0]);
                     else if (kind is DesktopMessage.Frame or DesktopMessage.Pixels)
                     {
@@ -257,6 +259,12 @@ internal sealed partial class RemoteDesktop : IDisposable
             {
                 if ((s.Peer.Wire.LocalVideo&video)==0) throw new IOException("对方发送了未经协商的视频格式。");
                 s.VideoBounds.Check(frame);
+                if (s.LastVideoFormat!=frame.Format || s.LastVideoRegion!=region)
+                {
+                    s.UndrawnVideo=0;
+                    s.LastVideoFormat=frame.Format;
+                    s.LastVideoRegion=region;
+                }
                 bool decoded=false,failed=false;
                 if ((s.VideoRejected&video)==0)
                     try { decoded=s.Video.Decode(frame,pixels.AsSpan(0,length)); }

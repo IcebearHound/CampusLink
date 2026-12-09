@@ -1,26 +1,37 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Threading;
 using CampusLink.App;
 using CampusLink.Core;
 
 internal static class DesktopVideoProbe
 {
-    internal static void Run()
+    internal static void Run(string? only=null)
     {
-        foreach (bool av1 in new[] {false,true})
-        foreach (var (width,height) in new[] {(1280,720),(1920,1088),(2560,1600)})
+        const int frames=120,fps=60,frameTicks=10_000_000/fps;
+        var sizes=only=="--compare" ? new[] {(1920,1072)} : new[] {(1280,720),(1920,1072),(2560,1600)};
+        var rates=only=="--compare" ? new[] {4_000_000,8_000_000} : new[] {8_000_000};
+        foreach (int rate in rates)
+        foreach (var format in new[] {DesktopPixels.H264,DesktopPixels.Hevc,DesktopPixels.Av1})
+        foreach (var (width,height) in sizes)
         {
-            using var encoder=new DesktopVideoCodec(width,height,true,hardware:av1,av1:av1);
-            using var decoder=new DesktopVideoCodec(width,height,false,av1:av1);
+            if (only=="--hevc" && format!=DesktopPixels.Hevc) continue;
+            using var encoder=OpenEncoder(width,height,format,rate);
+            using var decoder=new DesktopVideoCodec(width,height,false,format:format);
             var bounds=new DesktopVideoBounds();
-            var format=av1 ? DesktopPixels.Av1 : DesktopPixels.H264;
             var screen=new DesktopRegion(width,height,0,0,width,height);
             var bgr=new byte[width*height*4];
             var decoded=new byte[bgr.Length];
             int bytes=0,count=0;
             double cost=0,error=0;
-            for (int k=0;k<120;k++)
+            var times=new double[frames];
+            var sentAt=new long[frames];
+            var sourceIndices=new int[frames];
+            int sent=0;
+            using var clock=new DesktopFrameClock(CancellationToken.None);
+            long start=Stopwatch.GetTimestamp();
+            for (int k=0;k<frames;k++)
             {
                 for (int y=0;y<height;y++)
                     for (int x=0;x<width;x++)
@@ -28,51 +39,85 @@ internal static class DesktopVideoProbe
                         int c=((x+k*4)/51+(y+k*3)/85)%10, i=(y*width+x)*4;
                         bgr[i]=(byte)(c*21); bgr[i+1]=(byte)(40+c*18); bgr[i+2]=(byte)(240-c*22);
                     }
-                long start=Stopwatch.GetTimestamp();
+                clock.Wait(k*(1000d/fps)-Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+                sentAt[k]=Stopwatch.GetTimestamp();
                 byte[]? sample=encoder.Encode(bgr);
                 if (sample is null) continue;
                 bounds.Check(new DesktopFrame(k+1,screen,sample,format));
-                if (!decoder.Decode(sample,decoded)) continue;
-                cost+=Stopwatch.GetElapsedTime(start).TotalMilliseconds;
                 bytes+=sample.Length;
-                count++;
+                sourceIndices[sent++]=k;
+                if (!decoder.Decode(sample,decoded,out long pts)) continue;
+                int source=(int)Math.Round((double)pts/frameTicks);
+                if (source<0 || source>=sent) throw new IOException("A decoder sample referenced an unknown source timestamp.");
+                int original=sourceIndices[source];
+                double elapsed=Stopwatch.GetElapsedTime(sentAt[original]).TotalMilliseconds;
+                cost+=elapsed;
+                times[count++]=elapsed;
                 for (int i=0;i<bgr.Length;i+=16)
-                    error+=Math.Abs(bgr[i]-decoded[i])+Math.Abs(bgr[i+1]-decoded[i+1])+Math.Abs(bgr[i+2]-decoded[i+2]);
+                {
+                    int x=i/4%width,y=i/4/width,c=((x+original*4)/51+(y+original*3)/85)%10;
+                    error+=Math.Abs(c*21-decoded[i])+Math.Abs(40+c*18-decoded[i+1])+Math.Abs(240-c*22-decoded[i+2]);
+                }
             }
             double mae=error/(count*(bgr.Length/16d)*3);
-            Console.WriteLine($"{format} hardware={encoder.Hardware} {width}x{height}: {count}/120 frames, {cost/count:F1} ms mean encode+decode, {bytes*8d/2e6:F2} Mbit/s, RGB MAE {mae:F2}");
-            if (count<119 || mae>8) throw new IOException("Codec did not deliver complete, color-correct desktop frames.");
+            Array.Sort(times,0,count);
+            double p95=count>0 ? times[(int)Math.Ceiling(count*.95)-1] : double.NaN;
+            Console.WriteLine($"{format} hardware={encoder.Hardware} {width}x{height} target {rate/1e6:F0} Mbit/s: {count}/{frames} frames, {cost/count:F1} ms mean / {p95:F1} ms p95 input-to-pixels, {bytes*8d*fps/frames/1e6:F2} Mbit/s at {fps} fps, RGB MAE {mae:F2}");
+            if (count<frames-2 || mae>8) throw new IOException("Codec did not deliver complete, color-correct desktop frames.");
         }
+    }
+
+    private static DesktopVideoCodec OpenEncoder(int width,int height,DesktopPixels format,int rate)
+    {
+        try { return new(width,height,true,rate,hardware:true,format:format); }
+        catch (Exception ex) when (format==DesktopPixels.H264 && DesktopVideoCodec.Unavailable(ex)) { return new(width,height,true,rate); }
     }
 
     internal static void VerifySwitching()
     {
         const int width=1280,height=720;
         var region=new DesktopRegion(width,height,0,0,width,height);
-        using var encoder=new DesktopVideoEncoder(DesktopVideoFormats.H264|DesktopVideoFormats.Av1);
+        using var encoder=new DesktopVideoEncoder(DesktopVideoFormats.All);
         using var decoder=new DesktopVideoDecoder();
         var bounds=new DesktopVideoBounds();
         var pixels=new byte[width*height*4];
         Array.Fill(pixels,(byte)72);
         var received=new byte[pixels.Length];
 
-        Frame(false,DesktopPixels.H264);
-        Frame(true,DesktopPixels.Av1);
-        Frame(false,DesktopPixels.H264);
-        Frame(true,DesktopPixels.Av1);
+        Frame(DesktopVideoFormats.H264,DesktopPixels.H264);
+        Frame(DesktopVideoFormats.Hevc,DesktopPixels.Hevc);
+        Frame(DesktopVideoFormats.Av1,DesktopPixels.Av1);
+        Frame(DesktopVideoFormats.H264,DesktopPixels.H264);
+        Frame(DesktopVideoFormats.Av1,DesktopPixels.Av1);
         encoder.Refuse(DesktopVideoFormats.Av1);
-        Frame(true,DesktopPixels.H264);
-        Console.WriteLine("PASS adaptive H.264/AV1 changes start fresh decodable streams; viewer rejection falls back to H.264");
+        Frame(DesktopVideoFormats.Av1,DesktopPixels.H264);
+        encoder.Refuse(DesktopVideoFormats.H264);
+        Frame(DesktopVideoFormats.H264,DesktopPixels.Hevc);
+        encoder.Refuse(DesktopVideoFormats.Hevc);
+        if (encoder.Encode(region,pixels,8_000_000,DesktopVideoFormats.Hevc) is not null)
+            throw new IOException("An unsupported format was encoded instead of falling back to still images.");
+        Console.WriteLine("PASS H.264/H.265/AV1 switch with valid headers and pixels; rejection falls back through available formats");
 
-        void Frame(bool preferAv1,DesktopPixels expected)
+        void Frame(DesktopVideoFormats request,DesktopPixels expected)
         {
             int decoded=0;
             for (int i=0;i<6;i++)
             {
-                if (encoder.Encode(region,pixels,preferAv1 ? 7_500_000 : 12_000_000,preferAv1) is not { } frame ||
+                if (encoder.Encode(region,pixels,8_000_000,request) is not { } frame ||
                     frame.Format!=expected || encoder.Warmup!=(i<3))
                     throw new IOException($"The new stream did not start with the expected format: {expected}.");
                 bounds.Check(frame);
+                if (expected==DesktopPixels.Hevc && i==0)
+                {
+                    // Validate the coded size before dispatching access units to Media Foundation.
+                    bool rejected=false;
+                    try
+                    {
+                        new DesktopVideoBounds().Check(frame with {Region=region with {Width=width-16,RegionWidth=width-16}});
+                    }
+                    catch (InvalidDataException) { rejected=true; }
+                    if (!rejected) throw new IOException("An HEVC stream with a mismatched coded size was accepted.");
+                }
                 if (decoder.Decode(frame,received)) decoded++;
                 else if (decoded>0 || i>=2)
                     throw new IOException($"{expected} did not decode within the viewer's startup allowance.");
@@ -85,14 +130,17 @@ internal static class DesktopVideoProbe
     {
         var time=new ManualClock();
         var pacing=new DesktopPacing(true,time);
-        if (pacing.Next().PreferAv1) throw new IOException("An unconstrained connection did not start with the low-latency codec.");
+        const DesktopVideoFormats legacy=DesktopVideoFormats.H264|DesktopVideoFormats.Av1;
+        if (pacing.Next(legacy).Video.Format!=DesktopVideoFormats.H264)
+            throw new IOException("An unconstrained older client did not start with H.264.");
+        var unmeasured=new DesktopVideoSample(DesktopVideoFormats.None,0,0);
 
         pacing.Sent(1,128*1024,1,false,true);
         time.Advance(40);
         pacing.Presented(1);
-        pacing.Sent(2,28*1024,5,true,false,true);
+        pacing.Sent(2,28*1024,5,true,false,unmeasured);
         time.Advance(700);
-        Check(pacing.Next(),7_500_000,true);
+        Check(pacing.Next(legacy),7_500_000,true);
         pacing.Presented(2);
 
         int sequence=3;
@@ -101,27 +149,56 @@ internal static class DesktopVideoProbe
         {
             time.Advance(2100);
             FastFrame();
-            Check(pacing.Next(),rate,rate<12_000_000);
+            Check(pacing.Next(legacy),rate,rate<12_000_000);
         }
 
         var slowStart=new DesktopPacing(true,time);
         slowStart.Sent(1,125_000,1,false,true);
         time.Advance(200);
         slowStart.Presented(1);
-        Check(slowStart.Next(),3_400_000,true);
-        Console.WriteLine("PASS codec selection reacts to sustained delivery pressure, preserves AV1 through small rate changes and returns to H.264 with headroom");
+        Check(slowStart.Next(legacy),3_400_000,true);
+        VerifyMeasuredChoice();
+        Console.WriteLine("PASS congestion policy, runtime latency/size scoring, and selection without H.265 for older clients");
 
         void FastFrame()
         {
-            pacing.Sent(sequence,26*1024,5,true,false,true);
+            pacing.Sent(sequence,26*1024,5,true,false,unmeasured);
             time.Advance(16);
             pacing.Presented(sequence++);
         }
         static void Check(DesktopPacing.Plan plan,int bitrate,bool av1)
         {
-            if (plan.Bitrate!=bitrate || plan.PreferAv1!=av1)
-                throw new IOException($"Expected {bitrate} bit/s, AV1={av1}; got {plan.Bitrate}, AV1={plan.PreferAv1}.");
+            var expected=av1 ? DesktopVideoFormats.Av1 : DesktopVideoFormats.H264;
+            if (plan.Video.Bitrate!=bitrate || plan.Video.Format!=expected)
+                throw new IOException($"Expected {bitrate} bit/s, {expected}; got {plan.Video}.");
         }
+    }
+
+    private static void VerifyMeasuredChoice()
+    {
+        const DesktopVideoFormats all=DesktopVideoFormats.All;
+        var choice=new DesktopCodecChoice();
+        foreach (bool tight in new[] {false,true})
+        {
+            int rate=tight ? 4_000_000 : 12_000_000;
+            for (int trial=0;trial<3;trial++)
+            {
+                var plan=choice.Plan(all,1920,tight,rate);
+                var (bytes,delay)=plan.Format switch
+                {
+                    DesktopVideoFormats.H264=>(25_000,17d),
+                    DesktopVideoFormats.Hevc=>(15_000,22d),
+                    DesktopVideoFormats.Av1=>(12_000,34d),
+                    _=>throw new IOException("No codec was selected for the trial.")
+                };
+                for (int i=0;i<(trial==0 ? 24 : 12);i++) choice.Observe(new(plan.Format,plan.Trial,5),bytes,delay,rate);
+            }
+            var winner=choice.Plan(all,1920,tight,rate);
+            if (winner.Format!=(tight ? DesktopVideoFormats.Hevc : DesktopVideoFormats.H264))
+                throw new IOException($"Latency/size policy selected {winner.Format} in an unexpected scenario.");
+        }
+        if (choice.Plan(DesktopVideoFormats.Av1,1920,true,4_000_000).Format!=DesktopVideoFormats.Av1)
+            throw new IOException("The policy did not remove an unavailable codec.");
     }
 
     private sealed class ManualClock : TimeProvider

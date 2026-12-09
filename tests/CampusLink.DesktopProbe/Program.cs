@@ -26,7 +26,7 @@ internal static partial class Program
     private static int Main(string[] args)
     {
         if (args is ["--send-activation", var pipe]) return DesktopActivation.RequestAsync(pipe).GetAwaiter().GetResult() ? 0 : 1;
-        if (args.FirstOrDefault()=="--video-codec") { DesktopVideoProbe.Run(); return 0; }
+        if (args.FirstOrDefault()=="--video-codec") { DesktopVideoProbe.Run(args.ElementAtOrDefault(1)); return 0; }
         if (args.FirstOrDefault()=="--codec-switch") { DesktopVideoProbe.VerifySwitching(); return 0; }
         if (args.FirstOrDefault()=="--codec-policy") { DesktopVideoProbe.VerifyRatePolicy(); return 0; }
         if (args.FirstOrDefault()=="--office-deltas") { OfficeDeltaProbe.Run(); return 0; }
@@ -51,9 +51,10 @@ internal static partial class Program
                 else if (args.FirstOrDefault()=="--popups") await PopupProbe.RunAsync(args.ElementAtOrDefault(1),limit.Token);
                 else if (args.FirstOrDefault()=="--tray") await TrayProbe.RunAsync(args.ElementAtOrDefault(1),limit.Token);
                 else if (args.FirstOrDefault()=="--request-alerts") await RequestAlertProbe.RunAsync(args.ElementAtOrDefault(1),limit.Token);
+                else if (args.FirstOrDefault()=="--codec-loopback") await DesktopMotionProbe.VerifyCodecsAsync(limit.Token);
                 else if (args.FirstOrDefault()=="--motion-bench") await DesktopMotionProbe.RunAsync(limit.Token,args.ElementAtOrDefault(1) switch
                 {
-                    "--jpeg"=>DesktopVideoFormats.None,"--h264"=>DesktopVideoFormats.H264,"--av1"=>DesktopVideoFormats.Av1,
+                    "--jpeg"=>DesktopVideoFormats.None,"--h264"=>DesktopVideoFormats.H264,"--av1"=>DesktopVideoFormats.Av1,"--hevc"=>DesktopVideoFormats.Hevc,
                     _=>DesktopVideoCodec.ReceiveFormats
                 });
                 else await TestAsync(args.FirstOrDefault(arg=>arg!="--status-only"),args.Contains("--status-only"),limit.Token);

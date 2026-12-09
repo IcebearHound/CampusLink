@@ -6,23 +6,105 @@ public sealed class DesktopVideoBounds
     private DesktopPixels format;
     private int width,height;
     private bool configured;
+    private uint hevcSps;
+    private ulong hevcPps;
 
     public void Check(DesktopFrame frame)
     {
         var region=frame.Region;
         if (!region.Valid || !region.Full || (region.Width&15)!=0 || (region.Height&15)!=0 ||
-            frame.Format is not (DesktopPixels.Av1 or DesktopPixels.H264)) throw Invalid();
+            frame.Format is not (DesktopPixels.Av1 or DesktopPixels.H264 or DesktopPixels.Hevc)) throw Invalid();
         if (format!=frame.Format || width!=region.Width || height!=region.Height)
         {
             format=frame.Format;
             width=region.Width;
             height=region.Height;
             configured=false;
+            hevcSps=0;
+            hevcPps=0;
         }
 
         if (format==DesktopPixels.Av1) CheckAv1(frame.Image);
+        else if (format==DesktopPixels.Hevc) CheckHevc(frame.Image);
         else CheckAvc(frame.Image);
         if (!configured) throw Invalid();
+    }
+
+    private void CheckHevc(ReadOnlySpan<byte> bytes)
+    {
+        int offset=StartCode(bytes,0,out int nal);
+        if (offset<0 || offset>1) throw Invalid();
+        while (offset>=0)
+        {
+            if (nal+2>=bytes.Length || (bytes[nal]&0x81)!=0 || (bytes[nal+1]&0xf8)!=0 ||
+                (bytes[nal+1]&7)==0) throw Invalid(); // Only single-layer streams.
+            int next=StartCode(bytes,nal+2,out int after);
+            int end=next<0 ? bytes.Length : next;
+            var bits=new Bits(bytes[(nal+2)..end],true);
+            int kind=(bytes[nal]>>1)&63;
+            if (kind==32)
+            {
+                bits.Skip(6);
+                if (bits.Read(6)!=0) throw Invalid(); // vps_max_layers_minus1
+            }
+            else if (kind==33)
+            {
+                bits.Skip(4);
+                int layers=bits.Read(3);
+                if (layers>6) throw Invalid();
+                bits.Skip(1);
+                SkipHevcProfile(ref bits,layers);
+                int id=bits.Unsigned(),chroma=bits.Unsigned();
+                if (id>15 || chroma!=1) throw Invalid(); // 4:2:0 only
+                int w=bits.Unsigned(),h=bits.Unsigned();
+                if (w<width || h<height || w>width+63 || h>height+63) throw Invalid();
+                if (bits.Flag())
+                {
+                    w-=2*(bits.Unsigned()+bits.Unsigned());
+                    h-=2*(bits.Unsigned()+bits.Unsigned());
+                }
+                if (w!=width || h!=height || bits.Unsigned()!=0 || bits.Unsigned()!=0 || bits.Unsigned()>12)
+                    throw Invalid(); // Visible size, luma/chroma bit depth, log2_max_pic_order_cnt_lsb_minus4.
+                int first=bits.Flag() ? 0 : layers;
+                for (int i=first;i<=layers;i++)
+                {
+                    int pictures=bits.Unsigned(),reorder=bits.Unsigned();
+                    if (pictures>15 || reorder>pictures) throw Invalid();
+                    bits.Unsigned();
+                }
+                hevcSps|=1u<<id;
+            }
+            else if (kind==34)
+            {
+                int id=bits.Unsigned(),sps=bits.Unsigned();
+                if (id>63 || sps>15 || (hevcSps&(1u<<sps))==0) throw Invalid();
+                hevcPps|=1UL<<id;
+            }
+            else if (kind<32)
+            {
+                bits.Skip(1);
+                if (kind is >=16 and <=23) bits.Skip(1);
+                int pps=bits.Unsigned();
+                if (pps>63 || (hevcPps&(1UL<<pps))==0) throw Invalid();
+                configured=true;
+            }
+            offset=next;
+            nal=after;
+        }
+    }
+
+    private static void SkipHevcProfile(ref Bits bits,int layers)
+    {
+        bits.Skip(96); // general profile, compatibility/constraint flags and level
+        if (layers==0) return;
+        Span<int> flags=stackalloc int[layers];
+        for (int i=0;i<layers;i++) flags[i]=bits.Read(2);
+        bits.Skip(2*(8-layers));
+        foreach (var flag in flags)
+        {
+            if ((flag&2)!=0) bits.Skip(88);
+            if ((flag&1)!=0) bits.Skip(8);
+        }
     }
 
     private void CheckAv1(ReadOnlySpan<byte> bytes)

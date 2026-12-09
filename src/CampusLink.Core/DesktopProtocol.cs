@@ -5,10 +5,10 @@ using System.IO.Compression;
 namespace CampusLink.Core;
 
 public enum DesktopMessage : byte { Request = 1, Accept, Decline, End, Pulse, Frame, Pixels, Presented, Input, Cursor, InputText, Probe, ProbeReply, Features, WorkspaceList, WorkspaceEntries, WorkspaceGet, VideoFallback }
-public enum DesktopPixels : byte { Jpeg, LosslessBgr32, H264, Av1 }
+public enum DesktopPixels : byte { Jpeg, LosslessBgr32, H264, Av1, Hevc }
 
 [Flags]
-public enum DesktopVideoFormats : byte { None=0,H264=1,Av1=2 }
+public enum DesktopVideoFormats : byte { None=0,H264=1,Av1=2,Hevc=4,All=H264|Av1|Hevc }
 
 public enum DesktopInputKind : byte { Move, MouseDown, MouseUp, Wheel, KeyDown, KeyUp, ReleaseAll }
 
@@ -148,7 +148,7 @@ public sealed class DesktopFrameReader
 
     public void Start(ReadOnlySpan<byte> header)
     {
-        if (pending is not null || header.Length != 21 || header[20] > (byte)DesktopPixels.Av1) throw Invalid();
+        if (pending is not null || header.Length != 21 || header[20] > (byte)DesktopPixels.Hevc) throw Invalid();
         int next = BinaryPrimitives.ReadInt32LittleEndian(header);
         int length = BinaryPrimitives.ReadInt32LittleEndian(header[4..]);
         var region = new DesktopRegion(

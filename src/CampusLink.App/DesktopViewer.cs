@@ -409,6 +409,7 @@ internal sealed class DesktopViewer : Window
         var parts=new List<string>{ $"{bitmap.PixelWidth} × {bitmap.PixelHeight}" };
         if (activeFormat==DesktopPixels.Av1) parts.Add("AV1");
         else if (activeFormat==DesktopPixels.H264) parts.Add("H.264");
+        else if (activeFormat==DesktopPixels.Hevc) parts.Add("H.265");
         if (measuredFps is { } fps) parts.Add($"{fps:F0} FPS");
         stats.Text=string.Join("  ·  ",parts);
     }

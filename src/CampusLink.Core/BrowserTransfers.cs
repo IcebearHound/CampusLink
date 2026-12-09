@@ -376,7 +376,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
             link.Paths = obj.TryGetProperty("paths",out var paths) && paths.ValueKind == JsonValueKind.True;
             if (Number(obj,"desktop") == 1 && link.Transport.Desktop is { } desktop)
             {
-                desktop.RemoteVideo=(DesktopVideoFormats)(Number(obj,"desktopVideo")&3);
+                desktop.RemoteVideo=(DesktopVideoFormats)(Number(obj,"desktopVideo")&(int)DesktopVideoFormats.All);
                 desktop.SupportsTextInput = obj.TryGetProperty("desktopText",out var textInput) && textInput.ValueKind==JsonValueKind.True;
                 if (Guid.TryParseExact(Value(obj,"desktopChallenge"),"D",out var challenge)) desktop.RemoteChallenge=challenge;
                 link.Desktop = desktop;

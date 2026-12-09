@@ -56,17 +56,17 @@ internal sealed class DesktopCapture : IDisposable
     internal DesktopFrame? TakePending()=>pending.TryDequeue(out var frame) ? frame : null;
     internal unsafe Span<byte> Pixels=>new((void*)pixels,previous.Length);
 
-    internal DesktopFrame? Capture(int motionQuality,DesktopDuplication? gpu,bool highRefresh,out FrameCost cost,DesktopVideoPipeline? video=null,int bitrate=0,bool preferAv1=false)
+    internal DesktopFrame? Capture(int motionQuality,DesktopDuplication? gpu,bool highRefresh,out FrameCost cost,DesktopVideoPipeline? video=null,DesktopVideoRequest request=default)
     {
         long started=Stopwatch.GetTimestamp();
         if (gpu is null) CopyGdi();
         else if (!gpu.Copy(pixels,width,height,first || NeedsRefinement)) { cost=default; return null; }
-        return EncodeCaptured(started,motionQuality,highRefresh,out cost,video,bitrate,preferAv1);
+        return EncodeCaptured(started,motionQuality,highRefresh,out cost,video,request);
     }
 
     private bool NeedsRefinement=>lastVideo!=0 && Stopwatch.GetElapsedTime(lastVideo).TotalMilliseconds>=280;
 
-    internal DesktopFrame? EncodeCaptured(long started,int motionQuality,bool highRefresh,out FrameCost cost,DesktopVideoPipeline? video=null,int bitrate=0,bool preferAv1=false)
+    internal DesktopFrame? EncodeCaptured(long started,int motionQuality,bool highRefresh,out FrameCost cost,DesktopVideoPipeline? video=null,DesktopVideoRequest request=default)
     {
         cost=default;
         bool refine=NeedsRefinement;
@@ -76,7 +76,7 @@ internal sealed class DesktopCapture : IDisposable
         var region=first ? screen : damage.Measure(previous,current,out changed);
         bool motion=changed>=width*height*.24;
         if ((motion || (!refine && lastVideo!=0 && region.Valid)) && video is { Available:true } &&
-            (width&15)==0 && (height&15)==0 && video.Schedule(screen,current,bitrate,preferAv1,started))
+            (width&15)==0 && (height&15)==0 && video.Schedule(screen,current,request,started))
         {
             if (motion) lastVideo=started;
             current.CopyTo(previous);

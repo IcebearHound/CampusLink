@@ -46,14 +46,22 @@ internal static class DesktopSmoke
             throw new InvalidOperationException("Desktop delta failed after a full frame.");
         Invalid(()=>reader.Start(Header(4,bytes.Length,box)));
         Invalid(()=>reader.Start(Header(3,bytes.Length,small,DesktopPixels.Av1)));
+        Invalid(()=>reader.Start(Header(3,bytes.Length,small,DesktopPixels.Hevc)));
         Invalid(()=>new DesktopFrameReader().Start(Header(1,bytes.Length,box,DesktopPixels.H264))); // uncoded dimensions
         var videoBox=new DesktopRegion(1920,1072,0,0,1920,1072);
         new DesktopFrameReader().Start(Header(1,bytes.Length,videoBox,DesktopPixels.Av1));
+        new DesktopFrameReader().Start(Header(1,bytes.Length,videoBox,DesktopPixels.Hevc));
         try
         {
             // Frame OBU before a sequence header; never hand it to Media Foundation.
             new DesktopVideoBounds().Check(new DesktopFrame(1,videoBox,[0x32,0],DesktopPixels.Av1));
             throw new InvalidOperationException("An unconfigured video sequence was accepted.");
+        }
+        catch (InvalidDataException) { }
+        try
+        {
+            new DesktopVideoBounds().Check(new DesktopFrame(1,videoBox,[0,0,1,0x26,1,0xe0],DesktopPixels.Hevc));
+            throw new InvalidOperationException("An HEVC slice without validated parameter sets was accepted.");
         }
         catch (InvalidDataException) { }
 
@@ -91,8 +99,9 @@ internal static class DesktopSmoke
 
     internal static async Task NativeAsync(string root,CancellationToken token)
     {
-        using var a=new BrowserRtc(true,useStun:false,desktopEnabled:true);
-        using var b=new BrowserRtc(false,useStun:false,desktopEnabled:true);
+        const DesktopVideoFormats legacy=DesktopVideoFormats.H264|DesktopVideoFormats.Av1;
+        using var a=new BrowserRtc(true,useStun:false,desktopEnabled:true,desktopVideo:DesktopVideoFormats.All);
+        using var b=new BrowserRtc(false,useStun:false,desktopEnabled:true,desktopVideo:legacy);
         using var filesA=new BrowserTransfers(Path.Combine(root,"desktop-a"),clipboardEnabled:false,desktopClipboardOnly:true);
         using var filesB=new BrowserTransfers(Path.Combine(root,"desktop-b"),workspace:new(Path.Combine(root,"desktop-shared")),
             clipboardEnabled:false,desktopClipboardOnly:true);
@@ -103,6 +112,8 @@ internal static class DesktopSmoke
         var right=filesB.Desktop ?? throw new IOException("Guest did not advertise its extra channel.");
         await Task.WhenAll(left.WaitReadyAsync(token),right.WaitReadyAsync(token));
         if (!left.SupportsTextInput || !right.SupportsTextInput) throw new IOException("IME text capability was not negotiated.");
+        if (left.RemoteVideo!=legacy || right.RemoteVideo!=DesktopVideoFormats.All)
+            throw new IOException("Desktop video capabilities were not negotiated independently in each direction.");
 
         var id=Guid.NewGuid();
         using var identity=ECDsa.Create(ECCurve.NamedCurves.nistP256);
