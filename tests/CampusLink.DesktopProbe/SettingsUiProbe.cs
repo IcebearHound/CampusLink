@@ -48,8 +48,10 @@ internal static partial class Program
         {
             window.Show();
             Navigate("Workspace");
-            Require(new[] { "选择文件", "选择文件夹", "打开共享文件夹", "刷新" }.All(HasButtonIcon),
-                "Workspace actions must retain their labels and glyphs.");
+            Require(new[] { "新建设备组", "远程访问", "添加文件", "添加文件夹", "打开文件夹", "刷新文件" }.All(HasButtonIcon),
+                "The workbench and local-file actions need distinct labels or accessible names and glyphs.");
+            Require(Elements<TextBlock>(window).Any(t=>t.IsVisible && t.Text=="还没有设备组"),
+                "An unpaired profile must show the workbench empty state.");
             await Capture("workspace");
             Navigate("Connect");
             Require(new[] { "新建设备组", "编辑设备组", "创建配对", "加入配对", "附近配对", "离线配对" }.All(HasButtonIcon),
@@ -61,6 +63,12 @@ internal static partial class Program
             Require(FindButton(window,"在线组邀请")!.IsEnabled && !FindButton(window,"发送文件…")!.IsEnabled,
                 "An empty device group must invite before it can send.");
             Require(FindButton(window,"编辑设备组")!.IsEnabled, "A new group must be editable.");
+            Navigate("Workspace");
+            var card=Elements<Border>(window).Single(b=>b.IsVisible && AutomationProperties.GetName(b)=="设备组 新设备组");
+            var actions=Elements<Button>(card).Where(b=>b.IsVisible && !string.IsNullOrEmpty(Glyph.GetIcon(b)))
+                .Select(b=>AutomationProperties.GetName(b)).ToArray();
+            Require(new[] { "添加设备", "设备组设置", "添加到共享工作区", "打开组文件夹", "刷新文件" }.All(actions.Contains),
+                "A group card needs its own device management and workspace actions.");
             Navigate("Clipboard");
             await Capture("clipboard");
             Press(window, "前往设备");
