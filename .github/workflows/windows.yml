@@ -28,5 +28,7 @@ jobs:
         run: dotnet run --project tests/CampusLink.DesktopProbe -c Release --no-build -- --desktop-timeout-retry
       - name: Check native remote viewer resizing and fullscreen
         run: dotnet run --project tests/CampusLink.DesktopProbe -c Release --no-build -- --viewer-window-layout
+      - name: Check IPv6 Sunshine reachability and Moonlight handoff
+        run: dotnet run --project tests/CampusLink.DesktopProbe -c Release --no-build -- --moonlight
       - name: Check Windows device request popups and taskbar entries
         run: dotnet run --project tests/CampusLink.DesktopProbe -c Release --no-build -- --request-alerts
