@@ -111,7 +111,7 @@ public partial class MainWindow
         form.Children.Add(panel);
         Label(form, "更新准备就绪后，CampusLink 会结束远程桌面和设备连接，中断尚未完成的传输，然后自动重启。");
         var actions = Actions(form);
-        Action(actions, WebSessionBusy ? "结束并更新" : "原地更新", () => dialog.DialogResult = true, true);
+        Action(actions, MaintenanceBusy ? "结束并更新" : "原地更新", () => dialog.DialogResult = true, true);
         Action(actions, "跳过一次", dialog.Close).IsCancel = true;
         Action(actions, "永不提示", () =>
         {
@@ -141,7 +141,7 @@ public partial class MainWindow
     private async Task RunUpdateAsync(UpdateOffer? offer)
     {
         if (applyingUpdate) return;
-        if (offer is null && WebSessionBusy) { state.Say("请先结束当前传输或连接，再回撤版本。"); return; }
+        if (offer is null && MaintenanceBusy) { state.Say("请先结束当前传输、连接或内置主机串流，再回撤版本。"); return; }
         applyingUpdate = true;
         PreparedUpdate? prepared = null;
         try
@@ -197,7 +197,7 @@ public partial class MainWindow
                 return;
             }
             if (prepared is null || ct.IsCancellationRequested) return;
-            if (offer is null && WebSessionBusy) { state.Say("尚未回撤。请先结束当前传输或连接，再回撤版本。"); return; }
+            if (offer is null && MaintenanceBusy) { state.Say("尚未回撤。请先结束当前传输、连接或内置主机串流。"); return; }
             if (Program.RestartForUpdate(prepared)) prepared = null;
         }
         catch (Exception ex) when (Maintenance.Expected(ex))

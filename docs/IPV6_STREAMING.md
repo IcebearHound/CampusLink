@@ -4,17 +4,19 @@
 
 ## 默认：拥堵时自动降码率，恢复后再升
 
-1. **被控端**使用 [Foundation Sunshine](https://github.com/AlkaidLab/foundation-sunshine/releases)。保留 **Desktop** 应用，有活动显示器，用户保持登录。先在主机本地打开 `https://localhost:47990` 初始化账号，启用下文的 IPv6 网络设置。已在使用标准 Sunshine 的主机不要让两套服务在同一端口同时运行。
-2. **控制端**使用 [Moonlight V+ for PC 6.5.11 或更新版](https://github.com/qiin2333/moonlight-qt/releases)。在 **工作台 → 远程访问… → IPv6 串流…** 选择 **自适应码率**，选中 V+ 的 `Moonlight.exe`。点击 **打开客户端**，在 V+ **基础设置**中开启 **自动调节码率（ABR）**。只需设置一次；CampusLink 不修改 V+ 设置或配对凭据。
-3. 填主机的 IPv6 地址或有 AAAA 记录的域名。DDNS 建议只发布该主机当前的一个稳定地址，别填临时地址。若改过 Sunshine 基准端口，用 `[2001:db8::10]:48100` 的格式填写（地址仅为示例）。点 **首次配对**，在主机本地的 Sunshine 管理页输入 Moonlight 显示的 PIN。配对成功后点 **开始串流**。
+1. **被控端**打开 **工作台 → 远程访问… → IPv6 串流… → 本机作为被控端**，点 **启动内置 Sunshine**，再点 **管理与 PIN**，在本机设置管理密码。保持 Windows 登录、显示器可采集。已有 Sunshine 主机占用端口时，继续用它或先停止它，再启动内置主机。
+2. **控制端**打开同一个 **IPv6 串流** 入口，默认使用 **内置 Moonlight V+** 和 **自适应码率**。内置客户端首次解包时已打开 ABR，无需另装客户端或再进设置。
+3. 填主机的 IPv6 地址或有 AAAA 记录的域名。DDNS 建议只发布主机当前的稳定地址，别填临时地址。若使用自备主机并改过基准端口，用 `[2001:db8::10]:48100` 的格式填写（地址仅为示例）。点 **首次配对**，在主机本地的 Sunshine 管理页确认 PIN。然后点 **开始串流**。
 
-V+ 把会话内的延迟、丢帧和解码反馈发给 Foundation 主机，由主机按反馈实时调节视频码率。分辨率、帧率和码率上限沿用 V+，不强行重启串流，也不自动切换编码。保留 Foundation 的 AI/外部模型功能关闭即可，网络反馈调节不需要它。连接后检查 V+ 日志是否有 **Sunshine ABR enabled**；使用标准 Sunshine 或不兼容主机时，ABR 不会协商成功。要连标准 Sunshine，可以选 **稳连** 等预设，使用 [标准 Moonlight PC 6.2 或更新版](https://github.com/moonlight-stream/moonlight-qt/releases)。
+Setup 和便携 ZIP 都包含两个组件；首次使用时只解包当前需要的组件。设置与配对信息留在当前 Windows 用户的 CampusLink 配置目录，不写入系统注册表中的 Moonlight 设置，不改动已有 Sunshine 配置或注册 Windows 服务。CampusLink 保留在托盘时，已明确启动的内置主机继续运行；彻底退出 CampusLink 会结束该主机。随包版本和源码见[组件清单](licenses/Streaming-Components.md)。
+
+V+ 把会话内的延迟、丢帧和解码反馈发给 Foundation 主机，由主机按反馈实时调节视频码率。分辨率、帧率和码率上限沿用 V+，不自动切换编码。保留 Foundation 的 AI/外部模型功能关闭即可，网络反馈调节不需要它。连接后在 V+ 日志中查看 **Sunshine ABR enabled**。也可用 **选择程序…** 指向自备 V+（需在其设置自行开启 ABR），或选 **稳连** 等预设连接标准 Sunshine / Moonlight。
 
 CampusLink 先检查指定 IPv6 的控制端口，再把 IPv6 地址交给 Moonlight。TCP 连接成功不代表 UDP 串流正常。Moonlight 可能使用该主机以前保存的其他地址；验收时在 Moonlight 日志确认实际会话地址。需要重新配对时，从 Moonlight 移除旧主机，在 Sunshine 撤销旧配对后重试。
 
 ## 限制谁能连入
 
-在 [Sunshine 网络设置](https://docs.lizardbyte.dev/projects/sunshine/latest/md_docs_2configuration.html#address_family) 启用 IPv4 + IPv6、关闭 UPnP、将管理页限制在本机。使用新版 Moonlight 时，可要求所有串流加密：
+内置 Sunshine 首次启动前已写好下面的网络配置；自备主机可在 [Sunshine 网络设置](https://docs.lizardbyte.dev/projects/sunshine/latest/md_docs_2configuration.html#address_family) 中匹配这些设置：
 
 ```ini
 address_family = both

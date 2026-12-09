@@ -31,6 +31,7 @@ public partial class MainWindow : Window
     private object? FileConnection => browser.FileConnection;
     internal bool InMeshRoom => browser.InRoom;
     internal bool WebSessionBusy => browser.SessionBusy;
+    internal bool MaintenanceBusy => WebSessionBusy || BundledStreamHost.Running;
     internal Window? RemoteViewer => browser.RemoteViewer;
     internal DeviceRequestAlerts Requests { get; }
     internal bool DeviceConnected => browser.Connected;
@@ -412,7 +413,7 @@ public partial class MainWindow : Window
         tabs.SelectionChanged += (_, e) => { if (e.Source == tabs) PageScroll.ScrollToTop(); };
 
         var network = Card(connection, "网络自检与修复", null, "devices");
-        network.Children.Add(new NetworkCheckPanel(diagnostics, () => WebSessionBusy));
+        network.Children.Add(new NetworkCheckPanel(diagnostics, () => MaintenanceBusy));
         var guide = Actions(network);
         Action(guide, "重看使用导览", ShowGuide, icon: "arrow");
         var appearance = Card(general, "外观", "选择浅色或深色，或随 Windows 应用模式切换。主窗口和小组件同步更新。", "sun");

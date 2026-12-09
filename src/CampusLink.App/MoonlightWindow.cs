@@ -14,6 +14,7 @@ internal sealed record MoonlightPreferences(string Address="",string? ClientPath
 internal sealed class MoonlightWindow
 {
     internal PopupWindow Window { get; }
+    private readonly BundledStreaming bundled;
     private readonly string preferencesFile;
     private readonly CancellationTokenSource lifetime=new();
     private readonly StackPanel form=new();
@@ -34,12 +35,15 @@ internal sealed class MoonlightWindow
     private readonly CheckBox statistics=new() { Content="显示串流统计",Margin=new(0,9,0,0) };
     private readonly TextBlock client,feedback,modeHint;
     private readonly Button openClient;
+    private readonly Button useBundled;
     private string? clientPath;
     private bool canSave=true;
 
-    internal MoonlightWindow(Window? owner,string profileRoot)
+    internal MoonlightWindow(Window? owner,string profileRoot,string? appRoot=null)
     {
         preferencesFile=Path.Combine(profileRoot,"moonlight.json");
+        bundled=new(profileRoot,appRoot);
+        feedback=Label("",true);
         var body=new StackPanel { Margin=new(22,8,22,20) };
         Window=new PopupWindow("IPv6 串流 · Moonlight",525,owner)
         {
@@ -66,10 +70,10 @@ internal sealed class MoonlightWindow
         client.Margin=new(0,0,7,4);
         setup.Children.Add(client);
         Add(setup,"选择程序…",()=>ChooseClient(), "Quiet");
-        openClient=Add(setup,"打开客户端",OpenClient,"Quiet");
+        useBundled=Add(setup,"使用内置客户端",()=> { clientPath=null; UpdateClient(); feedback.Text=""; },"Quiet");
+        openClient=Add(setup,"打开客户端",async ()=>await OpenClientAsync(),"Quiet");
         Add(setup,"安装与配对指南",OpenGuide,"Quiet");
 
-        feedback=Label("",true);
         feedback.Margin=new(0,7,0,0);
         AutomationProperties.SetLiveSetting(feedback,AutomationLiveSetting.Polite);
         body.Children.Add(feedback);
@@ -78,6 +82,7 @@ internal sealed class MoonlightWindow
         var start=Add(actions,"开始串流",async ()=>await LaunchAsync(false),"Primary");
         Add(actions,"首次配对",async ()=>await LaunchAsync(true));
         start.IsDefault=true;
+        if (bundled.Available(BundledStreaming.Host)) AddLocalHost();
 
         var settings=LoadPreferences();
         address.Text=settings.Address;
@@ -127,14 +132,17 @@ internal sealed class MoonlightWindow
         File.Exists(clientPath) ? clientPath : null;
 
     private bool Adaptive => quality.SelectedValue is MoonlightQuality.Adaptive;
+    private bool UseBundled => clientPath is null && bundled.Available(BundledStreaming.Client);
 
     private void UpdateClient()
     {
-        string? path=ClientPath();
+        string? path=UseBundled ? null : ClientPath();
         modeHint.Visibility=Adaptive ? Visibility.Visible : Visibility.Collapsed;
-        client.Text=path is null ? (Adaptive ? "需要 Moonlight V+" : "未找到 Moonlight") :
+        client.Text=UseBundled ? "内置 Moonlight V+" : path is null ? (Adaptive ? "需要 Moonlight V+" : "未找到 Moonlight") :
             MoonlightStream.IsAdaptiveClient(path) ? "已找到 Moonlight V+" : "已找到标准 Moonlight";
-        openClient.Visibility=path is not null ? Visibility.Visible : Visibility.Collapsed;
+        openClient.Visibility=UseBundled || path is not null ? Visibility.Visible : Visibility.Collapsed;
+        useBundled.Visibility=clientPath is not null && bundled.Available(BundledStreaming.Client)
+            ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void ChooseClient()
@@ -147,11 +155,81 @@ internal sealed class MoonlightWindow
         feedback.Text="";
     }
 
-    private void OpenClient()
+    private async Task<string?> PrepareClientAsync(CancellationToken token)
     {
-        if (ClientPath() is not { } path) { UpdateClient(); return; }
-        try { using var process=Process.Start(MoonlightStream.OpenClient(path)); }
-        catch (Win32Exception) { feedback.Text="无法打开 Moonlight，请重新选择程序。"; }
+        if (!UseBundled) return ClientPath();
+        feedback.Text="正在准备内置 Moonlight…";
+        return await bundled.PrepareAsync(BundledStreaming.Client,token);
+    }
+
+    private async Task OpenClientAsync()
+    {
+        var token=lifetime.Token;
+        form.IsEnabled=false;
+        try
+        {
+            if (await PrepareClientAsync(token) is { } path && !token.IsCancellationRequested)
+            {
+                using var process=Process.Start(MoonlightStream.OpenClient(path));
+                feedback.Text="已打开 Moonlight。";
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or Win32Exception)
+        { feedback.Text="无法打开 Moonlight："+ex.Message; }
+        finally { if (!token.IsCancellationRequested) form.IsEnabled=true; }
+    }
+
+    private void AddLocalHost()
+    {
+        var host=new StackPanel();
+        var note=Label("仅在自己要被控的电脑上启动。先到本机管理页设置密码和确认 PIN；需保持登录并连接显示器。",true);
+        note.Margin=new(0,6,0,6);
+        host.Children.Add(note);
+        var row=new WrapPanel();
+        host.Children.Add(row);
+        form.Children.Add(new Expander { Header="本机作为被控端",Content=host,Margin=new(0,9,0,0) });
+        Button? toggle=null,admin=null;
+        void Refresh()
+        {
+            bool running=BundledStreamHost.Running;
+            toggle!.Content=running ? "停止内置 Sunshine" : "启动内置 Sunshine";
+            admin!.IsEnabled=running;
+        }
+        toggle=Add(row,"启动内置 Sunshine",async ()=>
+        {
+            var token=lifetime.Token;
+            form.IsEnabled=false;
+            try
+            {
+                if (BundledStreamHost.Running)
+                {
+                    BundledStreamHost.Stop();
+                    feedback.Text="内置 Sunshine 已停止。";
+                }
+                else
+                {
+                    feedback.Text="正在准备并启动内置 Sunshine…";
+                    string path=await bundled.PrepareAsync(BundledStreaming.Host,token);
+                    await BundledStreamHost.StartAsync(path,token);
+                    feedback.Text="内置 Sunshine 已启动。点「管理与 PIN」完成首次设置。";
+                }
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or Win32Exception or InvalidOperationException)
+            { feedback.Text=ex.Message; }
+            finally { if (!token.IsCancellationRequested) { form.IsEnabled=true; Refresh(); } }
+        });
+        admin=Add(row,"管理与 PIN",()=>
+        {
+            if (!BundledStreamHost.Running) { Refresh(); feedback.Text="请先启动内置 Sunshine。"; return; }
+            try
+            {
+                using var browser=Process.Start(new ProcessStartInfo("https://localhost:47990") { UseShellExecute=true });
+            }
+            catch (Win32Exception) { feedback.Text="无法打开浏览器。请在本机打开 https://localhost:47990。"; }
+        });
+        Refresh();
     }
 
     private async Task LaunchAsync(bool pair)
@@ -163,33 +241,34 @@ internal sealed class MoonlightWindow
             address.Focus();
             return;
         }
-        string? path=ClientPath();
-        if (Adaptive && (path is null || !MoonlightStream.IsAdaptiveClient(path)))
-        {
-            UpdateClient();
-            feedback.Text="自适应需要 Foundation Sunshine 和 Moonlight V+。请选择 V+ 的 Moonlight.exe；标准 Moonlight 可用其它档位。";
-            return;
-        }
-        if (path is null)
-        {
-            UpdateClient();
-            feedback.Text="请安装 Moonlight PC 6.2 或更新版，或选择便携版的 Moonlight.exe。";
-            return;
-        }
-        if (Adaptive && !pair && !MoonlightStream.AdaptiveEnabled(path))
-        {
-            feedback.Text="首次使用请打开 Moonlight V+，在「基础设置」开启「自动调节码率（ABR）」，再回来开始串流。";
-            return;
-        }
-        var preset=(MoonlightQuality)quality.SelectedValue;
-        bool overlay=statistics.IsChecked==true;
         var closing=lifetime.Token;
-        using var timeout=CancellationTokenSource.CreateLinkedTokenSource(closing);
-        timeout.CancelAfter(TimeSpan.FromSeconds(4));
         form.IsEnabled=false;
-        feedback.Text="正在检查 Sunshine 的 IPv6 控制端口…";
         try
         {
+            string? path=await PrepareClientAsync(closing);
+            if (closing.IsCancellationRequested) return;
+            if (Adaptive && (path is null || !MoonlightStream.IsAdaptiveClient(path)))
+            {
+                UpdateClient();
+                feedback.Text="自适应需要 Foundation Sunshine 和 Moonlight V+。可以用内置客户端，或选择自己安装的 V+。";
+                return;
+            }
+            if (path is null)
+            {
+                UpdateClient();
+                feedback.Text="未找到 Moonlight。请选择已有安装的 Moonlight.exe，或使用完整的 CampusLink 安装包。";
+                return;
+            }
+            if (Adaptive && !pair && !MoonlightStream.AdaptiveEnabled(path))
+            {
+                feedback.Text="请打开 Moonlight V+，在「基础设置」开启「自动调节码率（ABR）」，再回来开始串流。";
+                return;
+            }
+            var preset=(MoonlightQuality)quality.SelectedValue;
+            bool overlay=statistics.IsChecked==true;
+            using var timeout=CancellationTokenSource.CreateLinkedTokenSource(closing);
+            timeout.CancelAfter(TimeSpan.FromSeconds(4));
+            feedback.Text="正在检查 Sunshine 的 IPv6 控制端口…";
             IPAddress? ip=await target.ResolveAsync(timeout.Token);
             if (ip is null)
             {
@@ -211,6 +290,8 @@ internal sealed class MoonlightWindow
         }
         catch (Win32Exception)
         { feedback.Text="无法启动 Moonlight。请确认程序可运行，或重新选择 Moonlight.exe。"; }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
+        { feedback.Text=ex.Message; }
         finally { if (!closing.IsCancellationRequested) form.IsEnabled=true; }
     }
 

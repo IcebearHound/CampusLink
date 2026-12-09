@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
@@ -15,6 +16,65 @@ using CampusLink.App;
 
 internal static class MoonlightProbe
 {
+    internal static async Task CheckBundleAsync(string portableZip,string? preview,CancellationToken token)
+    {
+        string temporary=Path.GetFullPath(Path.GetTempPath());
+        string root=Directory.CreateTempSubdirectory("CampusLink-Bundle-").FullName;
+        try
+        {
+            string app=Path.Combine(root,"app"), profile=Path.Combine(root,"profile");
+            Directory.CreateDirectory(Path.Combine(app,"StreamComponents"));
+            using (var package=ZipFile.OpenRead(portableZip))
+            {
+                foreach (var component in new[] { BundledStreaming.Host,BundledStreaming.Client })
+                {
+                    var entry=package.GetEntry("StreamComponents/"+component.Archive)
+                        ?? throw new IOException("Missing bundled "+component.Archive);
+                    entry.ExtractToFile(Path.Combine(app,"StreamComponents",component.Archive));
+                }
+                Check(package.GetEntry("docs/licenses/Streaming-Components.md") is not null &&
+                    package.GetEntry("docs/licenses/Moonlight-VPlus-GPL-3.0.txt") is not null,"Missing third-party license or source notice.");
+            }
+            var bundle=new BundledStreaming(profile,app);
+            string client=await bundle.PrepareAsync(BundledStreaming.Client,token);
+            string host=await bundle.PrepareAsync(BundledStreaming.Host,token);
+            Check(MoonlightStream.IsAdaptiveClient(client) && MoonlightStream.AdaptiveEnabled(client),
+                "Bundled Moonlight V+ is not ready for automatic bitrate.");
+            string conf=Path.Combine(Path.GetDirectoryName(host)!,"config","sunshine.conf");
+            string text=File.ReadAllText(conf);
+            Check(new[] { "address_family = both","upnp = disabled","origin_web_ui_allowed = pc",
+                    "lan_encryption_mode = 2","wan_encryption_mode = 2" }.All(text.Contains),
+                "Bundled host is missing IPv6 listener or protection defaults.");
+            string ini=Path.Combine(Path.GetDirectoryName(client)!,"Moonlight Game Streaming Project","Moonlight.ini");
+            File.WriteAllText(ini,"[General]\nsunshineabr=false\n");
+            File.AppendAllText(conf,"\nsunshine_name = Preserved\n");
+            Check(client==await bundle.PrepareAsync(BundledStreaming.Client,token) &&
+                !MoonlightStream.AdaptiveEnabled(client),"The component reinstated ABR over a saved preference.");
+            Check(host==await bundle.PrepareAsync(BundledStreaming.Host,token) &&
+                File.ReadAllText(conf).Contains("sunshine_name = Preserved",StringComparison.Ordinal),
+                "The component discarded an edited host configuration.");
+            var window=new MoonlightWindow(null,profile,app).Window;
+            var content=(ScrollViewer)window.Content;
+            content.Measure(new Size(525,525));
+            content.Arrange(new Rect(0,0,525,525));
+            content.UpdateLayout();
+            var local=Descendants<Expander>(content).Single(x=>Equals(x.Header,"本机作为被控端"));
+            local.IsExpanded=true;
+            content.UpdateLayout();
+            Check(Descendants<TextBlock>(content).Any(x=>x.Text=="内置 Moonlight V+") &&
+                Descendants<Button>(content).Any(x=>Equals(x.Content,"启动内置 Sunshine")),
+                "The bundled client and host were not offered without separate installation.");
+            if (preview is not null) await CaptureAsync(window,preview);
+            window.Close();
+            Console.WriteLine("PASS Windows ZIP supplies both runtime archives, ABR defaults, protected host defaults, and retained local preferences");
+        }
+        finally
+        {
+            if (Path.GetDirectoryName(Path.GetFullPath(root))==Path.TrimEndingDirectorySeparator(temporary) && Directory.Exists(root))
+                Directory.Delete(root,true);
+        }
+    }
+
     internal static async Task RunAsync(string? preview,CancellationToken token)
     {
         foreach (string value in new[] { "192.0.2.4","192.0.2.4:47989","[::ffff:192.0.2.4]","::192.0.2.4",
@@ -83,23 +143,27 @@ internal static class MoonlightProbe
         {
             var input=Descendants<TextBox>(root).Single(x=>AutomationProperties.GetName(x)=="Sunshine 主机");
             input.Text="desktop.example.net";
-            window.WindowStartupLocation=WindowStartupLocation.Manual;
-            window.Left=-32000;
-            window.Top=-32000;
-            window.ShowActivated=false;
-            window.Show();
-            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
-            root.UpdateLayout();
-            var image=new RenderTargetBitmap((int)Math.Ceiling(window.ActualWidth),(int)Math.Ceiling(window.ActualHeight),
-                96,96,PixelFormats.Pbgra32);
-            image.Render(window);
-            var png=new PngBitmapEncoder();
-            png.Frames.Add(BitmapFrame.Create(image));
-            using var file=File.Create(preview);
-            png.Save(file);
+            await CaptureAsync(window,preview);
         }
         window.Close();
         Console.WriteLine("PASS IPv6-only control hop, Moonlight handoff, V+ ABR opt-in and default adaptive mode");
+    }
+
+    private static async Task CaptureAsync(Window window,string preview)
+    {
+        window.WindowStartupLocation=WindowStartupLocation.Manual;
+        window.Left=-32000;
+        window.Top=-32000;
+        window.ShowActivated=false;
+        window.Show();
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        window.UpdateLayout();
+        var image=new RenderTargetBitmap((int)Math.Ceiling(window.ActualWidth),(int)Math.Ceiling(window.ActualHeight),96,96,PixelFormats.Pbgra32);
+        image.Render(window);
+        var png=new PngBitmapEncoder();
+        png.Frames.Add(BitmapFrame.Create(image));
+        using var file=File.Create(preview);
+        png.Save(file);
     }
 
     private static void CheckAdaptiveSettings()
