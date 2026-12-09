@@ -55,7 +55,9 @@ internal sealed partial class RemoteDesktop : IDisposable
         public HwndSource? Source;
         public bool Hotkey, Control;
         public string? VerifiedKey, AutomaticMailbox;
-        public long LastProbe, LastWorkspaceRequest;
+        public long LastWorkspaceRequest;
+        public DesktopLinkMonitor? Link;
+        public bool PeerReportsQueue;
         public bool Workspace, Clipboard, FeaturesReceived;
     }
 
@@ -171,17 +173,26 @@ internal sealed partial class RemoteDesktop : IDisposable
             while (await timer.WaitForNextTickAsync(ct))
             {
                 if (session!=s || EndIfExpired(s)) return;
-                if (s.Phase is Phase.Approval or Phase.Requesting || s.Peer.Wire.BufferedBytes >= 384 * 1024) continue;
-                if (Send(s,DesktopMessage.Pulse) && s.Phase==Phase.Viewing)
-                {
-                    s.LastProbe=Stopwatch.GetTimestamp();
-                    var probe=new byte[8];
-                    BinaryPrimitives.WriteInt64LittleEndian(probe,s.LastProbe);
-                    TrySend(s.Peer,s.Id,DesktopMessage.Probe,probe);
-                }
+                if (s.Phase is Phase.Approval or Phase.Requesting) continue;
+                int queued=s.Peer.Wire.BufferedBytes;
+                const int pauseAt=384*1024;
+                if (queued<pauseAt && !Send(s,DesktopMessage.Pulse)) return;
+                if (s.Link is { } link) UpdateLink(s,link,queued,queued<pauseAt);
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+    }
+
+    private static void UpdateLink(Session s,DesktopLinkMonitor link,int queued,bool canProbe)
+    {
+        link.Tick(queued);
+        if (canProbe)
+        {
+            Span<byte> body=stackalloc byte[sizeof(long)+1];
+            int size=link.StartProbe(body,s.PeerReportsQueue);
+            if (size>0 && !TrySend(s.Peer,s.Id,DesktopMessage.Probe,body[..size])) link.CancelProbe();
+        }
+        s.Viewer?.UpdateLink(link.Snapshot());
     }
 
     // A retry or incoming request can run before the watchdog's next dispatcher tick.
@@ -429,6 +440,7 @@ internal sealed partial class RemoteDesktop : IDisposable
             s.Control=body.Span[0]==1;
             Interlocked.Exchange(ref s.LastHeard,clock.GetTimestamp());
             s.Phase=Phase.Viewing;
+            s.Link=new();
             s.Clipboard=s.Peer.Clipboard is not null;
             if (s.Clipboard) SetClipboardSession(s,true);
             s.Viewer?.Accepted(s.Control,s.Peer.Wire.SupportsTextInput);
@@ -440,11 +452,14 @@ internal sealed partial class RemoteDesktop : IDisposable
             s.Stream?.SetViewerAwake(awake);
             if (!awake) s.Input?.Release();
         }
-        else if (kind==DesktopMessage.Probe && s.Phase==Phase.Hosting && body.Length==8)
-            TrySend(s.Peer,s.Id,DesktopMessage.ProbeReply,body.Span);
-        else if (kind==DesktopMessage.ProbeReply && s.Phase==Phase.Viewing && body.Length==8 &&
-            BinaryPrimitives.ReadInt64LittleEndian(body.Span)==s.LastProbe && s.LastProbe!=0)
-            s.Viewer?.UpdateLatency(Stopwatch.GetElapsedTime(s.LastProbe).TotalMilliseconds);
+        else if (kind==DesktopMessage.Probe && s.Phase==Phase.Hosting)
+        {
+            Span<byte> reply=stackalloc byte[sizeof(long)+sizeof(int)];
+            int size=DesktopLinkMonitor.WriteReply(body.Span,s.Peer.Wire.BufferedBytes,reply);
+            if (size>0) TrySend(s.Peer,s.Id,DesktopMessage.ProbeReply,reply[..size]);
+        }
+        else if (kind==DesktopMessage.ProbeReply && s.Link is { } link && link.ReceiveReply(body.Span))
+            s.Viewer?.UpdateLink(link.Snapshot());
         else if (FeatureSignal(s,kind,body)) return;
         else if (kind==DesktopMessage.Decline && s.Phase==Phase.Requesting)
         {
@@ -639,7 +654,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         s.Clipboard=clipboard && s.Peer.Clipboard is not null;
         if (s.Clipboard || s.AutomaticMailbox is not null) SetClipboardSession(s,true);
         TrySend(s.Peer,s.Id,DesktopMessage.Features,[(byte)((s.Clipboard ? 1 : 0) | (s.Workspace ? 2 : 0) |
-            (wakeLogin ? 4 : 0) | (s.AutomaticMailbox is null ? 8 : 0))]);
+            (wakeLogin ? 4 : 0) | (s.AutomaticMailbox is null ? 8 : 0) | DesktopLinkMonitor.QueueFeature)]);
         if (remember && s.VerifiedKey is { } trustedKey)
         {
             try

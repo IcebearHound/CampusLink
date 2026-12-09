@@ -22,8 +22,17 @@ internal sealed class DesktopViewer : Window
     private readonly MenuItem full, close, textAction, fileAction, clipboardAction, monitorAction;
     private readonly TextBlock stats = new(), filesState = new() { TextWrapping=TextWrapping.Wrap };
     private readonly StackPanel monitor = new() { Orientation=Orientation.Horizontal };
+    private readonly TextBlock signalDetails = new() { LineHeight=19 };
     private readonly StackPanel signal = new() { Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Center,Background=Brushes.Transparent };
     private readonly Border[] signalBars = new Border[4];
+    private static readonly Brush[] SignalColors=
+    [
+        SignalBrush(0xA4,0xB1,0xC3), // 未测得
+        SignalBrush(0xFB,0x71,0x85), // 红
+        SignalBrush(0xFB,0x92,0x3C), // 橙
+        SignalBrush(0xFA,0xCC,0x15), // 黄
+        SignalBrush(0x4A,0xDE,0x80)  // 绿
+    ];
     private readonly Border fileDock;
     private readonly Border fullscreenChrome;
     private readonly Button fileUp, takeFile;
@@ -31,8 +40,7 @@ internal sealed class DesktopViewer : Window
     private readonly Action<string> listFiles, getFile;
     private readonly Action<bool> syncClipboard;
     private string folder="", pending="正在联系对方电脑…";
-    private double? measuredLatency, measuredFps;
-    private long lastLatency;
+    private double? measuredFps;
     private bool clipboardAvailable, clipboardOn, workspaceAvailable, monitorVisible=true;
     private readonly TextBox textInput = new() { MaxLength=DesktopText.MaxCharacters, FontSize=16, MinWidth=100 };
     private readonly DockPanel textPanel = new() { Margin=new(12,0,12,59),Visibility=Visibility.Collapsed,
@@ -196,12 +204,13 @@ internal sealed class DesktopViewer : Window
         for (int i=0;i<signalBars.Length;i++)
         {
             var bar=new Border { Width=3,Height=4+i*3,Margin=new(0,0,2,0),
-                VerticalAlignment=VerticalAlignment.Bottom,CornerRadius=new(1),Background=Brushes.WhiteSmoke };
+                VerticalAlignment=VerticalAlignment.Bottom,CornerRadius=new(1) };
             signalBars[i]=bar;
             signal.Children.Add(bar);
         }
         signal.Visibility=Visibility.Collapsed;
         signal.Margin=new(8,0,1,0);
+        signal.ToolTip=signalDetails;
         monitor.Children.Add(signal);
         monitor.Children.Add(stats);
         var hudRow=new StackPanel { Orientation=Orientation.Horizontal };
@@ -213,6 +222,7 @@ internal sealed class DesktopViewer : Window
         viewport.Children.Add(textPanel);
         viewport.Children.Add(hud);
         root.Children.Add(viewport);
+        UpdateLink(default);
         RenderHud();
         var minimizeFullscreen=FullscreenButton("minimize","最小化");
         minimizeFullscreen.Command=SystemCommands.MinimizeWindowCommand;
@@ -240,8 +250,6 @@ internal sealed class DesktopViewer : Window
         activity=new(DispatcherPriority.Background,Dispatcher) {Interval=TimeSpan.FromMilliseconds(400)};
         activity.Tick+=(_,_) =>
         {
-            if (lastLatency!=0 && Stopwatch.GetElapsedTime(lastLatency).TotalSeconds>4)
-            { lastLatency=0; measuredLatency=null; RenderHud(); }
             if (lastFrame==0 || Stopwatch.GetElapsedTime(lastFrame).TotalMilliseconds<1200 || bitmap is null) return;
             lastFrame=0;
             measuredFps=null;
@@ -431,21 +439,36 @@ internal sealed class DesktopViewer : Window
         RenderHud();
     }
 
-    internal void UpdateLatency(double milliseconds)
+    internal void UpdateLink(DesktopLinkQuality link)
     {
-        measuredLatency=milliseconds;
-        lastLatency=Stopwatch.GetTimestamp();
-        RenderHud();
+        int bars=link.Bars;
+        string state=bars switch { 4=>"稳定",3=>"一般",2=>"不稳",1=>"较差",_=>"暂无数据" };
+        string title=$"网络质量：{state}（{bars} 格）";
+        string timing=$"往返延迟：{Millis(link.LatencyMs)}　抖动：{Millis(link.JitterMs)}";
+        string timeouts=link.ProbeCount>0 ? $"{link.TimeoutCount}/{link.ProbeCount}" : "—";
+        string queue=$"发送排队（近 3 秒采样峰值）：本机 {Size(link.ViewerQueueBytes)} · 对方 {Size(link.HostQueueBytes)}";
+        signalDetails.Text=$"{title}\n{timing}\n探测超时（近 8 秒）：{timeouts}\n{queue}";
+        AutomationProperties.SetName(signal,$"{title}，{timing}，探测超时：{timeouts}，{queue}");
+        for (int i=0;i<signalBars.Length;i++)
+        {
+            bool lit=i<bars;
+            signalBars[i].Background=SignalColors[lit ? bars : 0];
+            signalBars[i].Opacity=lit ? 1 : .34;
+        }
+
+        static string Millis(double? value) => value is { } ms ? $"{ms:F0} ms" : "—";
+        static string Size(int? value) => value is { } bytes ? $"{bytes/1024d:F0} KiB" : "—";
+    }
+
+    private static Brush SignalBrush(byte red,byte green,byte blue)
+    {
+        var brush=new SolidColorBrush(Color.FromRgb(red,green,blue));
+        brush.Freeze();
+        return brush;
     }
 
     private void RenderHud()
     {
-        int quality=measuredLatency switch { <=60=>4, <=120=>3, <=250=>2, >250=>1, _=>0 };
-        string network=quality switch { 4=>"延迟低",3=>"延迟适中",2=>"有明显延迟",1=>"延迟较高",_=>"正在测速" };
-        string description=measuredLatency is { } ms ? $"网络质量：{network}（往返延迟 {ms:F0} ms）" : "网络质量：暂无延迟数据";
-        signal.ToolTip=description;
-        AutomationProperties.SetName(signal,description);
-        for (int i=0;i<signalBars.Length;i++) signalBars[i].Opacity=i<quality ? 1 : .25;
         if (control && DisplayAwake is null)
         {
             stats.Text="无法检测本机显示状态 · 键鼠已暂停";
