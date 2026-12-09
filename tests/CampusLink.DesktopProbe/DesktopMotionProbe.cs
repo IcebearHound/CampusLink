@@ -20,6 +20,25 @@ using Forms = System.Windows.Forms;
 
 internal static class DesktopMotionProbe
 {
+    internal static async Task VerifyCodecsAsync(CancellationToken ct)
+    {
+        var temp=Directory.CreateTempSubdirectory("campuslink-codec-loopback-");
+        try
+        {
+            int tick=0;
+            var result=await Measure(new(0,0,1920,1072),temp.FullName,0,0,DesktopVideoFormats.All,ct,
+                draw:capture =>
+                {
+                    var pixels=MemoryMarshal.Cast<byte,uint>(capture.Pixels);
+                    tick++;
+                    for (int i=0;i<pixels.Length;i+=512)
+                        pixels.Slice(i,Math.Min(512,pixels.Length-i)).Fill((uint)(((i/512+tick*3)%47)*0x050403));
+                });
+            Console.WriteLine($"PASS live synthetic capture through WebRTC; negotiated and decoded each codec | {result}");
+        }
+        finally { temp.Delete(); }
+    }
+
     internal static async Task RunAsync(CancellationToken ct,DesktopVideoFormats video)
     {
         var display=Forms.Screen.PrimaryScreen?.Bounds ?? throw new IOException("The motion probe requires an active monitor.");
@@ -70,7 +89,8 @@ internal static class DesktopMotionProbe
         finally { CompositionTarget.Rendering-=Animate; fixture.Close(); temp.Delete(); }
     }
 
-    private static async Task<string> Measure(Drawing.Rectangle area,string root,int delay,int mbps,DesktopVideoFormats video,CancellationToken token)
+    private static async Task<string> Measure(Drawing.Rectangle area,string root,int delay,int mbps,DesktopVideoFormats video,CancellationToken token,
+        Action<DesktopCapture>? draw=null)
     {
         using var local=new BrowserRtc(true,useStun:false,desktopEnabled:true,desktopVideo:video);
         using var remote=new BrowserRtc(false,useStun:false,desktopEnabled:true,desktopVideo:video);
@@ -82,6 +102,7 @@ internal static class DesktopMotionProbe
         var host=a.Desktop ?? throw new IOException("Desktop channel unavailable.");
         var viewer=b.Desktop ?? throw new IOException("Desktop channel unavailable.");
         await Task.WhenAll(host.WaitReadyAsync(token),viewer.WaitReadyAsync(token));
+        if (host.RemoteVideo!=video || viewer.RemoteVideo!=video) throw new IOException("Desktop codec negotiation lost capabilities.");
 
         using var lifetime=CancellationTokenSource.CreateLinkedTokenSource(token);
         lifetime.CancelAfter(TimeSpan.FromSeconds(7.5));
@@ -92,7 +113,7 @@ internal static class DesktopMotionProbe
         var id=Guid.NewGuid();
         var painted=Channel.CreateUnbounded<(int Sequence,long Due)>();
         var start=Stopwatch.GetTimestamp();
-        var capture=Task.Factory.StartNew(()=>stream.Run(area,host,id,ct),CancellationToken.None,
+        var capture=Task.Factory.StartNew(()=>stream.Run(area,host,id,ct,draw),CancellationToken.None,
             TaskCreationOptions.LongRunning,TaskScheduler.Default);
         var feedback=Task.Run(async ()=>{
             await foreach (var update in painted.Reader.ReadAllAsync(ct))
@@ -110,6 +131,7 @@ internal static class DesktopMotionProbe
         var reader=new DesktopFrameReader();
         var widths=new Dictionary<(DesktopPixels Format,int Width),int>();
         var times=new List<long>();
+        var deliveredFormats=DesktopVideoFormats.None;
         long bytes=0,transmitUntil=start;
         try
         {
@@ -121,6 +143,7 @@ internal static class DesktopMotionProbe
                 if (type!=DesktopMessage.Pixels || reader.Read(content.Span) is not { } frame) continue;
                 if (DesktopVideoEncoder.Flag(frame.Format)!=DesktopVideoFormats.None) bounds.Check(frame);
                 bool drawn=Decode(frame,decoder);
+                if (drawn) deliveredFormats|=DesktopVideoEncoder.Flag(frame.Format);
                 var now=Stopwatch.GetTimestamp();
                 long delivered=now;
                 if (mbps>0)
@@ -147,6 +170,8 @@ internal static class DesktopMotionProbe
             try { await Task.WhenAll(capture,replies,feedback); }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         }
+        if (draw is not null && deliveredFormats!=video)
+            throw new IOException($"Automatic selection sent {deliveredFormats}; expected trials for {video}.");
         if (times.Count<5) throw new IOException("Motion capture produced too few frames.");
         double seconds=Stopwatch.GetElapsedTime(times[0],times.Last()).TotalSeconds;
         var gaps=times.Zip(times.Skip(1),(left,right)=>Stopwatch.GetElapsedTime(left,right).TotalMilliseconds).Order().ToArray();

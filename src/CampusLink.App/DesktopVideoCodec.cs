@@ -7,11 +7,12 @@ using Keys = Vortice.MediaFoundation.MediaTypeAttributeKeys;
 
 namespace CampusLink.App;
 
-/// <summary>Low-latency AV1 and H.264 Media Foundation transforms, with no B-frame reordering.</summary>
+/// <summary>Low-latency Media Foundation transforms, with no B-frame reordering.</summary>
 internal sealed class DesktopVideoCodec : IDisposable
 {
     private static readonly Lazy<bool> MediaFoundation=new(()=>MFStartup(false).Success);
     private static readonly Guid Av1=new("31305641-0000-0010-8000-00aa00389b71");
+    private static readonly Guid Hevc=new("43564548-0000-0010-8000-00aa00389b71");
     private static readonly Guid EncoderId=new("6ca50344-051a-4ded-9779-a43305165e35");
     private static readonly Guid DecoderId=new("62ce7e72-4c71-4d20-b15d-452831a87d9d");
     private static readonly Guid ColorConverterId=new("98230571-0087-4204-b020-3282538e57d3");
@@ -35,12 +36,17 @@ internal sealed class DesktopVideoCodec : IDisposable
     private byte[]? decoderScratch;
     private int YuvBytes=>width*height*3/2;
 
-    internal DesktopVideoCodec(int width,int height,bool encode,int bitsPerSecond=8_000_000,int fps=60,bool hardware=false,bool av1=false)
+    internal DesktopVideoCodec(int width,int height,bool encode,int bitsPerSecond=8_000_000,int fps=60,bool hardware=false,
+        DesktopPixels format=DesktopPixels.H264)
     {
         if (!MediaFoundation.Value) throw new IOException("Windows 媒体组件不可用。");
         this.width=width; this.height=height; rgbBytes=width*height*4; duration=10_000_000/fps;
-        var subtype=av1 ? Av1 : VideoFormatGuids.H264;
-        codec=encode && hardware || av1 ? OpenTransform(subtype,encode) : Create(encode ? EncoderId : DecoderId);
+        var subtype=format switch
+        {
+            DesktopPixels.Av1=>Av1, DesktopPixels.Hevc=>Hevc, DesktopPixels.H264=>VideoFormatGuids.H264,
+            _=>throw new ArgumentOutOfRangeException(nameof(format))
+        };
+        codec=encode && hardware || format!=DesktopPixels.H264 ? OpenTransform(subtype,encode) : Create(encode ? EncoderId : DecoderId);
         try { converter=Create(ColorConverterId); }
         catch { codec.Dispose(); throw; }
         try
@@ -59,7 +65,8 @@ internal sealed class DesktopVideoCodec : IDisposable
             if (encode)
             {
                 compressed.Set(Keys.AvgBitrate,(uint)bitsPerSecond);
-                if (!av1) compressed.Set(Keys.Mpeg2Profile,77u);
+                if (format==DesktopPixels.H264) compressed.Set(Keys.Mpeg2Profile,77u);
+                if (format==DesktopPixels.Hevc) compressed.Set(Keys.Mpeg2Profile,1u); // Main, 8-bit 4:2:0
                 SetCodecValue(RateControl,0);
                 SetCodecValue(ZeroBFrames,0);
                 SetCodecValue(GopSize,(uint)(fps*2));
@@ -68,6 +75,7 @@ internal sealed class DesktopVideoCodec : IDisposable
             }
             else
             {
+                if (format==DesktopPixels.Hevc) compressed.Set(Keys.Mpeg2Profile,1u);
                 codec.SetInputType(0,compressed,0);
                 SelectDecoderOutput();
             }
@@ -99,8 +107,11 @@ internal sealed class DesktopVideoCodec : IDisposable
         finally { buffer.Unlock(); }
     }
 
-    internal bool Decode(ReadOnlySpan<byte> bytes,Span<byte> output)
+    internal bool Decode(ReadOnlySpan<byte> bytes,Span<byte> output) => Decode(bytes,output,out _,false);
+
+    internal bool Decode(ReadOnlySpan<byte> bytes,Span<byte> output,out long presentationTime,bool readTime=true)
     {
+        presentationTime=0;
         using var input=MakeSample(bytes,timestamp,duration);
         timestamp+=duration;
         WaitFor(MediaEventTypes.TransformNeedInput);
@@ -108,6 +119,7 @@ internal sealed class DesktopVideoCodec : IDisposable
         WaitFor(MediaEventTypes.TransformHaveOutput);
         using var yuv=Read(codec,YuvBytes,SelectDecoderOutput);
         if (yuv is null) return false;
+        if (readTime) presentationTime=yuv.SampleTime;
         IMFSample? linear=null;
         try
         {
@@ -175,14 +187,14 @@ internal sealed class DesktopVideoCodec : IDisposable
 
     private static DesktopVideoFormats ProbeReceivers()
     {
-        try { using var decoder=new DesktopVideoCodec(1280,720,false); }
-        catch (Exception ex) when (Unavailable(ex)) { return DesktopVideoFormats.None; }
-        try
+        var result=DesktopVideoFormats.None;
+        foreach (var (format,flag) in new[] {(DesktopPixels.H264,DesktopVideoFormats.H264),
+            (DesktopPixels.Av1,DesktopVideoFormats.Av1),(DesktopPixels.Hevc,DesktopVideoFormats.Hevc)})
         {
-            using var decoder=new DesktopVideoCodec(1280,720,false,av1:true);
-            return DesktopVideoFormats.H264|DesktopVideoFormats.Av1;
+            try { using var decoder=new DesktopVideoCodec(1280,720,false,format:format); result|=flag; }
+            catch (Exception ex) when (Unavailable(ex)) { }
         }
-        catch (Exception ex) when (Unavailable(ex)) { return DesktopVideoFormats.H264; }
+        return result;
     }
 
     internal static bool Unavailable(Exception ex)=>
