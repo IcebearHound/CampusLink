@@ -17,13 +17,14 @@ internal sealed partial class BrowserWorkspace
         content.Children.Add(empty);
         var actions=Actions(content);
         Button rename=null!, delete=null!;
+        DialogButton(actions,"新建","plus",()=>{ var group=NewGroup(); Render([group]); });
         rename=DialogButton(actions,"重命名","edit",()=>{
             if (Selection() is [var group] && RenameGroup(group,window)) Render([group]);
         });
         delete=DialogButton(actions,"删除所选","trash",()=>{
             if (DeleteGroups(Selection(),window)) Render([]);
         });
-        DialogButton(actions,"新建","plus",()=>{ var group=NewGroup(); Render([group]); });
+        delete.SetResourceReference(FrameworkElement.StyleProperty, "Caution");
         DialogButton(actions,"完成","check",window.Close,true).IsCancel=true;
         list.SelectionChanged+=(_,_)=>Update();
         Render(room is { } group ? [group] : []);
@@ -76,7 +77,7 @@ internal sealed partial class BrowserWorkspace
     {
         if (groups.Length==0 || !PopupWindow.Confirm(owner,
             groups.Length==1 ? "删除「"+groups[0].Name+"」？" : $"删除所选的 {groups.Length} 个设备组？",
-            "这些组的连接和邀请会结束，已保存的文件不受影响。","删除")) return false;
+            "这些组的连接和邀请会结束，已保存的文件不受影响。","删除","trash")) return false;
         foreach (var group in groups) LeaveRoom(group);
         return true;
     }

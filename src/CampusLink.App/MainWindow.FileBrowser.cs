@@ -141,7 +141,7 @@ public partial class MainWindow
         var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         DockPanel.SetDock(actions, Dock.Right);
         row.Children.Add(actions);
-        var locate = BrowseButton("定位", null, () => UseBrowsedFile(entry));
+        var locate = BrowseButton("定位", "external", () => UseBrowsedFile(entry));
         AutomationProperties.SetName(locate, "在资源管理器中显示 " + entry.Name);
         locate.ToolTip = "在资源管理器中显示";
         actions.Children.Add(locate);

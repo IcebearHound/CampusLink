@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Text.Json;
 using System.Windows.Automation;
+using CampusLink.UI;
 
 namespace CampusLink.App;
 
@@ -46,7 +47,7 @@ internal sealed class RemoteAccessSettings
         Note(streaming,"已配对设备优先用工作台的「新版远程桌面」。自备 Sunshine 主机可在这里手动填写地址。");
         var streamActions=new WrapPanel { Margin=new(0,7,0,0) };
         streaming.Children.Add(streamActions);
-        Add(streamActions,"IPv6 串流…",()=>new MoonlightWindow(window,profileRoot).Window.ShowDialog());
+        Add(streamActions,"IPv6 串流…","monitor",()=>new MoonlightWindow(window,profileRoot).Window.ShowDialog());
         var manual=new StackPanel {Margin=new(0,7,0,0)};
         body.Children.Add(new Expander {Header="高级 · 手动配置",Content=manual,Margin=new(0,14,0,18)});
         body=manual;
@@ -60,12 +61,12 @@ internal sealed class RemoteAccessSettings
         body.Children.Add(status);
         var actions=new WrapPanel { Margin=new(0,7,0,16) };
         body.Children.Add(actions);
-        var wakeAction=Add(actions,"唤醒",Wake,"Primary");
+        var wakeAction=Add(actions,"唤醒","enter",Wake,"Primary");
         manualLogin.Checked+=(_,_)=>wakeAction.Content="唤醒并登录";
         manualLogin.Unchecked+=(_,_)=>wakeAction.Content="唤醒";
-        Add(actions,"保存",SaveComputer);
-        Add(actions,"新增",()=> { saved.SelectedIndex=-1; name.Clear(); host.Clear(); mac.Clear(); name.Focus(); },"Quiet");
-        Add(actions,"移除",RemoveComputer,"Quiet");
+        Add(actions,"保存","check",SaveComputer);
+        Add(actions,"新增","plus",()=> { saved.SelectedIndex=-1; name.Clear(); host.Clear(); mac.Clear(); name.Focus(); },"Quiet");
+        Add(actions,"移除","trash",RemoveComputer,"Caution");
         body=(StackPanel)scroll.Content;
         body.Children.Add(MainWindow.CardHeading("已授权的屏幕和键鼠","check"));
         Note(body,"在远程请求中可授权指定屏幕和键鼠权限。已配对设备的主屏幕免确认（仅观看）可在「设备」中随时关闭。");
@@ -103,11 +104,11 @@ internal sealed class RemoteAccessSettings
         root.Children.Add(detail);
         var row=new WrapPanel();
         root.Children.Add(row);
-        var connect=Add(row,"连接",()=>{
+        var connect=Add(row,"连接","link",()=>{
             if (devices.SelectedItem is RememberedDevice selected && reconnect is not null)
             { window.Close(); reconnect(selected); }
         },"Primary");
-        var wake=Add(row,"唤醒",async ()=>{
+        var wake=Add(row,"唤醒","enter",async ()=>{
             if (waking || devices.SelectedItem is not RememberedDevice selected) return;
             waking=true;
             try
@@ -155,6 +156,8 @@ internal sealed class RemoteAccessSettings
             {
                 var row=new DockPanel { Margin=new(0,6,0,0) };
                 var button=new Button { Content="取消信任" };
+                Glyph.SetIcon(button,"lock");
+                button.SetResourceReference(FrameworkElement.StyleProperty,"Caution");
                 AutomationProperties.SetName(button,"取消信任 "+grant.Name);
                 DockPanel.SetDock(button,Dock.Right);
                 row.Children.Add(button);
@@ -169,6 +172,8 @@ internal sealed class RemoteAccessSettings
             {
                 var row=new DockPanel { Margin=new(0,6,0,0) };
                 var button=new Button { Content="取消信任" };
+                Glyph.SetIcon(button,"lock");
+                button.SetResourceReference(FrameworkElement.StyleProperty,"Caution");
                 AutomationProperties.SetName(button,"取消新版远程桌面信任 "+grant.Name);
                 DockPanel.SetDock(button,Dock.Right);
                 row.Children.Add(button);
@@ -323,9 +328,10 @@ internal sealed class RemoteAccessSettings
         label.SetResourceReference(FrameworkElement.StyleProperty,"Low");
         root.Children.Add(label);
     }
-    private static Button Add(Panel root,string title,Action run,string? style=null)
+    private static Button Add(Panel root,string title,string icon,Action run,string? style=null)
     {
         var button=new Button { Content=title,Margin=new(0,0,6,4) };
+        Glyph.SetIcon(button,icon);
         if (style is not null) button.SetResourceReference(FrameworkElement.StyleProperty,style);
         button.Click+=(_,_)=>run();
         root.Children.Add(button);

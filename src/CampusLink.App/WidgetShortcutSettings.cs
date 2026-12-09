@@ -5,13 +5,7 @@ namespace CampusLink.App;
 public partial class MainWindow
 {
     private sealed record ShortcutChoice(int Value, string Label);
-    private void WidgetShortcutSettings(Panel outer)
-    {
-        var card = Card(outer, "小组件快捷键", "CampusLink 在托盘运行时也可使用。每项可单独更改或停用。");
-        AddWidgetShortcutRows(card);
-    }
-
-    private void AddWidgetShortcutRows(Panel card)
+    private void AddWidgetShortcutRows(Panel card, bool inSettings = false)
     {
         var modifiers = new ShortcutChoice[] { new(0, "停用"), new(3, "Ctrl + Alt"), new(6, "Ctrl + Shift"),
             new(5, "Alt + Shift"), new(7, "Ctrl + Alt + Shift") };
@@ -21,9 +15,12 @@ public partial class MainWindow
         foreach (var pin in new[] { false, true })
         {
             var title = pin ? "切换置顶" : "显示小组件";
-            Label(card, title);
-            var row = Actions(card);
-            row.Margin = new(0, 0, 0, 1);
+            var copy = inSettings
+                ? SettingsRow(card, pin ? "pin" : "keyboard", title, pin ? null : "CampusLink 在托盘运行时也可使用。").Copy
+                : card;
+            if (!inSettings) Label(copy, title);
+            var row = inSettings ? SettingsInlineActions(copy) : Actions(copy);
+            if (!inSettings) row.Margin = new(0, 0, 0, 1);
             var modifier = new ComboBox { ItemsSource = modifiers, DisplayMemberPath = nameof(ShortcutChoice.Label),
                 SelectedValuePath = nameof(ShortcutChoice.Value), MinWidth = 145, Margin = new(0, 0, 6, 4) };
             var key = new ComboBox { ItemsSource = keys, DisplayMemberPath = nameof(ShortcutChoice.Label),
@@ -32,7 +29,7 @@ public partial class MainWindow
             AutomationProperties.SetName(key, title + "按键");
             row.Children.Add(modifier); row.Children.Add(key);
             modifier.SelectionChanged += (_, _) => key.IsEnabled = modifier.SelectedValue is int value && value != 0;
-            var feedback = Label(card, "", 3);
+            var feedback = inSettings ? SettingsNote(copy, "") : Label(copy, "", 3);
             AutomationProperties.SetLiveSetting(feedback, AutomationLiveSetting.Polite);
             void Refresh()
             {
@@ -48,9 +45,9 @@ public partial class MainWindow
                 else feedback.Text = error + (Program.ShortcutActive(pin) ? " 原快捷键仍有效。" : "");
             }
             var apply = Action(row, "应用", () =>
-                Apply(modifier.SelectedValue is int mod && mod != 0 && key.SelectedValue is int vk ? new(mod, vk) : null));
+                Apply(modifier.SelectedValue is int mod && mod != 0 && key.SelectedValue is int vk ? new(mod, vk) : null), icon: "check");
             AutomationProperties.SetName(apply, "应用" + title + "快捷键");
-            var reset = Action(row, "恢复默认", () => Apply(pin ? WidgetKey.PinDefault : WidgetKey.ShowDefault));
+            var reset = Action(row, "恢复默认", () => Apply(pin ? WidgetKey.PinDefault : WidgetKey.ShowDefault), icon: "rollback");
             AutomationProperties.SetName(reset, "恢复" + title + "默认快捷键");
             card.Loaded += (_, _) => Refresh();
         }

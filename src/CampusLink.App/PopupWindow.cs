@@ -36,10 +36,10 @@ internal sealed class PopupWindow : Window
 
     internal static void Notice(string title, string detail) => Message(null, title, detail, null);
 
-    internal static bool Confirm(Window? owner, string title, string detail, string action) =>
-        Message(owner, title, detail, action);
+    internal static bool Confirm(Window? owner, string title, string detail, string action, string? icon = null) =>
+        Message(owner, title, detail, action, icon);
 
-    private static bool Message(Window? owner, string title, string detail, string? action)
+    private static bool Message(Window? owner, string title, string detail, string? action, string? icon = null)
     {
         var window = new PopupWindow(title, 465, owner);
         var body = new DockPanel { Margin = new(22,8,22,20) };
@@ -50,12 +50,14 @@ internal sealed class PopupWindow : Window
         body.Children.Add(buttons);
 
         var dismiss = new Button { Content = action is null ? "确定" : "取消", IsDefault = true, IsCancel = true };
+        CampusLink.UI.Glyph.SetIcon(dismiss, action is null ? "check" : "close");
         dismiss.Click += (_, _) => window.DialogResult = false;
         buttons.Children.Add(dismiss);
         if (action is not null)
         {
             var accept = new Button { Content = action, Margin = new(8,0,0,0) };
             accept.SetResourceReference(StyleProperty, "Primary");
+            if (icon is not null) CampusLink.UI.Glyph.SetIcon(accept, icon);
             accept.Click += (_, _) => window.DialogResult = true;
             buttons.Children.Add(accept);
         }

@@ -8,50 +8,47 @@ public partial class MainWindow
     private Button? clearCache;
     private TextBlock? cacheFeedback;
 
-    private void CacheSettings(StackPanel outer)
+    private void CacheSettings(Panel outer)
     {
-        var card = Card(outer, "传输缓存", "文件缓存保存传输中的数据和兼容打包文件。已进共享工作区的文件不会被清理。", "folder");
-        var locations = TwoColumns(card);
+        var card = SettingsSection(outer, "传输缓存");
         foreach (bool clipboard in new[] { false, true })
         {
             var title = clipboard ? "剪贴板缓存区" : "文件缓存区";
-            var column = new StackPanel { Margin = new(0,5,12,4) };
-            locations.Children.Add(column);
-            Label(column,title).FontWeight = FontWeights.SemiBold;
-            var path = Label(column,cache.Root(clipboard),0);
-            path.ToolTip = path.Text;
-            var actions = Actions(column);
+            var row = SettingsRow(card, clipboard ? "clipboard" : "folder", title, null);
+            var path = SettingsPath(row.Copy, cache.Root(clipboard));
+            var actions = SettingsInlineActions(row.Copy);
             void Change(string? folder)
             {
                 try
                 {
-                    cache.Change(clipboard,folder);
-                    path.ToolTip = path.Text = cache.Root(clipboard);
+                    cache.Change(clipboard, folder);
+                    path.Text = cache.Root(clipboard);
                     cacheFeedback!.Text = "后续传输使用新位置；原缓存仍可清理。";
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
                 { cacheFeedback!.Text = "无法更改缓存位置：" + ex.Message; }
             }
-            Action(actions,"更改位置", () =>
+
+            AutomationProperties.SetName(SettingsAction(actions, "更改位置", "edit", () =>
             {
                 var picker = new OpenFolderDialog { Title = "选择" + title + "的上级文件夹",
                     InitialDirectory = Path.GetDirectoryName(cache.Root(clipboard)) };
                 if (picker.ShowDialog(this) == true) Change(picker.FolderName);
-            });
-            Action(actions,"打开", () => OpenDir(cache.Root(clipboard)));
-            Action(actions,"恢复默认", () => Change(null));
+            }), "更改" + title + "位置");
+            AutomationProperties.SetName(SettingsAction(actions, "打开", "external", () => OpenDir(cache.Root(clipboard))), "打开" + title);
+            AutomationProperties.SetName(SettingsAction(actions, "恢复默认", "rollback", () => Change(null)), "恢复" + title + "默认位置");
         }
 
-        Label(card, "定期清理");
+        var cleanup = SettingsRow(card, "clock", "定期清理", "在 CampusLink 启动和运行期间清理过期缓存；工作区文件不受影响。");
         int[] days = [0, 1, 7, 30];
         var retention = new ComboBox
         {
             ItemsSource = new[] { "关闭", "保留 1 天", "保留 7 天", "保留 30 天" },
-            SelectedIndex = Math.Max(0,Array.IndexOf(days,state.Options.CacheRetentionDays)),
-            MinWidth = 155, HorizontalAlignment = HorizontalAlignment.Left
+            SelectedIndex = Math.Max(0, Array.IndexOf(days, state.Options.CacheRetentionDays)),
+            MinWidth = 124
         };
-        AutomationProperties.SetName(retention,"定期清理");
-        card.Children.Add(retention);
+        AutomationProperties.SetName(retention, "定期清理");
+        cleanup.Controls.Children.Add(retention);
         retention.SelectionChanged += async (_, _) =>
         {
             if (retention.SelectedIndex < 0) return;
@@ -59,16 +56,17 @@ public partial class MainWindow
             state.Save();
             await CleanCacheAsync(manual:false);
         };
-        clearCache = Action(Actions(card), "一键清理缓存", async () =>
+        var manual = SettingsRow(card, "trash", "手动清理", "未另存的临时收件也会删除。重要文件请先另存。");
+        cacheFeedback = SettingsNote(manual.Copy, "", live: true);
+        clearCache = SettingsAction(manual.Controls, "一键清理缓存", "trash", async () =>
         {
             if (CacheInUse)
-            { cacheFeedback!.Text = "文件正在发送、保存或拖出，操作完成后可清理。"; return; }
+            { cacheFeedback.Text = "文件正在发送、保存或拖出，操作完成后可清理。"; return; }
             if (Prompt("清理文件和剪贴板缓存？",
                 "未另存的临时收件、已中断的跨平台续传数据和本机剪贴板记录将被删除。保留正在接收的文件、已保存文件和系统剪贴板。",
-                [("取消",0),("清理缓存",1)]) == 1)
+                [("取消",0),("清理缓存",1)], confirmIcon: "trash") == 1)
                 await CleanCacheAsync(manual:true);
-        });
-        cacheFeedback = Label(card,"定期清理在 App 启动和运行期间执行。重要文件请先另存或从小组件拖到常用文件夹。",1);
+        }, warning: true);
     }
 
     internal void StartCacheCleanup()

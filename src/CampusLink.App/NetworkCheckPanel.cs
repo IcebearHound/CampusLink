@@ -18,7 +18,7 @@ internal sealed class NetworkCheckPanel : StackPanel
     internal NetworkCheckResult? Result { get; private set; }
     internal event Action? Changed;
 
-    internal NetworkCheckPanel(NetworkDiagnostics diagnostics, Func<bool> sessionBusy)
+    internal NetworkCheckPanel(NetworkDiagnostics diagnostics, Func<bool> sessionBusy, bool primaryCheck = false)
     {
         this.diagnostics = diagnostics;
         this.sessionBusy = sessionBusy;
@@ -30,9 +30,9 @@ internal sealed class NetworkCheckPanel : StackPanel
 
         var controls = new WrapPanel { Margin = new(0, 4, 0, 0) };
         Children.Add(controls);
-        check = Button(controls, "开始检测", "history", async () => await RunAsync());
+        check = Button(controls, "开始检测", "radar", async () => await RunAsync(), primary: primaryCheck);
         Button(controls, "Windows 网络设置", "external", () => OpenSettings(false));
-        proxy = Button(controls, "代理设置", "external", () => OpenSettings(true));
+        proxy = Button(controls, "代理设置", "settings", () => OpenSettings(true));
         proxy.Visibility = Visibility.Collapsed;
 
         repair = new() { Margin = new(0, 4, 0, 0), Visibility = Visibility.Collapsed };
@@ -41,7 +41,7 @@ internal sealed class NetworkCheckPanel : StackPanel
         adapter.SelectionChanged += (_, _) => renew!.IsEnabled = !repairing && scan is null && adapter.SelectedItem is Ipv6Adapter;
         AutomationProperties.SetName(adapter, "选择需要续租的网卡");
         repair.Children.Add(adapter);
-        renew = Button(repair, "修复 DHCPv6", "history", Renew);
+        renew = Button(repair, "修复 DHCPv6", "refresh", Renew);
         renew.ToolTip = "先续租；仍无可用公网地址时，释放所选网卡的旧租约并重新申请。";
         feedback = Copy("", 12, "Accent");
         feedback.Margin = new(0, 4, 0, 4);
@@ -50,8 +50,12 @@ internal sealed class NetworkCheckPanel : StackPanel
         Children.Add(feedback);
         adapterDetail = Copy("", 12, "Soft");
         adapterDetail.Margin = new(0, 5, 0, 0);
-        details = new Expander { Header = "网卡与检测详情", Content = adapterDetail, Margin = new(0, 5, 0, 0),
+        var detailsHeader = new DockPanel();
+        detailsHeader.Children.Add(new Glyph { Kind = "monitor", Width = 15, Height = 15, Margin = new(0, 0, 6, 0) });
+        detailsHeader.Children.Add(Copy("网卡与检测详情", 13, "Ink"));
+        details = new Expander { Header = detailsHeader, Content = adapterDetail, Margin = new(0, 5, 0, 0),
             Visibility = Visibility.Collapsed };
+        AutomationProperties.SetName(details, "网卡与检测详情");
         details.SetResourceReference(Control.ForegroundProperty, "Ink");
         Children.Add(details);
         Unloaded += (_, _) => scan?.Cancel();
@@ -171,7 +175,7 @@ internal sealed class NetworkCheckPanel : StackPanel
         }
         if (!PopupWindow.Confirm(Window.GetWindow(this), "修复 DHCPv6",
             $"修复「{chosen.Name}」的 DHCPv6？\n\n先尝试续租；若仍无可用公网 IPv6，会释放此网卡的旧租约并重新申请，最多申请三次。Windows 将请求授权，连接可能短暂中断。",
-            "修复 DHCPv6")) return;
+            "修复 DHCPv6", "refresh")) return;
         repairing = true;
         Result = null;
         Busy(true);

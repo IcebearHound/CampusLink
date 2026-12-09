@@ -146,10 +146,13 @@ internal sealed partial class BrowserWorkspace : IDisposable
         var activity=new StackPanel();
         ActivityPanel=activity;
         var files=Card(activity,"传输活动","history");
+        files.Children.Add(sent);
+        files.Children.Add(sendMeter);
         var row=Actions(files);
-        pause=Button(row,"暂停发送",() => pausing?.Cancel());
+        retry=Button(row,"重试发送",RunSending,"refresh");
+        retry.SetResourceReference(FrameworkElement.StyleProperty,"Primary");
+        pause=Button(row,"暂停发送",() => pausing?.Cancel(),"pause");
         cancel=Button(row,"取消发送",CancelOutgoing,"close");
-        retry=Button(row,"重试发送",RunSending,"history");
         abandon=Button(row,"放弃此项",async () =>
         {
             if (outgoing is { } job)
@@ -160,9 +163,8 @@ internal sealed partial class BrowserWorkspace : IDisposable
                 Refresh();
                 await RunSending();
             }
-        });
-        files.Children.Add(sent);
-        files.Children.Add(sendMeter);
+        },"trash");
+        abandon.SetResourceReference(FrameworkElement.StyleProperty,"Caution");
         files.Children.Add(roomOutgoingList);
         emptyActivity.SetResourceReference(FrameworkElement.StyleProperty,"WorkspaceState");
         var emptyDock = new DockPanel();
@@ -912,9 +914,9 @@ internal sealed partial class BrowserWorkspace : IDisposable
         if(row.Status=="waiting")
         {
             Button(ui.Actions,row.Group is null ? "接收" : "接收文件夹",() => RespondToTransfer(row,true),"download");
-            Button(ui.Actions,"拒绝",() => RespondToTransfer(row,false));
+            Button(ui.Actions,"拒绝",() => RespondToTransfer(row,false),"close");
         }
-        if (row.Status=="receiving") Button(ui.Actions,"暂停接收",() => RunReceiveAction(() => engine.PauseAsync(row)));
+        if (row.Status=="receiving") Button(ui.Actions,"暂停接收",() => RunReceiveAction(() => engine.PauseAsync(row)),"pause");
         if (canRetry) Button(ui.Actions,row.Status=="paused" ? "继续接收" : "重试接收",() => engine.RequestRetry(row),"history");
         if (active && row.Status is "receiving" or "paused" or "interrupted")
             Button(ui.Actions,"取消接收",() => Decide(row,false),"close");
