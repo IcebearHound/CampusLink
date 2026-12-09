@@ -28,13 +28,18 @@ export class Transfers {
         traceHandshake?.("hello-timeout");
         channel.close();
       },8000);
-      this.send(link, {type:"hello", version:1, session:this.session, clipboard:this.clipboard ? 1 : 0, paths:!!this.commitFile, transferControl:1});
+      this.sendHello(link);
       link.helloSent = true;
       traceHandshake?.("hello-sent");
-      this.checkReady(link);
+      if (link.peer) this.checkReady(link);
+      else link.helloRetry = setInterval(() => {
+        if (this.link === link && channel.readyState === "open") this.sendHello(link,true);
+        else clearInterval(link.helloRetry);
+      },750);
     };
     channel.addEventListener("close", () => {
       clearTimeout(link.guard);
+      clearInterval(link.helloRetry);
       this.inbox = this.inbox.then(() => this.detach(link)).catch(console.error);
     });
     channel.addEventListener("message", event => {
@@ -46,12 +51,18 @@ export class Transfers {
     else channel.addEventListener("open", hello, {once:true});
   }
 
+  sendHello(link,retry = false) {
+    this.send(link,{type:"hello",version:1,session:this.session,clipboard:this.clipboard ? 1 : 0,
+      paths:!!this.commitFile,transferControl:1,...(retry ? {retry:true} : {})});
+  }
+
   checkReady(link) {
     // A peer can deliver its hello before this side's open event. Preserve it,
     // but announce readiness only once our own hello has also been sent.
     if (this.link !== link || link.ready || !link.helloSent || !link.peer || link.channel.readyState !== "open") return;
     link.ready = true;
     clearTimeout(link.guard);
+    clearInterval(link.helloRetry);
     this.ready();
     this.update();
     void this.pump();
@@ -241,6 +252,12 @@ export class Transfers {
           }
         }, row => this.clipboard.receive(link.clipboard,row));
       this.checkReady(link);
+    }
+    if (m?.type === "hello") {
+      // Reply to an explicit probe even if this side already considers the
+      // link ready. Plain hellos never request a reply, so duplicates stop.
+      if (m.retry === true && m.version === 1 && m.session === link.peer && link.ready &&
+          link.channel.readyState === "open") this.sendHello(link);
       return;
     }
     if (typeof m?.type === "string" && m.type.startsWith("clip-")) { link.clipboard?.control(m); return; }

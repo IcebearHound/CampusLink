@@ -210,6 +210,32 @@ test("an early remote hello is retained, but ready fires once after the local ch
   } finally { x.close(); }
 });
 
+test("a one-sided hello loss recovers without replaying readiness", async () => {
+  let readyA = 0, readyB = 0;
+  const a = new Transfers(() => {},() => readyA++,store), b = new Transfers(() => {},() => readyB++,store);
+  const x = new Wire(), y = new Wire();
+  x.peer = y; y.peer = x;
+  // Both channels are open and the browser sends normally, but the first
+  // frame from B is not observed by A. B will already consider itself ready.
+  let drop = true, held;
+  y.check = message => {
+    if (message.type !== "hello" || !drop) return true;
+    drop=false;
+    return false;
+  };
+  x.check = message => { held=message; return false; };
+  try {
+    a.attach(x);
+    b.attach(y);
+    x.check = undefined;
+    x.send(JSON.stringify(held));
+    await until(() => readyB === 1);
+    assert.equal(readyA,0);
+    await until(() => readyA === 1);
+    assert.equal(readyB,1);
+  } finally { x.close(); }
+});
+
 test("resume from a persisted nonzero offset, then cancel a new transfer before consent", async () => {
   const a = new Transfers(() => {},() => {},store), b = new Transfers(() => {},() => {},store);
   const [x,y] = attach(a,b);
