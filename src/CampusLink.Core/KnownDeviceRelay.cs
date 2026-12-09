@@ -7,6 +7,8 @@ using System.Text.Json;
 
 namespace CampusLink.Core;
 
+public sealed class KnownDeviceOfflineException() : IOException("对方未在线。请确认对方的 CampusLink 已启动，并可访问配对服务。");
+
 /// <summary>Transports only opaque, authenticated reconnection envelopes.</summary>
 public sealed class KnownDeviceRelay(Uri origin,string secret)
 {
@@ -25,7 +27,7 @@ public sealed class KnownDeviceRelay(Uri origin,string secret)
         request.Headers.Authorization=new AuthenticationHeaderValue("Bearer",secret);
         request.Content=JsonContent.Create(new {to=destination,@sealed=envelope});
         using var response=await Http.SendAsync(request,ct).ConfigureAwait(false);
-        if (response.StatusCode==HttpStatusCode.NotFound) throw new IOException("对方未在线。请确认对方的 CampusLink 已启动，并可访问配对服务。");
+        if (response.StatusCode==HttpStatusCode.NotFound) throw new KnownDeviceOfflineException();
         if (response.StatusCode==HttpStatusCode.TooManyRequests) throw new IOException("连接请求过多，请稍后再试。");
         if (!response.IsSuccessStatusCode) throw new IOException("历史设备信令暂不可用。也可使用离线配对。");
     }

@@ -1,3 +1,4 @@
+using System.Net.Http;
 using System.Security.Cryptography;
 
 namespace CampusLink.App;
@@ -216,7 +217,7 @@ internal sealed partial class BrowserWorkspace
         {
             while (!closed && transfers.Peer is null && room is null)
             {
-                Status("直连已中断，正在自动重连…");
+                if (knownNotice.Text.Length==0) Status("直连已中断，正在自动重连…");
                 Refresh();
                 await Task.Delay(TimeSpan.FromSeconds(delay),run.Token);
                 if (transfers.Peer is not null || room is not null) break;
@@ -267,7 +268,7 @@ internal sealed partial class BrowserWorkspace
             current.KnownReply=new(TaskCreationOptions.RunContinuationsAsynchronously);
             current.Lifetime.CancelAfter(TimeSpan.FromSeconds(50));
             var ct=current.Lifetime.Token;
-            KnownStatus($"正在联系「{target.Name}」…");
+            if (!automatic || knownNotice.Text.Length==0) KnownStatus($"正在联系「{target.Name}」…");
             await relay.WaitAsync(ct);
             var sdp=await current.Rtc.LocalDescriptionAsync(true,ct);
             await SendKnown(target,new(current.SavedRequest,"offer",current.KnownExpires,sdp,Automatic:automatic),ct);
@@ -286,8 +287,8 @@ internal sealed partial class BrowserWorkspace
             await Connect(current,target.Name);
             return false;
         }
-        catch (TimeoutException) { failure="可信设备信令暂不可用。请检查两台电脑能否访问配对服务。"; }
-        catch (Exception ex) when (Expected(ex) || ex is CryptographicException) { failure=Message(ex); }
+        catch (Exception ex) when (Expected(ex) || ex is TimeoutException or CryptographicException)
+        { failure=KnownRelayMessage(ex); }
         finally
         {
             if (current is not null)
@@ -372,7 +373,7 @@ internal sealed partial class BrowserWorkspace
             answered=true;
             await Connect(current,peer.Device.Name);
         }
-        catch (Exception ex) when (Expected(ex) || ex is CryptographicException) { failure=Message(ex); }
+        catch (Exception ex) when (Expected(ex) || ex is CryptographicException) { failure=KnownRelayMessage(ex); }
         finally
         {
             if (current is not null && ReferenceEquals(attempt,current))
@@ -383,6 +384,23 @@ internal sealed partial class BrowserWorkspace
             if (!answered && !closed)
                 _=TrySendKnown(peer.Device,offer with {Kind=refused ? "deny" : "busy",Sdp=null});
         }
+    }
+
+    private string KnownRelayMessage(Exception failure)
+    {
+        bool official=service==new Uri(BrowserPairing.DefaultService);
+        return failure switch
+        {
+            KnownDeviceOfflineException => official
+                ? "对方未在线。请让对方打开 CampusLink，并确认能连接 Cloudflare 配对服务；如需代理，请在对方电脑上开启系统代理。"
+                : "对方未在线。请让对方打开 CampusLink，并确认能连接已配置的配对服务。",
+            TimeoutException or HttpRequestException or OperationCanceledException { InnerException: TimeoutException } =>
+                (official
+                    ? "本机无法连接 Cloudflare 配对服务。请检查网络；如需代理，请在本机开启系统代理后重试。"
+                    : "本机无法连接已配置的配对服务。请检查服务地址和网络后重试。")
+                + "也可改用「附近配对」或「离线配对」。",
+            _ => Message(failure)
+        };
     }
 
     private void KnownStatus(string message) { knownNotice.Text=message; Status(message); Refresh(); }

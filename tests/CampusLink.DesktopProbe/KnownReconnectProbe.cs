@@ -15,14 +15,15 @@ using CampusLink.Core;
 
 internal static class KnownReconnectProbe
 {
-    private sealed class FixtureApp(Uri service,string? preview) : App
+    private sealed class FixtureApp(Uri service,string? preview,bool guidance) : App
     {
         protected override async void OnStartup(StartupEventArgs e)
         {
             try
             {
                 using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(100));
-                await ExerciseAsync(service,preview,timeout.Token);
+                if (guidance) await ExerciseSignalGuidanceAsync(service,preview,timeout.Token);
+                else await ExerciseAsync(service,preview,timeout.Token);
                 Shutdown(0);
             }
             catch (Exception ex) { Console.Error.WriteLine(ex); Shutdown(1); }
@@ -31,11 +32,66 @@ internal static class KnownReconnectProbe
 
     internal static int Run(string[] args)
     {
-        var app=new FixtureApp(new Uri(args.ElementAtOrDefault(1) ?? "http://127.0.0.1:43137"),args.ElementAtOrDefault(2))
+        var app=new FixtureApp(new Uri(args.ElementAtOrDefault(1) ?? "http://127.0.0.1:43137"),args.ElementAtOrDefault(2),
+            args[0]=="--known-signal-guidance")
             {ShutdownMode=ShutdownMode.OnExplicitShutdown};
         foreach (string resource in new[] { "Palettes/Light.xaml","Theme.xaml" })
             app.Resources.MergedDictionaries.Add(new ResourceDictionary {Source=new($"pack://application:,,,/CampusLink;component/{resource}")});
         return app.Run();
+    }
+
+    private static async Task ExerciseSignalGuidanceAsync(Uri loopback,string? preview,CancellationToken token)
+    {
+        if (!loopback.IsLoopback) throw new ArgumentException("Use an isolated loopback Worker for this fixture.");
+        var root=Directory.CreateTempSubdirectory("campuslink-signal-guidance-");
+        var profile=new Profile(Path.Combine(root.FullName,"local"));
+        profile.Settings.FirstRunGuideCompleted=true;
+        profile.Settings.ShowWorkspaceInThisPc=false;
+        var window=new MainWindow(new RelayState(profile),new Uri(BrowserPairing.DefaultService))
+            {Title="CampusLink · 重连提示测试",ShowActivated=false,ShowInTaskbar=false};
+        var browser=Field<BrowserWorkspace>(window,"browser");
+        using var listening=CancellationTokenSource.CreateLinkedTokenSource(token);
+        Task receiver=Task.CompletedTask;
+        try
+        {
+            // A saved fixture identity has no cloud listener. Use the loopback Worker for the actual relay.
+            var store=Field<KnownDevicesStore>(browser,"known");
+            store.Remember(new KnownDevicesStore(Path.Combine(root.FullName,"offline-peer")).Advertise("测试电脑"));
+            var relay=new KnownDeviceRelay(loopback,store.Secret);
+            browser.GetType().GetField("knownRelay",BindingFlags.NonPublic|BindingFlags.Instance)!.SetValue(browser,relay);
+            browser.GetType().GetMethod("PaintKnownDevices",BindingFlags.NonPublic|BindingFlags.Instance)!.Invoke(browser,null);
+            window.Show();
+            SwitchToDevices(window);
+            window.UpdateLayout();
+
+            Click(browser.PairingPanel,"连接");
+            await Until(()=>browser.Detail.StartsWith("本机无法连接 Cloudflare 配对服务",StringComparison.Ordinal),token,"local signal timeout");
+            var notice=Field<TextBlock>(browser,"knownNotice");
+            if (!notice.IsVisible || notice.Text!=browser.Detail || !notice.Text.Contains("本机开启系统代理",StringComparison.Ordinal) ||
+                !notice.Text.Contains("附近配对",StringComparison.Ordinal) || !notice.Text.Contains("离线配对",StringComparison.Ordinal))
+                throw new IOException("Local relay timeout did not identify the local computer and actionable alternatives.");
+            if (preview is not null)
+            {
+                notice.BringIntoView();
+                await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                Capture(window,preview);
+            }
+
+            receiver=relay.ListenAsync(_=>{},listening.Token);
+            await relay.WaitAsync(token);
+            Click(browser.PairingPanel,"连接");
+            await Until(()=>browser.Detail.StartsWith("对方未在线",StringComparison.Ordinal),token,"peer offline");
+            if (!notice.IsVisible || notice.Text!=browser.Detail || !notice.Text.Contains("对方电脑上开启系统代理",StringComparison.Ordinal))
+                throw new IOException("The offline peer was not distinguished from the local signal timeout.");
+            Console.WriteLine("PASS trusted reconnect distinguishes local Cloudflare timeout and offline peer in the device page");
+        }
+        finally
+        {
+            listening.Cancel();
+            await receiver;
+            browser.Dispose();
+            window.Hide();
+        }
     }
 
     private static async Task ExerciseAsync(Uri service,string? preview,CancellationToken token)
@@ -75,16 +131,7 @@ internal static class KnownReconnectProbe
             if (Saved() is not {AutoConnect:true,AutoDesktop:true} || new DesktopTrustedDevices(rightProfile.Root).Grants.Count!=0)
                 throw new IOException("The combined grant did not save separately from keyboard and mouse permissions.");
 
-            if (preview is not null)
-            {
-                b.UpdateLayout();
-                var bitmap=new RenderTargetBitmap((int)b.ActualWidth,(int)b.ActualHeight,96,96,PixelFormats.Pbgra32);
-                bitmap.Render(b);
-                var png=new PngBitmapEncoder();
-                png.Frames.Add(BitmapFrame.Create(bitmap));
-                using var output=File.Create(preview);
-                png.Save(output);
-            }
+            if (preview is not null) Capture(b,preview);
 
             await RequestAutomaticRemote("current pairing after explicit consent");
             await Task.Delay(250,token);
@@ -188,6 +235,17 @@ internal static class KnownReconnectProbe
                 right.ClipboardBinding is {Active:false,StartingWithDesktop:false},token,scenario+" does not bind the clipboard");
             Console.WriteLine("PASS automatic remote desktop, view only: "+scenario);
         }
+    }
+
+    private static void Capture(Window window,string path)
+    {
+        window.UpdateLayout();
+        var bitmap=new RenderTargetBitmap((int)window.ActualWidth,(int)window.ActualHeight,96,96,PixelFormats.Pbgra32);
+        bitmap.Render(window);
+        var png=new PngBitmapEncoder();
+        png.Frames.Add(BitmapFrame.Create(bitmap));
+        using var output=File.Create(path);
+        png.Save(output);
     }
 
     private static void SwitchToDevices(MainWindow window) =>
