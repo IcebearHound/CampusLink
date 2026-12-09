@@ -31,6 +31,7 @@ public partial class MainWindow : Window
     private object? FileConnection => browser.FileConnection;
     internal bool InMeshRoom => browser.InRoom;
     internal bool WebSessionBusy => browser.SessionBusy;
+    internal Window? RemoteViewer => browser.RemoteViewer;
     internal bool DeviceConnected => browser.Connected;
     internal string DeviceConnectionStatus => DeviceConnected ? "已连接" : browser.Pairing ? "正在配对" : "未连接";
     internal string DeviceDisplayName => browser.Connected ? browser.PeerName : "还未连接设备";

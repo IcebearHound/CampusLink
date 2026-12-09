@@ -88,7 +88,7 @@ internal static partial class Program
 
         async Task<DesktopViewer> ShowViewer(bool control)
         {
-            var view=new DesktopViewer(new Window(),"键盘测试",input =>
+            var view=new DesktopViewer("键盘测试",input =>
             {
                 if (input.Kind is DesktopInputKind.KeyDown or DesktopInputKind.KeyUp or DesktopInputKind.ReleaseAll) inputs.Add(input);
             },_=>true,()=>{},_=>{},_=>{},_=>{});

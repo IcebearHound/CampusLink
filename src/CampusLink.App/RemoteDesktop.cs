@@ -59,6 +59,7 @@ internal sealed partial class RemoteDesktop : IDisposable
     internal DesktopTrustedDevices? Trusted { get; }
     internal event Action<Peer,bool>? ClipboardSessionChanged;
     private volatile Session? session;
+    internal DesktopViewer? Viewer => session?.Viewer;
     private bool disposed;
     private static readonly TimeSpan ConsentTime = TimeSpan.FromSeconds(30);
     private const int StopHotkey = 0x3a19;
@@ -92,13 +93,15 @@ internal sealed partial class RemoteDesktop : IDisposable
         if (peer.Wire.Closed.IsCancellationRequested) { notify("远程桌面通道已断开，请重新配对。"); return; }
         peer.WakeOffered=null;
         var s=session=new(peer,Guid.NewGuid(),Phase.Requesting);
-        var viewer=new DesktopViewer(main,peer.Name,input=>SendInput(s,input),text=>SendText(s,text),()=>End(s),
+        var viewer=new DesktopViewer(peer.Name,input=>SendInput(s,input),text=>SendText(s,text),()=>End(s),
             folder=>RequestWorkspace(s,folder),path=>RequestFile(s,path),enabled=>SetClipboard(s,enabled));
         s.Window=s.Viewer=viewer;
         viewer.Activated+=(_,_)=>WorkspaceOwner?.SetRemoteViewFocus(true);
         viewer.Deactivated+=(_,_)=>WorkspaceOwner?.SetRemoteViewFocus(false);
         viewer.Closed+=(_,_)=>WorkspaceOwner?.SetRemoteViewFocus(false);
-        MinimizeOnClose(s,viewer);
+        ConfirmViewerClose(s,viewer);
+        // Keep the workbench (and its connection) alive behind the independent viewer.
+        main.Hide();
         viewer.Show();
         _=Watch(s);
         _=BeginRequest(s);
@@ -494,6 +497,31 @@ internal sealed partial class RemoteDesktop : IDisposable
     private Window NewHostWindow(string title,double width) => new PopupWindow(title,width)
     { Icon=main.Icon, Topmost=true, CloseOnEscape=false };
 
+    private void ConfirmViewerClose(Session s,DesktopViewer viewer)
+    {
+        bool confirming=false;
+        viewer.Closing+=(_,e)=>
+        {
+            if (session!=s || Application.Current is App { Quitting:true }) return;
+            e.Cancel=true;
+            if (confirming) return;
+            confirming=true;
+            // Unwind WPF's close command first so a peer disconnect can still close the viewer
+            // while the confirmation is open.
+            _=viewer.Dispatcher.InvokeAsync(()=>
+            {
+                try
+                {
+                    if (session!=s || Application.Current is App { Quitting:true }) return;
+                    if (PopupWindow.Confirm(viewer,"关闭远程桌面？",
+                        "远程桌面将关闭，你将返回 CampusLink 主界面。","关闭远程桌面"))
+                        End(s);
+                }
+                finally { confirming=false; }
+            });
+        };
+    }
+
     private void MinimizeOnClose(Session s,Window window)
     {
         window.Closing+=(_,e)=>
@@ -587,6 +615,8 @@ internal sealed partial class RemoteDesktop : IDisposable
         if (send) TrySend(s.Peer,s.Id,decline ? DesktopMessage.Decline : DesktopMessage.End);
         if (close) s.Window?.Close();
         s.Life.Dispose();
+        if (s.Viewer is not null && !disposed && Application.Current is not App { Quitting:true })
+            DesktopActivation.Show(main);
         if (!disposed && notice is not null) notify(notice);
     }
 

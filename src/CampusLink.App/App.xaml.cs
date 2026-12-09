@@ -221,7 +221,7 @@ public partial class App : Application
 
     internal void ShowMain()
     {
-        if (!Quitting && main is not null) DesktopActivation.Show(main);
+        if (!Quitting && main is { } workspace) DesktopActivation.Show(workspace.RemoteViewer ?? workspace);
     }
 
     private bool remoteViewFocused, restoreWidgetAfterRemote;
@@ -336,6 +336,11 @@ public partial class App : Application
 
     internal Window PromptOwner()
     {
+        if (main?.RemoteViewer is { } viewer)
+        {
+            if (viewer.WindowState == WindowState.Minimized) DesktopActivation.Show(viewer);
+            return viewer;
+        }
         if (main is { IsVisible: true, WindowState: not WindowState.Minimized }) return main;
         if (widget is { IsVisible: true }) return widget;
         ShowMain();

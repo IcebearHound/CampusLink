@@ -9,8 +9,10 @@ using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
-using System.Windows.Controls;
 using System.Windows.Automation;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
+using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -57,8 +59,7 @@ internal static partial class Program
     {
         string? viewedPath=null, pulledFile=null;
         bool? sync=null;
-        var owner=new Window();
-        var viewer=new DesktopViewer(owner,"实验室电脑",_=>{},_=>true,()=>{},path=>viewedPath=path,path=>pulledFile=path,on=>sync=on);
+        var viewer=new DesktopViewer("实验室电脑",_=>{},_=>true,()=>{},path=>viewedPath=path,path=>pulledFile=path,on=>sync=on);
         var root=(FrameworkElement)viewer.Content;
         viewer.Measure(new Size(1050,650));
         viewer.Arrange(new Rect(0,0,1050,650));
@@ -285,13 +286,25 @@ internal static partial class Program
                 DesktopProtocol.Send(peer,DesktopMessage.Presented,id,ack);
             }
 
-            fixture.Hide();
+            fixture.Show();
             remote.Request(tracked);
             byte[] request=await Next();
             if (!DesktopProtocol.TryRead(request,out var kind,out id) || kind!=DesktopMessage.Request) throw new IOException("Controller did not request consent.");
             var viewer=await WaitWindow("远程桌面 · 实验室电脑",token);
+            if (fixture.IsVisible || viewer.Owner is not null || !viewer.ShowInTaskbar ||
+                viewer.Icon?.ToString().Contains("/RemoteDesktop.ico",StringComparison.Ordinal)!=true)
+                throw new IOException("The viewer did not replace the main window with an independent window and icon.");
             await CheckCompact(viewer,preview is null ? null : Path.ChangeExtension(preview,".waiting.png"));
-            await MinimizeFromClose(viewer);
+            ClickCloseButton(viewer);
+            var cancelClose=await WaitWindow("关闭远程桌面？",token);
+            if (cancelClose.Owner!=viewer || fixture.IsVisible)
+                throw new IOException("The viewer must own the confirmation without restoring the workbench.");
+            if (preview is not null) await SaveWindow(cancelClose,Path.ChangeExtension(preview,".confirm.png"));
+            Click(cancelClose,"取消");
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            if (!viewer.IsVisible || fixture.IsVisible)
+                throw new IOException("Cancelling close interrupted the remote workspace.");
+            await ClickViewerMenu(viewer,"最小化");
             DesktopProtocol.Send(peer,DesktopMessage.Accept,id,[1]);
             var tile=Scene(1);
             var width=1920;
@@ -363,26 +376,34 @@ internal static partial class Program
                 await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
                 if (Math.Abs(viewer.ActualWidth-previousWidth)>2) throw new IOException("Fullscreen changed the normal viewer width.");
             }
-            if (preview is not null)
-            {
-                await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
-                var screenshot=new RenderTargetBitmap((int)Math.Ceiling(viewer.ActualWidth),(int)Math.Ceiling(viewer.ActualHeight),96,96,PixelFormats.Pbgra32);
-                screenshot.Render((Visual)viewer.Content);
-                var png=new PngBitmapEncoder();
-                png.Frames.Add(BitmapFrame.Create(screenshot));
-                using var output=File.Create(preview);
-                png.Save(output);
-            }
-            await MinimizeFromClose(viewer);
+            if (preview is not null) await SaveWindow(viewer,preview);
+            await ClickViewerMenu(viewer,"最小化");
             await Present(nextViewerSequence);
             viewer.WindowState=WindowState.Normal;
-            await ClickViewerMenu(viewer,"结束会话");
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            ClickCloseButton(viewer);
+            Click(await WaitWindow("关闭远程桌面？",token),"关闭远程桌面");
             while (true)
             {
                 var message=await Next();
                 if (DesktopProtocol.TryRead(message,out var m,out var s) && m==DesktopMessage.End && s==id) break;
             }
-            Console.WriteLine("PASS compact wait, window close minimizes, frame presentation while minimized, and HUD menu End");
+            if (!fixture.IsVisible || viewer.IsVisible)
+                throw new IOException("Confirming close did not return to the original workbench.");
+            Console.WriteLine("PASS independent viewer, close confirmation and cancellation, frames while minimized, and return to workbench");
+
+            remote.Request(tracked);
+            Guid retryId;
+            while (true)
+            {
+                if (DesktopProtocol.TryRead(await Next(),out var m,out retryId) && m==DesktopMessage.Request) break;
+            }
+            var retryViewer=await WaitWindow("远程桌面 · 实验室电脑",token);
+            CloseFromChrome(retryViewer);
+            var pendingClose=await WaitWindow("关闭远程桌面？",token);
+            DesktopProtocol.Send(peer,DesktopMessage.End,retryId);
+            while (retryViewer.IsVisible || pendingClose.IsVisible || !fixture.IsVisible) await Task.Delay(15,token);
+            Console.WriteLine("PASS peer disconnect dismisses pending confirmation and restores the workbench");
 
             async Task Present(int sequence)
             {
@@ -546,6 +567,12 @@ internal static partial class Program
     private static void CloseFromChrome(Window window) =>
         SendMessage(new WindowInteropHelper(window).Handle,0x0112,0xf060,0); // WM_SYSCOMMAND / SC_CLOSE
 
+    private static void ClickCloseButton(Window window)
+    {
+        var button=Elements<Button>(window).Single(b=>b.IsVisible && AutomationProperties.GetName(b)=="关闭窗口");
+        ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)).Invoke();
+    }
+
     private static async Task MinimizeFromClose(Window window)
     {
         CloseFromChrome(window);
@@ -561,9 +588,14 @@ internal static partial class Program
         int maxHeight=window is DesktopViewer ? 160 : 120;
         if (window.ActualWidth>370 || window.ActualHeight>maxHeight)
             throw new IOException($"Remote status is too large: {window.ActualWidth} × {window.ActualHeight}.");
-        if (preview is null || window.Content is not FrameworkElement content) return;
-        var img=new RenderTargetBitmap((int)Math.Ceiling(content.ActualWidth),(int)Math.Ceiling(content.ActualHeight),96,96,PixelFormats.Pbgra32);
-        img.Render(content);
+        if (preview is not null) await SaveWindow(window,preview);
+    }
+
+    private static async Task SaveWindow(Window window,string preview)
+    {
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        var img=new RenderTargetBitmap((int)Math.Ceiling(window.ActualWidth),(int)Math.Ceiling(window.ActualHeight),96,96,PixelFormats.Pbgra32);
+        img.Render(window);
         var png=new PngBitmapEncoder();
         png.Frames.Add(BitmapFrame.Create(img));
         using var output=File.Create(preview);

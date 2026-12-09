@@ -19,6 +19,7 @@
     <PackageReference Include="QRCoder" Version="1.9.0" />
     <PackageReference Include="Vortice.Direct3D11" Version="3.8.3" />
     <Resource Include="Assets/CampusLink.ico" />
+    <Resource Include="Assets/RemoteDesktop.ico" />
     <EmbeddedResource Include="Assets/WorkspaceFolder.ico" LogicalName="CampusLink.WorkspaceFolder.ico" />
     <Resource Include="../../web/public/icon-192.png" Link="Assets/CampusLink.png" />
     <Compile Include="../../ui/Glyph.cs" Link="UI/Glyph.cs" />

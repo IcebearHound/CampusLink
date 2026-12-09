@@ -5,6 +5,7 @@ namespace CampusLink.App;
 internal sealed partial class BrowserWorkspace
 {
     private readonly RemoteDesktop desktop;
+    internal Window? RemoteViewer => desktop.Viewer;
     private RemoteDesktop.Peer? desktopPeer;
     private RoomPeer? desktopClipboardRoomPeer;
     private RoomPeer? DesktopClipboardRoomPeer => desktopClipboardRoomPeer is { Ended:false } peer ? peer : null;

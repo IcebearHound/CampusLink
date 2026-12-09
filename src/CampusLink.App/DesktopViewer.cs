@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Windows.Automation;
 using System.Windows.Interop;
@@ -25,6 +26,7 @@ internal sealed class DesktopViewer : Window
     private readonly StackPanel signal = new() { Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Center,Background=Brushes.Transparent };
     private readonly Border[] signalBars = new Border[4];
     private readonly Border fileDock;
+    private readonly Border windowClose;
     private readonly Button fileUp, takeFile;
     private readonly WindowChrome frameChrome = new()
     {
@@ -60,7 +62,7 @@ internal sealed class DesktopViewer : Window
     private Size priorLimit;
     private readonly System.Windows.Shapes.Path arrow;
 
-    internal DesktopViewer(Window main, string device, Action<DesktopInput> send, Func<string,bool> sendText, Action stop,
+    internal DesktopViewer(string device, Action<DesktopInput> send, Func<string,bool> sendText, Action stop,
         Action<string> listFiles,Action<string> getFile,Action<bool> syncClipboard)
     {
         this.send = send;
@@ -68,7 +70,7 @@ internal sealed class DesktopViewer : Window
         this.getFile=getFile;
         this.syncClipboard=syncClipboard;
         Title = "远程桌面 · " + device;
-        Icon = main.Icon;
+        Icon = BitmapFrame.Create(new Uri("pack://application:,,,/CampusLink;component/Assets/RemoteDesktop.ico"));
         Width = 360;
         SizeToContent = SizeToContent.Height;
         ResizeMode = ResizeMode.CanMinimize;
@@ -219,7 +221,20 @@ internal sealed class DesktopViewer : Window
         viewport.Children.Add(hud);
         root.Children.Add(viewport);
         RenderHud();
-        Content = root;
+        var closeButton=new Button
+        {
+            Width=36,Height=34,Padding=new(0),Foreground=Brushes.WhiteSmoke,Background=Brushes.Transparent,
+            BorderBrush=Brushes.Transparent,Command=SystemCommands.CloseWindowCommand,ToolTip="关闭远程桌面"
+        };
+        Glyph.SetIcon(closeButton,"close");
+        AutomationProperties.SetName(closeButton,"关闭窗口");
+        windowClose=new Border
+        {
+            Child=closeButton,Background=hud.Background,CornerRadius=hud.CornerRadius,Margin=new(12),
+            HorizontalAlignment=HorizontalAlignment.Right,VerticalAlignment=VerticalAlignment.Top,
+            Visibility=Visibility.Collapsed
+        };
+        Content = new Grid { Children = { root,windowClose } };
         AutomationProperties.SetName(stage,"远程屏幕");
         RenderOptions.SetBitmapScalingMode(image,BitmapScalingMode.HighQuality);
 
@@ -268,6 +283,18 @@ internal sealed class DesktopViewer : Window
         Deactivated += (_,_) => Release();
         StateChanged += (_,_) => { if (WindowState==WindowState.Normal && bitmap is not null) OpenStage(); };
         Closed += (_,_) => { keyboard?.Dispose(); moves.Stop(); activity.Stop(); Release(); };
+    }
+
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        DesktopViewerTaskbar.SetIdentity(new WindowInteropHelper(this).Handle,true);
+    }
+
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        base.OnClosing(e);
+        if (!e.Cancel) DesktopViewerTaskbar.SetIdentity(new WindowInteropHelper(this).Handle,false);
     }
 
     internal void Accepted(bool canControl,bool textSupported)
@@ -330,6 +357,7 @@ internal sealed class DesktopViewer : Window
         Left=Math.Max(workArea.Left,Math.Min(centerX-Width/2,workArea.Right-Width));
         Top=Math.Max(workArea.Top,Math.Min(centerY-Height/2,workArea.Bottom-Height));
         ResizeMode=ResizeMode.CanResize;
+        windowClose.Visibility=Visibility.Visible;
         stage.Visibility=full.Visibility=monitorAction.Visibility=Visibility.Visible;
         signal.Visibility=Visibility.Visible;
         fileAction.Visibility=workspaceAvailable ? Visibility.Visible : Visibility.Collapsed;
@@ -594,6 +622,7 @@ internal sealed class DesktopViewer : Window
             WindowState=prior;
         }
         fullscreen=!fullscreen;
+        windowClose.Visibility=fullscreen ? Visibility.Collapsed : Visibility.Visible;
         full.Header=fullscreen ? "退出全屏" : "全屏";
         if (control) stage.Focus();
     }
