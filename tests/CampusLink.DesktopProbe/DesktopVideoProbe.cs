@@ -170,8 +170,9 @@ internal static class DesktopVideoProbe
         burst.Presented(1);
         if (!burst.CanSend(DesktopProtocol.MaxImage))
             throw new IOException("A large refresh cannot drain on its own.");
+        VerifyActiveMotionCodec();
         VerifyMeasuredChoice();
-        Console.WriteLine("PASS congestion policy, runtime latency/size scoring, and selection without H.265 for older clients");
+        Console.WriteLine("PASS stable motion codec under congestion; between-burst sampling, scoring and fallback");
 
         void FastFrame()
         {
@@ -187,16 +188,37 @@ internal static class DesktopVideoProbe
         }
     }
 
+    private static void VerifyActiveMotionCodec()
+    {
+        var time=new ManualClock();
+        var pacing=new DesktopPacing(true,time);
+        bool reducedBitrate=false,changedSize=false;
+        for (int frame=1;frame<=360;frame++)
+        {
+            int buffered=frame is >=40 and <=250 ? DesktopTransport.FrameQueueBudget : 0;
+            var plan=pacing.Next(DesktopVideoFormats.All,buffered);
+            if (plan.Video.Format!=DesktopVideoFormats.H264)
+                throw new IOException($"Continuous motion switched H.264 to {plan.Video.Format} on frame {frame}.");
+            reducedBitrate|=plan.Video.Bitrate<10_000_000;
+            changedSize|=plan.Edge!=1920;
+            pacing.Sent(frame,28*1024,8,true,frame==1,new(plan.Video.Format,plan.Video.Trial,8));
+            time.Advance(16);
+            pacing.Presented(frame);
+        }
+        if (!reducedBitrate || !changedSize) throw new IOException("Codec stickiness disabled congestion rate or size adjustment.");
+    }
+
     private static void VerifyMeasuredChoice()
     {
         const DesktopVideoFormats all=DesktopVideoFormats.All;
-        var choice=new DesktopCodecChoice();
         foreach (bool tight in new[] {false,true})
         {
+            var choice=new DesktopCodecChoice();
             int rate=tight ? 4_000_000 : 12_000_000;
             for (int trial=0;trial<3;trial++)
             {
-                var plan=choice.Plan(all,1920,tight,rate);
+                var plan=choice.Plan(all,1920,tight,rate,quiet:true);
+                choice.Started(new(plan.Format,plan.Trial,5));
                 var (bytes,delay)=plan.Format switch
                 {
                     DesktopVideoFormats.H264=>(25_000,17d),
@@ -205,13 +227,29 @@ internal static class DesktopVideoProbe
                     _=>throw new IOException("No codec was selected for the trial.")
                 };
                 for (int i=0;i<(trial==0 ? 24 : 12);i++) choice.Observe(new(plan.Format,plan.Trial,5),bytes,delay,rate);
+                if (choice.Plan(all,1920,tight,rate).Format!=plan.Format)
+                    throw new IOException("A completed sample caused a mid-burst restart.");
             }
-            var winner=choice.Plan(all,1920,tight,rate);
+            var winner=choice.Plan(all,1920,tight,rate,quiet:true);
             if (winner.Format!=(tight ? DesktopVideoFormats.Hevc : DesktopVideoFormats.H264))
                 throw new IOException($"Latency/size policy selected {winner.Format} in an unexpected scenario.");
+            if (choice.Plan(all,1280,!tight,7_500_000,quiet:true).Format!=winner.Format)
+                throw new IOException("A profile change restarted the completed trial.");
+            if (choice.Plan(DesktopVideoFormats.Av1,1280,tight,rate).Format!=DesktopVideoFormats.Av1)
+                throw new IOException("The policy did not fall back immediately when a codec became unavailable.");
         }
-        if (choice.Plan(DesktopVideoFormats.Av1,1920,true,4_000_000).Format!=DesktopVideoFormats.Av1)
-            throw new IOException("The policy did not remove an unavailable codec.");
+
+        var drifting=new DesktopCodecChoice();
+        var baseline=drifting.Plan(all,1920,false,10_000_000);
+        drifting.Started(new(baseline.Format,baseline.Trial,5));
+        for (int i=0;i<24;i++) drifting.Observe(new(baseline.Format,baseline.Trial,5),20_000,12,10_000_000);
+        var alternate=drifting.Plan(all,1920,false,10_000_000,quiet:true);
+        var resized=drifting.Plan(all,1280,true,7_500_000);
+        if (alternate.Format!=DesktopVideoFormats.Hevc || resized.Format!=alternate.Format || resized.Trial==alternate.Trial)
+            throw new IOException("An in-progress test didn't keep the active codec and invalidate its old samples.");
+        for (int i=0;i<24;i++) drifting.Observe(new(resized.Format,resized.Trial,5),18_000,12,7_500_000);
+        if (drifting.Plan(all,1280,true,7_500_000,quiet:true).Format!=DesktopVideoFormats.Av1)
+            throw new IOException("Profile drift resurrected a completed codec trial.");
     }
 
     private sealed class ManualClock : TimeProvider

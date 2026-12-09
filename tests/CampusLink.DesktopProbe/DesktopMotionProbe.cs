@@ -29,16 +29,20 @@ internal static class DesktopMotionProbe
         var temp=Directory.CreateTempSubdirectory("campuslink-codec-loopback-");
         try
         {
+            const double Period=4.8, Moving=3.3;
             int tick=0;
+            long started=0;
+            double Elapsed(long at)=>started==0 ? 0 : Stopwatch.GetElapsedTime(started,at).TotalSeconds;
             var result=await Measure(new(0,0,1920,1072),temp.FullName,0,0,DesktopVideoFormats.All,ct,
                 draw:capture =>
                 {
+                    if (started==0) started=Stopwatch.GetTimestamp();
                     var pixels=MemoryMarshal.Cast<byte,uint>(capture.Pixels);
-                    tick++;
+                    if (Elapsed(Stopwatch.GetTimestamp())%Period<Moving) tick++;
                     for (int i=0;i<pixels.Length;i+=512)
                         pixels.Slice(i,Math.Min(512,pixels.Length-i)).Fill((uint)(((i/512+tick*3)%47)*0x050403));
-                },runSeconds:15);
-            Console.WriteLine($"PASS live synthetic capture through WebRTC; negotiated and decoded each codec | {result}");
+                },runSeconds:18,burstAt:at=>(int)(Elapsed(at)/Period));
+            Console.WriteLine($"PASS WebRTC decoded all three codecs in separate bursts without a mid-burst switch | {result}");
         }
         finally { temp.Delete(); }
     }
@@ -94,7 +98,7 @@ internal static class DesktopMotionProbe
     }
 
     private static async Task<string> Measure(Drawing.Rectangle area,string root,int delay,int mbps,DesktopVideoFormats video,CancellationToken token,
-        Action<DesktopCapture>? draw=null,bool measureScroll=false,bool scroll=false,double runSeconds=7.5)
+        Action<DesktopCapture>? draw=null,bool measureScroll=false,bool scroll=false,double runSeconds=7.5,Func<long,int>? burstAt=null)
     {
         using var local=new BrowserRtc(true,useStun:false,desktopEnabled:true,desktopVideo:video,desktopScroll:scroll);
         using var remote=new BrowserRtc(false,useStun:false,desktopEnabled:true,desktopVideo:video,desktopScroll:scroll);
@@ -120,7 +124,7 @@ internal static class DesktopMotionProbe
         var start=Stopwatch.GetTimestamp();
         var captureTimes=new ConcurrentDictionary<int,long>();
         void Captured(int sequence,long at)=>captureTimes.TryAdd(sequence,at);
-        var capture=Task.Factory.StartNew(()=>stream.Run(area,host,id,ct,draw,measureScroll ? Captured : null),CancellationToken.None,
+        var capture=Task.Factory.StartNew(()=>stream.Run(area,host,id,ct,draw,measureScroll || burstAt is not null ? Captured : null),CancellationToken.None,
             TaskCreationOptions.LongRunning,TaskScheduler.Default);
         var feedback=Task.Run(async ()=>{
             await foreach (var update in painted.Reader.ReadAllAsync(ct))
@@ -139,6 +143,7 @@ internal static class DesktopMotionProbe
         var widths=new Dictionary<(DesktopPixels Format,int Width),int>();
         var times=new List<long>();
         var latencies=new List<double>();
+        var burstFormats=new Dictionary<int,DesktopVideoFormats>();
         byte[]? canvas=null;
         var deliveredFormats=DesktopVideoFormats.None;
         long bytes=0,transmitUntil=start;
@@ -150,9 +155,10 @@ internal static class DesktopMotionProbe
                 var content=msg.AsMemory(DesktopProtocol.HeaderSize);
                 if (type==DesktopMessage.Frame) reader.Start(content.Span);
                 if (type!=DesktopMessage.Pixels || reader.Read(content.Span) is not { } frame) continue;
-                if (DesktopVideoEncoder.Flag(frame.Format)!=DesktopVideoFormats.None) bounds.Check(frame);
+                var codec=DesktopVideoEncoder.Flag(frame.Format);
+                if (codec!=DesktopVideoFormats.None) bounds.Check(frame);
                 bool drawn=Decode(frame,decoder,ref canvas,measureScroll);
-                if (drawn) deliveredFormats|=DesktopVideoEncoder.Flag(frame.Format);
+                if (drawn) deliveredFormats|=codec;
                 var now=Stopwatch.GetTimestamp();
                 long delivered=now;
                 int chunks=(frame.Image.Length+DesktopTransport.MessageLimit-DesktopProtocol.HeaderSize-1)/
@@ -167,6 +173,11 @@ internal static class DesktopMotionProbe
                 if (delay==0 && mbps==0) DesktopPresentation.Acknowledge(viewer,id,frame.Sequence);
                 else painted.Writer.TryWrite((frame.Sequence,delivered+delay*Stopwatch.Frequency/1000));
                 bool captured=captureTimes.TryRemove(frame.Sequence,out long capturedAt);
+                if (captured && burstAt is not null && codec!=DesktopVideoFormats.None)
+                {
+                    int burst=burstAt(capturedAt);
+                    burstFormats[burst]=burstFormats.GetValueOrDefault(burst)|codec;
+                }
                 if (!drawn || Stopwatch.GetElapsedTime(start,delivered).TotalSeconds>runSeconds) continue;
                 now=delivered;
                 if (Stopwatch.GetElapsedTime(start,now).TotalSeconds<2.5) continue;
@@ -187,6 +198,8 @@ internal static class DesktopMotionProbe
         if (draw is not null && !measureScroll && deliveredFormats!=video)
             throw new IOException($"Automatic selection sent {deliveredFormats}; expected trials for {video}. " +
                 $"Drawn after startup: {string.Join(", ",widths.Select(kv=>$"{kv.Key}:{kv.Value}"))}.");
+        if (burstFormats.Any(pair=>(pair.Value&(pair.Value-1))!=0))
+            throw new IOException($"A motion burst changed formats: {string.Join(", ",burstFormats.Select(kv=>$"{kv.Key}:{kv.Value}"))}.");
         if (times.Count<5) throw new IOException("Motion capture produced too few frames.");
         int moved=widths.Where(x=>x.Key.Format==DesktopPixels.Scroll).Sum(x=>x.Value);
         if (measureScroll && (scroll ? moved<times.Count*.75 : moved!=0))

@@ -44,7 +44,7 @@ internal sealed partial class DesktopStream(DesktopVideoFormats formats=DesktopV
                     captureAt=0;
                 }
                 int buffered=wire.BufferedBytes;
-                var plan=pacing.Next(video.Available,buffered);
+                var plan=pacing.Next(video.Available,buffered,pipeline is not { Busy:true } && pipeline is not { Preparing:true });
                 if (started>=captureAt && buffered<96*1024)
                 {
                     DesktopInputTarget.CursorPosition(area,cursor);

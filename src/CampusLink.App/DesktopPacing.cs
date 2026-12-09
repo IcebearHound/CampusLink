@@ -39,7 +39,7 @@ internal sealed class DesktopPacing(bool preferVideo=false,TimeProvider? time=nu
         }
     }
 
-    internal Plan Next(DesktopVideoFormats available,int buffered=0)
+    internal Plan Next(DesktopVideoFormats available,int buffered=0,bool videoIdle=true)
     {
         lock (gate)
         {
@@ -55,7 +55,8 @@ internal sealed class DesktopPacing(bool preferVideo=false,TimeProvider? time=nu
             int credits=congested || oldest>180 || sendDelay>130
                 ? 2
                 : Math.Clamp((int)Math.Ceiling(Math.Max(sendDelay,16)*cadence/1000)+2,3,8);
-            return new(Edges[level],cadence,quality,credits,codecs.Plan(available,Edges[level],constrained,bitrate));
+            bool quiet=videoIdle && !video && !congested && waiting.Count==0;
+            return new(Edges[level],cadence,quality,credits,codecs.Plan(available,Edges[level],constrained,bitrate,quiet));
         }
     }
 
@@ -84,7 +85,11 @@ internal sealed class DesktopPacing(bool preferVideo=false,TimeProvider? time=nu
             outstanding+=bytes;
             if (epoch!=displayEpoch || (epoch&1)!=0) return;
             bool video=observation is not null;
-            if (video) lastVideo=now;
+            if (observation is { } active)
+            {
+                lastVideo=now;
+                codecs.Started(active);
+            }
             // Skip startup and count several patches from one capture as one work sample.
             if (initial || continuation) return;
             samples++;
