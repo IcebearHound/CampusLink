@@ -7,6 +7,7 @@ namespace CampusLink.Core;
 public sealed class DesktopTransport
 {
     internal const string Label = "campuslink.desktop.v1";
+    internal const string RecoveryLabel = Label + ".";
     public const int MessageLimit = 48 * 1024;
     private readonly Channel<byte[]> inbox = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(72) { SingleReader = true });
     private readonly TaskCompletionSource ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -17,20 +18,30 @@ public sealed class DesktopTransport
 
     internal delegate void SendPacket(int channel, ReadOnlySpan<byte> bytes);
 
-    internal DesktopTransport(Func<int, int> buffered, SendPacket send)
+    internal DesktopTransport(Func<int, int> buffered, SendPacket send, int generation=0, Guid? challenge=null)
     {
         this.buffered = buffered;
         this.send = send;
         Closed = closed.Token;
+        Generation=generation;
+        LocalChallenge=challenge ?? Guid.NewGuid();
     }
 
     public CancellationToken Closed { get; }
     public bool SupportsTextInput { get; internal set; }
+    public bool SupportsRequestReceipt { get; internal set; }
+    internal int Generation { get; }
+    internal DesktopTransport Next(int generation) => new(buffered,send,generation,LocalChallenge)
+    {
+        LocalVideo=LocalVideo,RemoteVideo=RemoteVideo,SupportsTextInput=SupportsTextInput,
+        SupportsRequestReceipt=SupportsRequestReceipt,LocalFingerprint=LocalFingerprint,
+        RemoteFingerprint=RemoteFingerprint,RemoteChallenge=RemoteChallenge
+    };
     public DesktopVideoFormats LocalVideo { get; init; }
     public DesktopVideoFormats RemoteVideo { get; internal set; }
 
     internal byte[]? LocalFingerprint,RemoteFingerprint;
-    internal Guid LocalChallenge { get; }=Guid.NewGuid();
+    internal Guid LocalChallenge { get; }
     internal Guid RemoteChallenge;
     public bool SupportsTrust => LocalFingerprint is not null && RemoteFingerprint is not null && RemoteChallenge!=Guid.Empty;
 

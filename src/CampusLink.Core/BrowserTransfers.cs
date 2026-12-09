@@ -54,7 +54,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
     private Link? current;
     public Guid? Peer => current?.Peer is { } p && p != Guid.Empty ? p : null;
     public BrowserClipboard? Clipboard => current?.Clipboard;
-    public DesktopTransport? Desktop => current?.Desktop;
+    public DesktopTransport? Desktop => current is { DesktopEnabled:true } link ? link.Transport.Desktop : null;
     public object? Connection => current is { Peer: var p } link && p != Guid.Empty ? link : null;
     public CancellationToken ConnectionClosed => current?.Transport.Closed ?? new CancellationToken(true);
     public bool SupportsPaths => current?.Paths == true;
@@ -75,6 +75,15 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
     public event Action<BrowserOutgoing,long>? SentProgress;
     public event Action? Disconnected;
     public event Action<object,bool>? LinkEnded;
+    public event Action<object,DesktopTransport>? DesktopReplaced;
+
+    public bool RepairDesktop(DesktopTransport previous)
+    {
+        if (current is not { DesktopRecovery:true,Transport:BrowserRtc rtc } link || rtc.Closed.IsCancellationRequested ||
+            !ReferenceEquals(rtc.Desktop,previous)) return false;
+        if (rtc.IsDesktopOfferer) return rtc.RestartDesktop(previous.Generation);
+        return TrySend(link,new {type="desktop-reopen",generation=previous.Generation});
+    }
 
     public void SetReconnectPermission(object connection,bool granted)
     {
@@ -103,7 +112,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
         public IWorkspaceTransport Transport { get; } = transport;
         public Guid Peer;
         public BrowserClipboard? Clipboard;
-        public DesktopTransport? Desktop;
+        public bool DesktopEnabled, DesktopRecovery;
         public bool Paths, Controls, KnownDevices, KnownReconnect;
         public volatile bool PeerAllowsReconnect, IntentionalClose;
         public readonly TaskCompletionSource Goodbye = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -129,10 +138,15 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
         token.ThrowIfCancellationRequested();
         var link = new Link(transport);
         if (Interlocked.CompareExchange(ref current,link,null) is not null) throw new InvalidOperationException("已有跨平台连接。");
+        if (transport is BrowserRtc rtc)
+            rtc.DesktopReplaced+=wire =>
+            {
+                if (ReferenceEquals(current,link)) DesktopReplaced?.Invoke(link,wire);
+            };
         _ = ReceiveAsync(link);
         try
         {
-            Send(link,new {type="hello",version=1,session,clipboard=clipboardEnabled ? 1 : 0,desktopClipboard=transport.Desktop is not null && (clipboardEnabled || desktopClipboardOnly) ? 1 : 0,paths=workspace is not null,transferControl=1,desktop=transport.Desktop is null ? 0 : 1,desktopText=transport.Desktop is not null,desktopVideo=(byte)(transport.Desktop?.LocalVideo ?? DesktopVideoFormats.None),desktopChallenge=transport.Desktop?.LocalChallenge,knownDevices=rememberDevices?1:0,knownReconnect=rememberDevices?1:0});
+            Send(link,new {type="hello",version=1,session,clipboard=clipboardEnabled ? 1 : 0,desktopClipboard=transport.Desktop is not null && (clipboardEnabled || desktopClipboardOnly) ? 1 : 0,paths=workspace is not null,transferControl=1,desktop=transport.Desktop is null ? 0 : 1,desktopText=transport.Desktop is not null,desktopRecovery=transport.Desktop is not null && transport is BrowserRtc {CanNegotiateDesktopRecovery:true} ? 1 : 0,desktopVideo=(byte)(transport.Desktop?.LocalVideo ?? DesktopVideoFormats.None),desktopChallenge=transport.Desktop?.LocalChallenge,knownDevices=rememberDevices?1:0,knownReconnect=rememberDevices?1:0});
             await link.Hello.Task.WaitAsync(TimeSpan.FromSeconds(8),token).ConfigureAwait(false);
         }
         catch { transport.Dispose(); throw; }
@@ -379,15 +393,20 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
                 desktop.RemoteVideo=(DesktopVideoFormats)(Number(obj,"desktopVideo")&(int)DesktopVideoFormats.All);
                 desktop.SupportsTextInput = obj.TryGetProperty("desktopText",out var textInput) && textInput.ValueKind==JsonValueKind.True;
                 if (Guid.TryParseExact(Value(obj,"desktopChallenge"),"D",out var challenge)) desktop.RemoteChallenge=challenge;
-                link.Desktop = desktop;
-                link.Transport.StartDesktop();
+                link.DesktopEnabled=true;
+                if (link.Transport is BrowserRtc rtc && rtc.CanNegotiateDesktopRecovery && Number(obj,"desktopRecovery")==1)
+                {
+                    link.DesktopRecovery=desktop.SupportsRequestReceipt=true;
+                    rtc.StartDesktop(recovery:true);
+                }
+                else link.Transport.StartDesktop();
             }
             link.KnownDevices=rememberDevices && Number(obj,"knownDevices")==1;
             link.KnownReconnect=link.KnownDevices && Number(obj,"knownReconnect")==1;
             link.Peer = other;
             link.Controls = Number(obj,"transferControl") == 1;
             bool manualClipboard = clipboardEnabled && Number(obj,"clipboard") == 1;
-            bool desktopClipboard = (clipboardEnabled || desktopClipboardOnly) && link.Desktop is not null &&
+            bool desktopClipboard = (clipboardEnabled || desktopClipboardOnly) && link.DesktopEnabled &&
                 Number(obj,"desktopClipboard") == 1;
             if (manualClipboard || desktopClipboard)
             {
@@ -396,6 +415,14 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
                 link.Clipboard.Changed += () => _ = InvalidateClipboardAsync(link);
             }
             link.Hello.TrySetResult(other);
+            return;
+        }
+        if (type=="desktop-reopen")
+        {
+            if (link.DesktopRecovery && link.Transport is BrowserRtc rtc &&
+                obj.TryGetProperty("generation",out var value) && value.ValueKind==JsonValueKind.Number &&
+                value.TryGetInt32(out int generation) && generation>=0)
+                rtc.RestartDesktop(generation);
             return;
         }
         if (type=="known-device")
@@ -676,7 +703,11 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
     private static long Number(JsonElement o,string field) => o.TryGetProperty(field,out var p) && p.ValueKind == JsonValueKind.Number &&
         p.TryGetInt64(out var n) ? n : -1L;
     private static void Send(Link link,object data) => link.Transport.Send(JsonSerializer.Serialize(data,Json));
-    private static void TrySend(Link link,object data) { try { Send(link,data); } catch (Exception e) when (e is IOException or InvalidOperationException) { } }
+    private static bool TrySend(Link link,object data)
+    {
+        try { Send(link,data); return true; }
+        catch (Exception e) when (e is IOException or InvalidOperationException) { return false; }
+    }
     public void Disconnect() => current?.Transport.Dispose();
 
     public void Dispose()

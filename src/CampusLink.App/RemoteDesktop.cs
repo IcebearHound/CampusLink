@@ -16,7 +16,7 @@ namespace CampusLink.App;
 /// <summary>One locally authorized desktop session across both paired devices and mesh rooms.</summary>
 internal sealed partial class RemoteDesktop : IDisposable
 {
-    internal sealed class Peer(DesktopTransport wire,string name,BrowserClipboard? clipboard,Action<bool>? wakeChanged,Func<string,Task>? offerFile,KnownDevice? automaticIdentity)
+    internal sealed class Peer(DesktopTransport wire,string name,BrowserClipboard? clipboard,Action<bool>? wakeChanged,Func<string,Task>? offerFile,KnownDevice? automaticIdentity,Func<DesktopTransport,bool>? repair)
     {
         public readonly DesktopTransport Wire = wire;
         public readonly string Name = name;
@@ -25,6 +25,8 @@ internal sealed partial class RemoteDesktop : IDisposable
         public bool? WakeOffered;
         public readonly Func<string,Task>? OfferFile=offerFile;
         public KnownDevice? AutomaticIdentity=automaticIdentity;
+        public readonly Func<DesktopTransport,bool>? Repair=repair;
+        public bool CanRepair => Wire.SupportsRequestReceipt && Repair is not null;
         public long LastRequest;
     }
 
@@ -44,6 +46,8 @@ internal sealed partial class RemoteDesktop : IDisposable
         public readonly DesktopFrameReader Frames = new();
         public readonly DesktopVideoDecoder Video = new();
         public readonly DesktopVideoBounds VideoBounds = new();
+        public bool RequestSent, RequestReceived, Retried;
+        public long RequestSentAt;
         public int UndrawnVideo;
         public DesktopRegion LastVideoRegion;
         public DesktopPixels LastVideoFormat;
@@ -64,9 +68,12 @@ internal sealed partial class RemoteDesktop : IDisposable
     internal DesktopTrustedDevices? Trusted { get; }
     internal event Action<Peer,bool>? ClipboardSessionChanged;
     private volatile Session? session;
+    private (Peer Peer,long At)? pendingRepair;
     internal DesktopViewer? Viewer => session?.Viewer;
     private bool disposed;
     private static readonly TimeSpan ConsentTime = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan DeliveryTime = TimeSpan.FromSeconds(8);
+    private static readonly TimeSpan RepairTime = TimeSpan.FromSeconds(12);
     private static readonly TimeSpan SilenceTime = TimeSpan.FromSeconds(6);
     private const int StopHotkey = 0x3a19;
 
@@ -82,15 +89,25 @@ internal sealed partial class RemoteDesktop : IDisposable
         SystemEvents.DisplaySettingsChanged += DisplayChanged;
     }
 
-    internal Peer? Track(DesktopTransport? wire,string name,BrowserClipboard? clipboard=null,KnownDevice? automaticIdentity=null,Action<bool>? wakeChanged=null,Func<string,Task>? offerFile=null)
+    internal Peer? Track(DesktopTransport? wire,string name,BrowserClipboard? clipboard=null,KnownDevice? automaticIdentity=null,Action<bool>? wakeChanged=null,Func<string,Task>? offerFile=null,Func<DesktopTransport,bool>? repair=null)
     {
-        if (wire is null || wire.Closed.IsCancellationRequested) return null;
-        var peer = new Peer(wire,name,clipboard,wakeChanged,offerFile,automaticIdentity);
+        if (wire is null) return null;
+        var peer = new Peer(wire,name,clipboard,wakeChanged,offerFile,automaticIdentity,repair);
         _ = Task.Run(() => ReadAsync(peer));
         return peer;
     }
 
-    internal void Request(Peer peer)
+    internal void Request(Peer peer) => Request(peer,retried:false);
+
+    internal void ResumeAfterRepair(Peer? previous,Peer? repaired)
+    {
+        if (pendingRepair is not { } pending || pending.Peer!=previous) return;
+        pendingRepair=null;
+        if (!disposed && repaired is not null && session is null && clock.GetElapsedTime(pending.At)<RepairTime)
+            Request(repaired,retried:true);
+    }
+
+    private void Request(Peer peer,bool retried)
     {
         if (session is { } current && !EndIfExpired(current))
         {
@@ -98,9 +115,15 @@ internal sealed partial class RemoteDesktop : IDisposable
             notify("请先结束当前的远程桌面会话。");
             return;
         }
-        if (peer.Wire.Closed.IsCancellationRequested) { notify("远程桌面通道已断开，请重新配对。"); return; }
+        if (pendingRepair is { } pending && pending.Peer==peer && clock.GetElapsedTime(pending.At)<RepairTime) return;
+        pendingRepair=null;
+        if (peer.Wire.Closed.IsCancellationRequested)
+        {
+            if (retried || !TryRepair(peer)) notify("远程桌面通道已断开。请重新连接设备后再试。");
+            return;
+        }
         peer.WakeOffered=null;
-        var s=session=new(peer,Guid.NewGuid(),Phase.Requesting,clock.GetTimestamp());
+        var s=session=new(peer,Guid.NewGuid(),Phase.Requesting,clock.GetTimestamp()) { Retried=retried };
         var viewer=new DesktopViewer(peer.Name,input=>SendInput(s,input),text=>SendText(s,text),()=>End(s),
             folder=>RequestWorkspace(s,folder),path=>RequestFile(s,path),enabled=>SetClipboard(s,enabled));
         s.Window=s.Viewer=viewer;
@@ -125,10 +148,14 @@ internal sealed partial class RemoteDesktop : IDisposable
             try { proof=Trusted?.Proof(s.Peer.Wire,s.Id); }
             catch (Exception ex) when (ex is IOException or System.Security.Cryptography.CryptographicException)
             { notify("无法验证已保存的屏幕和键鼠授权，可能需要对方重新同意。"); }
-            Send(s,DesktopMessage.Request,proof ?? []);
+            s.RequestSent=true;
+            s.RequestSentAt=clock.GetTimestamp();
+            if (!TrySend(s.Peer,s.Id,DesktopMessage.Request,proof ?? []))
+                RequestFailed(s,"请求无法发送。");
+            else if (!s.Peer.Wire.SupportsRequestReceipt) s.Viewer?.WaitingForPeer(received:false);
         }
         catch (Exception ex) when (ex is OperationCanceledException or TimeoutException or IOException)
-        { if (session==s) End(s,"未能打开远程桌面通道。请重新连接对方设备后再试。",send:false); }
+        { if (session==s) RequestFailed(s,"未能打开远程桌面通道。"); }
     }
 
     private async Task Watch(Session s)
@@ -157,16 +184,54 @@ internal sealed partial class RemoteDesktop : IDisposable
     private bool EndIfExpired(Session s)
     {
         if (s.Peer.Wire.Closed.IsCancellationRequested)
-            End(s,"设备连接已断开，远程桌面已结束。",send:false);
+        {
+            if (s.Phase==Phase.Requesting) RequestFailed(s,"远程桌面通道已断开。");
+            else End(s,"远程桌面通道已断开，已结束共享。",send:false);
+        }
+        else if (s.Phase==Phase.Requesting && s.RequestSent && s.Peer.Wire.SupportsRequestReceipt && !s.RequestReceived)
+        {
+            if (clock.GetElapsedTime(s.RequestSentAt)<DeliveryTime) return false;
+            RequestFailed(s,"未收到对方的远程请求回执。");
+        }
         else if (s.Phase is Phase.Approval or Phase.Requesting)
         {
-            if (clock.GetElapsedTime(s.Started)<ConsentTime) return false;
+            if (clock.GetElapsedTime(s.RequestReceived ? s.LastHeard : s.Started)<ConsentTime) return false;
             End(s,"远程桌面请求已超时。");
         }
         else if (clock.GetElapsedTime(Interlocked.Read(ref s.LastHeard))>SilenceTime)
             End(s,"远程桌面连接超时（超过 6 秒未收到对方响应），已结束。");
         else return false;
         return true;
+    }
+
+    private void RequestFailed(Session s,string reason)
+    {
+        End(s);
+        if (!s.Retried && TryRepair(s.Peer)) return;
+        notify(reason+"请重新连接设备后再试。");
+    }
+
+    private bool TryRepair(Peer peer)
+    {
+        if (!peer.CanRepair) return false;
+        var pending=(peer,clock.GetTimestamp());
+        pendingRepair=pending;
+        if (peer.Repair!(peer.Wire))
+        {
+            notify("远程请求未得到回应，正在重建远程桌面通道并重试…");
+            _=WatchRepair(pending);
+            return true;
+        }
+        pendingRepair=null;
+        return false;
+    }
+
+    private async Task WatchRepair((Peer Peer,long At) pending)
+    {
+        await Task.Delay(RepairTime);
+        if (disposed || pendingRepair!=pending) return;
+        pendingRepair=null;
+        notify("未能恢复远程桌面通道。请重新连接设备后再试，无需重新配对。");
     }
 
     private async Task ReadAsync(Peer peer)
@@ -183,7 +248,21 @@ internal sealed partial class RemoteDesktop : IDisposable
                     if (body.IsEmpty || body.Length==155)
                     {
                         string? key=body.IsEmpty ? null : peer.Wire.VerifyTrustProof(id,body.Span);
-                        if (body.IsEmpty || key is not null) await main.Dispatcher.InvokeAsync(()=>Offer(peer,id,key));
+                        await main.Dispatcher.InvokeAsync(()=>
+                        {
+                            try
+                            {
+                                if (body.IsEmpty || key is not null) Offer(peer,id,key);
+                                else if (peer.Wire.SupportsRequestReceipt) TrySend(peer,id,DesktopMessage.Decline,[1]);
+                                else TrySend(peer,id,DesktopMessage.Decline);
+                            }
+                            catch (Exception ex) when (ex is IOException or InvalidOperationException or ArgumentException or ExternalException)
+                            {
+                                if (session is { } failed && failed.Peer==peer && failed.Id==id)
+                                    End(failed,"无法处理这次远程请求。",decline:true);
+                                else TrySend(peer,id,DesktopMessage.Decline);
+                            }
+                        });
                     }
                     continue;
                 }
@@ -242,7 +321,11 @@ internal sealed partial class RemoteDesktop : IDisposable
             if (!main.Dispatcher.HasShutdownStarted)
                 await main.Dispatcher.InvokeAsync(() =>
                 {
-                    if (session is { } s && s.Peer==peer) End(s,"设备连接已断开，远程桌面已结束。",send:false);
+                    if (session is { } s && s.Peer==peer)
+                    {
+                        if (s.Phase==Phase.Requesting) RequestFailed(s,"远程桌面通道已断开。");
+                        else End(s,"远程桌面通道已断开，已结束共享。",send:false);
+                    }
                 });
         }
     }
@@ -318,7 +401,14 @@ internal sealed partial class RemoteDesktop : IDisposable
     private void Signal(Session s, DesktopMessage kind, ReadOnlyMemory<byte> body)
     {
         if (session!=s) return;
-        if (kind==DesktopMessage.Accept && s.Phase==Phase.Requesting && body.Length==1 && body.Span[0]<=1)
+        if (kind==DesktopMessage.RequestReceived && s.Phase==Phase.Requesting && !s.RequestReceived &&
+            s.Peer.Wire.SupportsRequestReceipt && body.IsEmpty)
+        {
+            s.RequestReceived=true;
+            Interlocked.Exchange(ref s.LastHeard,clock.GetTimestamp());
+            s.Viewer?.WaitingForPeer(received:true);
+        }
+        else if (kind==DesktopMessage.Accept && s.Phase==Phase.Requesting && body.Length==1 && body.Span[0]<=1)
         {
             s.Control=body.Span[0]==1;
             Interlocked.Exchange(ref s.LastHeard,clock.GetTimestamp());
@@ -333,8 +423,13 @@ internal sealed partial class RemoteDesktop : IDisposable
             BinaryPrimitives.ReadInt64LittleEndian(body.Span)==s.LastProbe && s.LastProbe!=0)
             s.Viewer?.UpdateLatency(Stopwatch.GetElapsedTime(s.LastProbe).TotalMilliseconds);
         else if (FeatureSignal(s,kind,body)) return;
-        else if (kind==DesktopMessage.Decline && s.Phase==Phase.Requesting && body.IsEmpty)
-            End(s,"对方未同意或暂时无法共享。请确认对方已登录、未锁屏，稍后再试。",send:false);
+        else if (kind==DesktopMessage.Decline && s.Phase==Phase.Requesting)
+        {
+            if (body.IsEmpty)
+                End(s,"对方未同意或暂时无法共享。请确认对方已登录、未锁屏，稍后再试。",send:false);
+            else if (s.Peer.Wire.SupportsRequestReceipt && body.Length==1 && body.Span[0]==1)
+                End(s,"接收端未能验证远程信任凭据。请重新连接设备后再试。",send:false);
+        }
         else if (kind==DesktopMessage.End && body.IsEmpty) End(s,"对方已结束远程桌面。",send:false);
     }
 
@@ -409,6 +504,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         accept.IsEnabled=monitors.Length!=0;
         window.Closed+=(_,_)=> { if (session==s && s.Window==window) End(s,decline:true,close:false); };
         requests.Show(window);
+        if (peer.Wire.SupportsRequestReceipt) TrySend(peer,id,DesktopMessage.RequestReceived);
         _=Watch(s);
     }
 
@@ -706,6 +802,7 @@ internal sealed partial class RemoteDesktop : IDisposable
     public void Dispose()
     {
         disposed=true;
+        pendingRepair=null;
         SystemEvents.SessionSwitch-=SessionSwitch;
         SystemEvents.DisplaySettingsChanged-=DisplayChanged;
         if (session is { } s) End(s);

@@ -30,7 +30,7 @@ public sealed partial class BrowserRtc : IWorkspaceTransport
     public BrowserRtc(bool host, bool useStun = true, bool desktopEnabled = false, DesktopVideoFormats desktopVideo = DesktopVideoFormats.None)
     {
         offerer=host;
-        if (desktopEnabled) Desktop=new(Native.rtcGetBufferedAmount,SendDesktop) {LocalVideo=desktopVideo};
+        if (desktopEnabled) desktopTransport=new(Native.rtcGetBufferedAmount,SendDesktop) {LocalVideo=desktopVideo};
         Closed=closed.Token;
         state=(_,value,_) => { if(value is 3 or 4 or 5) SignalClose(); };
         gathering=(_,value,_) => { if(value==2) gathered.TrySetResult(); };
@@ -58,7 +58,7 @@ public sealed partial class BrowserRtc : IWorkspaceTransport
         catch { Dispose(); throw; }
     }
 
-    private void Attach(int id)
+    private void Attach(int id,bool local=false)
     {
         lock(sync)
         {
@@ -67,7 +67,7 @@ public sealed partial class BrowserRtc : IWorkspaceTransport
             var label=new byte[64];
             if (Native.rtcGetDataChannelLabel(id,label,label.Length)<0) { SignalClose(); return; }
             var name=Read(label);
-            if (name==DesktopTransport.Label && Desktop is { } desktop) { AttachDesktop(id,desktop); return; }
+            if (Desktop is { } desktop && AttachDesktop(id,name,desktop,local)) return;
             if(data>=0 || name!=Label)
             { SignalClose(); return; }
             data=id;
@@ -168,21 +168,24 @@ public sealed partial class BrowserRtc : IWorkspaceTransport
     }
     private void SignalClose()
     {
-        Desktop?.Stop();
         if(inbox.Writer.TryComplete()) closed.Cancel();
+        Desktop?.Stop();
     }
     public void Dispose()
     {
         int[] ids;
+        DesktopBinding? desktop;
         lock(sync)
         {
             if(disposed!=0) return;
             disposed=1;
             ids=channels.ToArray();
+            desktop=desktopBinding;
         }
         SignalClose();
         foreach(var id in ids) Native.rtcDeleteDataChannel(id);
         Native.rtcDeletePeerConnection(connection);
+        GC.KeepAlive(desktop);
         GC.KeepAlive(this);
     }
 

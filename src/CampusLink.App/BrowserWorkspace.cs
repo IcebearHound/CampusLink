@@ -126,6 +126,14 @@ internal sealed partial class BrowserWorkspace : IDisposable
             }
         });
 
+        transfers.DesktopReplaced += (link,wire) => main.Dispatcher.InvokeAsync(() =>
+        {
+            if (closed || !ReferenceEquals(transfers.Connection,link) || transfers.Desktop!=wire) return;
+            var previous=desktopPeer;
+            TrackDirectDesktop(previous?.AutomaticIdentity);
+            desktop.ResumeAfterRepair(previous,desktopPeer);
+            Refresh();
+        });
         transfers.LinkEnded += (link,reconnect) => main.Dispatcher.InvokeAsync(() => { if (!closed) KnownLinkEnded(link,reconnect); });
 
         PairingPanel=BuildPairingPanel();
@@ -548,8 +556,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
         string? family=bluetooth is null ? current.Rtc.AddressFamilyLabel() : null;
         peerName = string.IsNullOrWhiteSpace(name) ? "对方设备" : name;
         // Saved-device signaling authenticates this WebRTC link against the saved key.
-        desktopPeer=desktop.Track(transfers.Desktop,peerName,transfers.Clipboard,current.SavedDevice,ReceiveWakeGrant,
-            path=>ShareAsync([main.SharedFiles.BrowseFile(path)]));
+        TrackDirectDesktop(current.SavedDevice);
         _=LearnDeviceAsync(current.SavedDevice);
         if (transfers.Clipboard is { } live)
         {
