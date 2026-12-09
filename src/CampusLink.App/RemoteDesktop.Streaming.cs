@@ -33,6 +33,7 @@ internal sealed partial class RemoteDesktop
     private void ShowStreamRequest(Session s)
     {
         var window=new PopupWindow("新版远程桌面 · "+s.Peer.Name,428) {ShowInTaskbar=true};
+        RemoteDesktopTaskbar.Separate(window);
         var body=new StackPanel {Margin=new(20,10,20,20)};
         window.Content=body;
         s.Window=window;
@@ -42,6 +43,11 @@ internal sealed partial class RemoteDesktop
         ActionButton(buttons,"结束连接",()=>End(s));
         window.Closed+=(_,_)=> { if (session==s) End(s,close:false); };
         window.Show();
+        if (HwndSource.FromHwnd(new WindowInteropHelper(window).Handle) is { } source)
+            s.StreamDisplayPower=new(source,awake=>
+            {
+                if (!awake && session==s) End(s,"本机显示器已关闭，新版远程桌面已结束。");
+            });
     }
 
     private void OfferStream(Peer peer,Guid id,string key)
@@ -76,11 +82,17 @@ internal sealed partial class RemoteDesktop
     private async Task StartStreamHost(Session s,bool remember)
     {
         if (session!=s || s.LaunchingStream || WorkspaceOwner is not { } workspace || s.VerifiedKey is not { } key) return;
+        if (!DesktopInputTarget.IsInteractiveDesktop() || !DesktopInputTarget.CanControl)
+        { End(s,"当前 Windows 桌面不可控制。",decline:true); return; }
         s.LaunchingStream=true;
+        s.RequestReceived=true;
+        Interlocked.Exchange(ref s.LastHeard,clock.GetTimestamp());
+        if (!Send(s,DesktopMessage.RequestReceived,[1])) return;
         var token=s.Life.Token;
         var previous=s.Window;
         var window=new PopupWindow("正在共享 · 新版远程桌面",417)
         {Topmost=true,ShowInTaskbar=true,ShowActivated=false};
+        RemoteDesktopTaskbar.Separate(window);
         s.Window=window;
         var body=new StackPanel {Margin=new(20,8,20,20)};
         window.Content=body;
@@ -139,6 +151,13 @@ internal sealed partial class RemoteDesktop
             s.RequestReceived=true;
             Interlocked.Exchange(ref s.LastHeard,clock.GetTimestamp());
             if (s.StreamStatus is not null) s.StreamStatus.Text="对方已收到请求，等待授权并准备串流…";
+        }
+        else if (kind==DesktopMessage.RequestReceived && s.Phase==Phase.Requesting && !s.StreamPeerApproved &&
+            body.Length==1 && body.Span[0]==1)
+        {
+            s.RequestReceived=s.StreamPeerApproved=true;
+            Interlocked.Exchange(ref s.LastHeard,clock.GetTimestamp());
+            if (s.StreamStatus is not null) s.StreamStatus.Text="对方已允许控制，正在准备串流…";
         }
         else if (kind==DesktopMessage.StreamReady && (s.Phase==Phase.Requesting || s.Phase==Phase.Viewing && s.AwaitingPin) &&
             !s.LaunchingStream && body.Length==1 && body.Span[0]<=1)

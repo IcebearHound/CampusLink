@@ -42,7 +42,8 @@ internal sealed partial class RemoteDesktop : IDisposable
         public ManagedDesktopHost? StreamHost;
         public ManagedDesktopProcess? StreamProcess;
         public Task<bool>? StreamPairConfirmation;
-        public bool AwaitingPin, LaunchingStream;
+        public DesktopDisplayPower? StreamDisplayPower;
+        public bool AwaitingPin, LaunchingStream, StreamPeerApproved;
         public long LastHeard = started;
         public volatile Phase Phase = phase;
         public Window? Window;
@@ -831,6 +832,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         s.Life.Cancel();
         s.StreamProcess?.Dispose();
         s.StreamHost?.Dispose();
+        s.StreamDisplayPower?.Dispose();
         s.Video.Dispose();
         s.Input?.Release();
         if (s.Hotkey && s.Source is { IsDisposed:false } source) UnregisterHotKey(source.Handle,StopHotkey);

@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -7,12 +8,13 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using CampusLink.App;
 using CampusLink.Core;
 
 internal static class StreamingDesktopProbe
 {
-    internal static async Task RunAsync(CancellationToken token)
+    internal static async Task RunAsync(string? preview,CancellationToken token)
     {
         Check(RemoteDesktop.StreamAddress(IPAddress.Parse("2001:db8::10"))=="[2001:db8::10]:47989","IPv6 endpoint formatting");
         Check(RemoteDesktop.StreamAddress(IPAddress.Parse("192.168.4.6"))=="192.168.4.6:47989","LAN endpoint formatting");
@@ -20,6 +22,18 @@ internal static class StreamingDesktopProbe
             RemoteDesktop.StreamAddress(IPAddress.Parse("fe80::1%3")) is null,"Unsupported endpoints must not be launched");
         Check(ManagedDesktopHost.DecodePin("0012"u8)=="0012" && ManagedDesktopHost.DecodePin("1 22"u8) is null &&
             ManagedDesktopHost.DecodePin("12345"u8) is null,"Pairing PIN wire parser");
+        var command=new ProcessStartInfo(Environment.ProcessPath!) {UseShellExecute=false,CreateNoWindow=true};
+        if (Path.GetFileNameWithoutExtension(command.FileName).Equals("dotnet",StringComparison.OrdinalIgnoreCase))
+            command.ArgumentList.Add(typeof(StreamingDesktopProbe).Assembly.Location);
+        command.ArgumentList.Add("--managed-stream-child");
+        using (var owned=ManagedDesktopProcess.Start(command))
+        using (var observer=Process.GetProcessById(owned.Process.Id))
+        {
+            var exited=observer.WaitForExitAsync(token);
+            Check(!exited.IsCompleted,"The process fixture was not running before closing the streaming job.");
+            owned.Dispose();
+            await exited.WaitAsync(TimeSpan.FromSeconds(5),token);
+        }
         var root=Directory.CreateTempSubdirectory("campuslink-stream-probe-");
         var main=new Window {Width=360,Height=175};
         try
@@ -60,6 +74,20 @@ internal static class StreamingDesktopProbe
             DesktopProtocol.Send(wire,DesktopMessage.RequestReceived,id);
             var window=Application.Current.Windows.Cast<Window>().Single(w=>w.Title=="新版远程桌面 · 流式测试电脑");
             while (!Elements<TextBlock>(window).Any(text=>text.Text.Contains("对方已收到",StringComparison.Ordinal)))
+                await Task.Delay(10,token);
+            if (preview is not null)
+            {
+                window.UpdateLayout();
+                var capture=new RenderTargetBitmap((int)Math.Ceiling(window.ActualWidth),(int)Math.Ceiling(window.ActualHeight),
+                    96,96,PixelFormats.Pbgra32);
+                capture.Render(window);
+                var png=new PngBitmapEncoder();
+                png.Frames.Add(BitmapFrame.Create(capture));
+                using var file=File.Create(preview);
+                png.Save(file);
+            }
+            DesktopProtocol.Send(wire,DesktopMessage.RequestReceived,id,[1]);
+            while (!Elements<TextBlock>(window).Any(text=>text.Text.Contains("对方已允许",StringComparison.Ordinal)))
                 await Task.Delay(10,token);
             DesktopProtocol.Send(wire,DesktopMessage.StreamReady,Guid.NewGuid(),[0]);
             window.Close();
