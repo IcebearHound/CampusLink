@@ -302,6 +302,8 @@ internal static class BrowserSmoke
         a.SentProgress -= PauseAtCheckpoint;
         if (pending.Group != batch || paused.Count != BrowserTransfers.WindowBytes || !b.CanRetry(paused))
             throw new IOException("The folder scope or retained download checkpoint was lost.");
+        var moved = new WorkspaceFiles(Path.Combine(sandbox,"group-after-move"));
+        b.SetReceiveWorkspace(moved);
         var request = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         a.ResumeRequested += id => { if (id == grouped.Id) request.TrySetResult(); };
         b.RequestRetry(paused);
@@ -309,8 +311,17 @@ internal static class BrowserSmoke
         var done = await Wait(grouped.Id,"done",() => a.SendAsync(grouped,true,token));
         var received = await File.ReadAllBytesAsync(done.Path,token);
         var original = await File.ReadAllBytesAsync(small,token);
-        if (!received.AsSpan().SequenceEqual(original))
-            throw new IOException("The resumed file differs from its source.");
+        if (!received.AsSpan().SequenceEqual(original) || workspace.Relative(done.Path)!="big-folder/part.bin")
+            throw new IOException("A resumed file changed content or workspace after the device moved.");
+        var batchPart=await a.PrepareAsync(small,"file","next.bin",token,"big-folder/next.bin",batch);
+        var nextPart=await Wait(batchPart.Id,"done",()=>a.SendAsync(batchPart,false,token));
+        if (workspace.Relative(nextPart.Path)!="big-folder/next.bin")
+            throw new IOException("A previously offered folder was split across workspaces.");
+        var newFile=await a.PrepareAsync(small,"file","new-after-move.bin",token);
+        var newReceived=await Wait(newFile.Id,"done",()=>a.SendAsync(newFile,false,token));
+        if (moved.Relative(newReceived.Path)!=newFile.Name)
+            throw new IOException("A newly offered file ignored the device's new workspace.");
+        Console.WriteLine("PASS workspace move preserves paused file and folder scopes; new offers use the new group");
 
         var consent = a.Clipboard!.CaptureConsent()!.Value;
         var clip = await a.PrepareAsync(big,"clipboard-text","large-clipboard.txt",token,binding:a.ClipboardTransferToken(consent));

@@ -23,6 +23,7 @@ public sealed class BrowserIncoming(Guid id, Guid peer, string kind, string name
     public string Path { get; internal set; } = path;
     public string? Relative { get; } = relative;
     public BrowserFolder? Group { get; internal init; }
+    internal WorkspaceFiles? Workspace { get; init; }
     internal string? Binding { get; init; }
     internal BrowserTransfers.FolderApproval? Approval { get; init; }
     public long Count { get; internal set; }
@@ -39,10 +40,11 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
     public const long MaxFile = 1L << 30, MaxText = 1L << 20, MaxImage = 12L << 20;
     public const long ConfirmationBytes = 100_000_000, MaxClipboard = 256L << 20;
     private readonly Dictionary<(Guid Peer, Guid Group),FolderApproval> folders = [];
-    internal sealed class FolderApproval(string root,long size)
+    internal sealed class FolderApproval(string root,long size,WorkspaceFiles? workspace)
     {
         public readonly string Root = root;
         public readonly long Size = size;
+        public readonly WorkspaceFiles? Workspace = workspace;
         public readonly Dictionary<Guid,long> Seen = [];
         public long Total;
         public bool Accepted, Declined;
@@ -52,6 +54,10 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
     private readonly SemaphoreSlim gate = new(1);
     private readonly Dictionary<Guid,BrowserIncoming> incoming = [];
     private Link? current;
+    private WorkspaceFiles? receiveWorkspace = workspace;
+
+    // Moving a device affects new offers, not transfers already offered or resumed.
+    internal void SetReceiveWorkspace(WorkspaceFiles files) => Volatile.Write(ref receiveWorkspace,files);
     public Guid? Peer => current?.Peer is { } p && p != Guid.Empty ? p : null;
     public BrowserClipboard? Clipboard => current?.Clipboard;
     public DesktopTransport? Desktop => current is { DesktopEnabled:true } link ? link.Transport.Desktop : null;
@@ -147,7 +153,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
         _ = ReceiveAsync(link);
         try
         {
-            Send(link,new {type="hello",version=1,session,clipboard=clipboardEnabled ? 1 : 0,desktopClipboard=transport.Desktop is not null && (clipboardEnabled || desktopClipboardOnly) ? 1 : 0,paths=workspace is not null,transferControl=1,desktop=transport.Desktop is null ? 0 : 1,desktopText=transport.Desktop is not null,desktopApp=transport.Desktop is not null ? 1 : 0,desktopRecovery=transport.Desktop is not null && transport is BrowserRtc {CanNegotiateDesktopRecovery:true} ? 1 : 0,desktopVideo=(byte)(transport.Desktop?.LocalVideo ?? DesktopVideoFormats.None),desktopScroll=transport.Desktop?.LocalScroll==true ? 1 : 0,desktopStreaming=transport.Desktop?.LocalStreaming==true ? 1 : 0,desktopChallenge=transport.Desktop?.LocalChallenge,knownDevices=rememberDevices?1:0,knownReconnect=rememberDevices?1:0});
+            Send(link,new {type="hello",version=1,session,clipboard=clipboardEnabled ? 1 : 0,desktopClipboard=transport.Desktop is not null && (clipboardEnabled || desktopClipboardOnly) ? 1 : 0,paths=Volatile.Read(ref receiveWorkspace) is not null,transferControl=1,desktop=transport.Desktop is null ? 0 : 1,desktopText=transport.Desktop is not null,desktopApp=transport.Desktop is not null ? 1 : 0,desktopRecovery=transport.Desktop is not null && transport is BrowserRtc {CanNegotiateDesktopRecovery:true} ? 1 : 0,desktopVideo=(byte)(transport.Desktop?.LocalVideo ?? DesktopVideoFormats.None),desktopScroll=transport.Desktop?.LocalScroll==true ? 1 : 0,desktopStreaming=transport.Desktop?.LocalStreaming==true ? 1 : 0,desktopChallenge=transport.Desktop?.LocalChallenge,knownDevices=rememberDevices?1:0,knownReconnect=rememberDevices?1:0});
             await link.Hello.Task.WaitAsync(TimeSpan.FromSeconds(8),token).ConfigureAwait(false);
         }
         catch { transport.Dispose(); throw; }
@@ -485,11 +491,12 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
         }
         if (type == "offer")
         {
+            var destination = Volatile.Read(ref receiveWorkspace);
             var name = Value(obj,"name");
             var hash = Value(obj,"hash");
             var kind = Value(obj,"kind");
-            var relative = workspace is not null && link.Paths && kind == "file" ? Value(obj,"relative") : null;
-            if (workspace is not null && kind == "file")
+            var relative = destination is not null && link.Paths && kind == "file" ? Value(obj,"relative") : null;
+            if (destination is not null && kind == "file")
             {
                 try { ReceivePaths.Validate(relative ?? name ?? ""); }
                 catch (IOException) { TrySend(link,new {type="skip",id}); return; }
@@ -521,7 +528,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
                 if (!folders.TryGetValue(key,out approval))
                 {
                     if (folders.Count >= 400) { TrySend(link,new {type="skip",id}); return; }
-                    folders.Add(key,approval = new(root,total));
+                    folders.Add(key,approval = new(root,total,destination));
                 }
                 if (approval.Declined || approval.Root != root || approval.Size != total ||
                     (approval.Seen.TryGetValue(id,out var known) ? old is null || known != size :
@@ -536,7 +543,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
                 { TrySend(link,new {type="skip",id}); return; }
                 link.Receiving = old;
                 if (old.Completed) { TrySend(link,new {type="ready",id,count=size}); return; }
-                if (old.Accepted || approval?.Accepted == true || !NeedsConsent(size,group) && autoAccept && workspace is not null && old.Kind == "file") AcceptAutomatically(link,old);
+                if (old.Accepted || approval?.Accepted == true || !NeedsConsent(size,group) && autoAccept && destination is not null && old.Kind == "file") AcceptAutomatically(link,old);
                 else Change(old,"waiting");
                 return;
             }
@@ -548,16 +555,16 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
             }
             var item = new BrowserIncoming(id,link.Peer,kind,name,size,hash,
                 cachePayload?.Invoke(kind) ?? Path.Combine(directory,id.ToString("N")+".partial"),relative)
-                { Group=group, Approval=approval, Binding=binding };
-            if (cachePayload is null && workspace is not null && kind == "file")
+                { Group=group, Approval=approval, Binding=binding, Workspace=approval?.Workspace ?? destination };
+            if (cachePayload is null && item.Workspace is { } files && kind == "file")
             {
-                try { item.Path = workspace.NewPart(); }
+                try { item.Path = files.NewPart(); }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 { TrySend(link,new {type="interrupt",id}); Change(item,"failed"); return; }
             }
             incoming[id] = item;
             link.Receiving = item;
-            if (approval?.Accepted == true || !NeedsConsent(size,group) && autoAccept && workspace is not null && kind == "file") AcceptAutomatically(link,item);
+            if (approval?.Accepted == true || !NeedsConsent(size,group) && autoAccept && destination is not null && kind == "file") AcceptAutomatically(link,item);
             else Change(item,"waiting");
             return;
         }
@@ -604,11 +611,11 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
                 Drop(link,r,"canceled");
                 return;
             }
-            if (workspace is not null && r.Kind == "file")
+            if (r.Workspace is { } files && r.Kind == "file")
             {
                 try
                 {
-                    r.Path = workspace.PublishFromCache(r.Path, r.Relative ?? r.Name);
+                    r.Path = files.PublishFromCache(r.Path, r.Relative ?? r.Name);
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {

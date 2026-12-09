@@ -6,6 +6,8 @@ using Microsoft.Win32;
 
 namespace CampusLink.App;
 
+public sealed record SavedWorkbenchGroup(Guid Id, string? Name);
+
 public sealed class Preferences
 {
     public string ReceiveDirectory { get; set; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "CampusLink");
@@ -30,6 +32,7 @@ public sealed class Preferences
     public bool? LightTheme { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public AppearanceMode? Appearance { get; set; }
+    public List<SavedWorkbenchGroup> WorkbenchGroups { get; set; } = [];
     public bool AutoCheckUpdates { get; set; } = true;
     public bool UpdatePrompts { get; set; } = true;
     public DateTimeOffset? LastUpdateCheck { get; set; }

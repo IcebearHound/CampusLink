@@ -39,7 +39,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
     private string sendStage = "";
     private bool resumeRequested;
     private bool closed;
-    public bool CacheInUse => sending is not null || saving || clipboardWrites != 0 || rooms.Any(r=>r.Starting || r.Ticket is not null || r.Peers.Count>0);
+    public bool CacheInUse => sending is not null || saving || clipboardWrites != 0 || rooms.Any(r=>r.Starting || r.Ticket is not null || r.Members.Count>0);
     private int clipboardWrites;
     private bool saving;
     private string peerName = "", channel = "", detail = "";
@@ -78,7 +78,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
         public bool OwnsTicket, Attached, Canceled, Offline, SwitchOffline, KnownIncoming, KnownAutomatic;
     }
     private bool PairBusy => attempt is not null || transfers.Peer is not null || sending is not null;
-    public bool SessionBusy => PairBusy || nearbyDiscovery is not null || rooms.Any(r=>r.Starting || r.Ticket is not null || r.Peers.Count>0);
+    public bool SessionBusy => PairBusy || nearbyDiscovery is not null || rooms.Any(r=>r.Starting || r.Ticket is not null || r.Members.Count>0);
 
     public BrowserWorkspace(MainWindow main, CacheLocations cache, Uri service)
     {
@@ -139,12 +139,13 @@ internal sealed partial class BrowserWorkspace : IDisposable
             if (closed || !ReferenceEquals(transfers.Connection,link) || transfers.Desktop!=wire) return;
             var previous=desktopPeer;
             TrackDirectDesktop(previous?.AutomaticIdentity);
-            if (primaryRoom?.Peers.Values.FirstOrDefault(p=>p.Engine==transfers) is { } primary) primary.Desktop=desktopPeer;
+            if (primaryRoom?.Members.FirstOrDefault(p=>p.Engine==transfers) is { } primary) primary.Desktop=desktopPeer;
             desktop.ResumeAfterRepair(previous,desktopPeer);
             Refresh();
         });
         transfers.LinkEnded += (link,reconnect) => main.Dispatcher.InvokeAsync(() => { if (!closed) KnownLinkEnded(link,reconnect); });
 
+        RestoreGroups();
         PairingPanel=BuildPairingPanel();
 
         var activity=new StackPanel();
@@ -567,10 +568,9 @@ internal sealed partial class BrowserWorkspace : IDisposable
                 if (bluetooth is null) await peer.Engine.AttachAsync(current.Rtc,token,wait);
                 else await peer.Engine.AttachAsync(bluetooth,token);
                 token.ThrowIfCancellationRequested();
-                group.FirstDevice ??= name;
                 peer.State=bluetooth is not null ? "蓝牙传输" :
                     current.Rtc.AddressFamilyLabel() is { } route ? route+" 直连" : "已直连";
-                group.Peers.Add(member.Id,peer);
+                AddMember(group,peer);
                 current.Attached=true;
                 TrackGroupPeer(peer);
                 room=group;
@@ -580,6 +580,8 @@ internal sealed partial class BrowserWorkspace : IDisposable
             }
             catch { FinishPeer(peer,"连接未建立"); bluetooth?.Dispose(); throw; }
         }
+        target ??= primaryRoom is { } previous && rooms.Contains(previous) ? previous : CreateGroup();
+        transfers.SetReceiveWorkspace(target.Files);
         if (bluetooth is null) await transfers.AttachAsync(current.Rtc,token,wait);
         else
         {
@@ -620,6 +622,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
         channel = bluetooth is not null ? "蓝牙 · 文件与剪贴板" :
             current.Nearby ? (family=="IPv6" ? "IPv6" : "局域网") + " · 加密直连" :
             family is null ? "WebRTC · 加密直连" : family + " · WebRTC 加密直连";
+        if (!rooms.Contains(target)) { rooms.Add(target); StoreGroups(); }
         var primary=AddPrimaryPeer(peerName,target);
         primary.Desktop=desktopPeer;
         Status($"已与「{peerName}」建立加密直连。");
@@ -1006,6 +1009,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
         cloudProbeLifetime.Cancel();
         cloudProbeLifetime.Dispose();
         foreach (var group in rooms.ToArray()) LeaveRoom(group);
+        foreach (var group in retiredRooms.ToArray()) ReleaseRetiredIfEmpty(group);
         DismissDialog(); sending?.Cancel(); attempt?.Lifetime.Cancel();
         foreach (var request in receiveRequests.Values) request.Dispose();
         receiveRequests.Clear();

@@ -42,7 +42,7 @@ internal sealed partial class BrowserWorkspace
             list.Items.Clear();
             foreach (var entry in rooms)
             {
-                var item=new DeviceChoiceItem(entry.Name,$"{entry.Peers.Values.Count(p=>!p.Ended && p.Engine.Peer is not null)} 台已连接设备","devices")
+                var item=new DeviceChoiceItem(entry.Name,$"{entry.Members.Count(Ready)} 台已连接设备","devices")
                     { Tag=entry };
                 list.Items.Add(item);
                 item.IsSelected=selected.Contains(entry);
@@ -69,6 +69,7 @@ internal sealed partial class BrowserWorkspace
         form.Loaded+=(_,_)=>{ input.Focus(); input.SelectAll(); };
         if (form.ShowDialog()!=true || !rooms.Contains(group) || string.IsNullOrWhiteSpace(input.Text)) return false;
         group.CustomName=input.Text.Trim();
+        StoreGroups();
         Refresh();
         return true;
     }
@@ -77,7 +78,7 @@ internal sealed partial class BrowserWorkspace
     {
         if (groups.Length==0 || !PopupWindow.Confirm(owner,
             groups.Length==1 ? "删除「"+groups[0].Name+"」？" : $"删除所选的 {groups.Length} 个设备组？",
-            "这些组的连接和邀请会结束，已保存的文件不受影响。","删除","trash")) return false;
+            "仍在这些组的设备将断开连接。文件可在设置 → 文件与数据 → 设备组文件位置找回。","删除","trash")) return false;
         foreach (var group in groups) LeaveRoom(group);
         return true;
     }

@@ -10,6 +10,7 @@ public partial class WidgetWindow : Window
     private readonly MainWindow main;
     private readonly DispatcherTimer hintClock = new() { Interval = TimeSpan.FromSeconds(4) };
     private IReadOnlyList<WorkspaceEntry>? visibleEntries;
+    private WorkspaceFiles? displayedFiles;
     private bool refreshingWorkspace, workspacePending, restoringSelection;
     private enum DropState { None, Ready, Busy, CopyUnavailable }
     private DropState dropState;
@@ -101,24 +102,26 @@ public partial class WidgetWindow : Window
             while (IsVisible && workspacePending)
             {
                 workspacePending = false;
+                var files=main.WidgetWorkspace;
                 IReadOnlyList<WorkspaceEntry>? entries = null;
-                try { entries = await Task.Run(() => main.SharedFiles.Browse("")); }
+                try { entries = await Task.Run(() => files.Browse("")); }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
-                if (IsVisible) UpdateWorkspaceList(entries);
+                if (IsVisible && ReferenceEquals(files,main.WidgetWorkspace)) UpdateWorkspaceList(files,entries);
             }
         }
         finally { refreshingWorkspace = false; }
     }
 
-    private void UpdateWorkspaceList(IReadOnlyList<WorkspaceEntry>? entries)
+    private void UpdateWorkspaceList(WorkspaceFiles files,IReadOnlyList<WorkspaceEntry>? entries)
     {
-        if (visibleEntries is null || entries is null || !visibleEntries.SequenceEqual(entries))
+        if (!ReferenceEquals(displayedFiles,files) || visibleEntries is null || entries is null || !visibleEntries.SequenceEqual(entries))
         {
             var selection = SelectedRows().Select(x => x.Local).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var scroll = WorkspaceList.Template?.FindName("PART_ScrollViewer", WorkspaceList) as ScrollViewer;
             double offset = scroll?.VerticalOffset ?? 0;
+            displayedFiles=files;
             visibleEntries = entries;
-            var rows = entries?.Select(entry => new WorkspaceRow(entry, Path.Combine(main.SharedFiles.Root, entry.Name))).ToArray();
+            var rows = entries?.Select(entry => new WorkspaceRow(entry, Path.Combine(files.Root, entry.Name))).ToArray();
             restoringSelection = true;
             try
             {
@@ -141,6 +144,7 @@ public partial class WidgetWindow : Window
 
     private void RefreshDropCard()
     {
+        if (!ReferenceEquals(displayedFiles,main.WidgetWorkspace)) RefreshWorkspace();
         WidgetStatus.Text = main.DeviceConnectionStatus;
         WidgetPeer.Text = main.InMeshRoom ? "房间内可选择接收设备" : main.DeviceConnected
             ? (string.IsNullOrWhiteSpace(main.DeviceDisplayName) ? "与当前设备共享新文件" : $"与 {main.DeviceDisplayName} 共享新文件")
@@ -285,26 +289,26 @@ public partial class WidgetWindow : Window
         if (!WorkspaceList.SelectedItems.Contains(row)) SelectOnly(row);
         if (menu.Items is [MenuItem share, MenuItem locate, ..])
         {
-            share.IsEnabled = main.DeviceConnected && !main.ChangingWorkspace;
+            share.IsEnabled = ReferenceEquals(displayedFiles,main.WidgetWorkspace) && main.DeviceConnected && !main.ChangingWorkspace;
             locate.IsEnabled = WorkspaceList.SelectedItems.Count == 1;
         }
     }
     private async void ShareMenu(object sender, RoutedEventArgs e)
     {
         var selected = SelectedRows();
-        if (selected.Length > 0 && main.DeviceConnected)
+        if (selected.Length > 0 && ReferenceEquals(displayedFiles,main.WidgetWorkspace) && main.DeviceConnected)
             await main.SendSelectedPathsAsync(selected.Select(x => x.Local).ToArray(),sendOwner:this);
     }
 
     private async void RemoveSelected(object sender, RoutedEventArgs e)
     {
         var selected = SelectedRows();
-        if (selected.Length == 0) return;
+        if (selected.Length == 0 || displayedFiles is not { } files) return;
         string target = selected.Length == 1 ? $"「{selected[0].Name}」" : $"所选的 {selected.Length} 项";
         if (main.Prompt("移出本机共享区？",
-            $"{target}将移到「已移除文件」，不会永久删除，也不会影响对端已收到的副本。可在设置 → 共享工作区找回。",
+            $"{target}将移到「已移除文件」，不会永久删除，也不会影响对端已收到的副本。可在工作区文件夹旁的 -removed 文件夹找回。",
             [("取消", 0), ("移除", 1)], owner: this) != 1) return;
-        var result = await main.RemoveWorkspaceItemsAsync(selected.Select(row => row.Entry.Relative).ToArray());
+        var result = await main.RemoveWorkspaceItemsAsync(files,selected.Select(row => row.Entry.Relative).ToArray());
         if (result is null) { Notice("工作区正在处理文件，请稍后移除。"); return; }
         WorkspaceList.UnselectAll();
         Notice(result.Value.Failed == 0 ? $"已移除 {result.Value.Removed} 项，可找回。" :

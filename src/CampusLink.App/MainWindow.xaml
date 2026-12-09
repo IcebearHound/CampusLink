@@ -71,89 +71,53 @@
       </StackPanel>
      </DockPanel>
      <StackPanel x:Name="WorkspacePage">
-      <Grid>
-       <Grid.ColumnDefinitions><ColumnDefinition Width="1.65*"/><ColumnDefinition Width="15"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-       <Border x:Name="DropArea" CornerRadius="16" Background="{DynamicResource Hero}" BorderBrush="{DynamicResource HeroLine}" BorderThickness="1"
-        AllowDrop="True" DragOver="OverFiles" DragLeave="LeaveFiles" Drop="DropFiles" ClipToBounds="True" MinHeight="202">
-        <Grid>
-         <Grid Width="152" Height="152" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-32,-27,0" IsHitTestVisible="False" Opacity=".55">
-          <Ellipse Width="150" Height="150" Stroke="{DynamicResource HeroLine}" StrokeThickness="1"/>
-          <Ellipse Width="116" Height="116" Stroke="{DynamicResource HeroLine}" StrokeThickness="1" StrokeDashArray="2,5"/>
-          <Ellipse Width="82" Height="82" Stroke="{DynamicResource HeroLine}" StrokeThickness="1"/>
-         </Grid>
-         <StackPanel Margin="21,17" VerticalAlignment="Center">
-          <Border Style="{StaticResource IconTile}" HorizontalAlignment="Left" Margin="0,0,0,8">
-           <ui:Glyph Kind="upload" Width="20" Height="20"/>
-          </Border>
-          <TextBlock x:Name="WorkspaceLocation" Style="{StaticResource Low}" Foreground="{DynamicResource Accent}" FontWeight="SemiBold" Margin="0,0,0,5"/>
-          <TextBlock Text="共享工作区" FontSize="24" FontWeight="SemiBold" Margin="0,0,0,4"/>
-          <TextBlock x:Name="WorkspaceImportHint" Text="拖入文件或文件夹。连接时共享，超过 100 MB 需对方确认；断开时保留在本机。" Style="{StaticResource Low}" TextWrapping="Wrap" Margin="0,0,0,14"/>
-          <WrapPanel>
-           <Button x:Name="ChooseFilesButton" Style="{StaticResource Primary}" ui:Glyph.Icon="file" Content="选择文件" Click="PickFiles" Margin="0,0,8,4" ToolTip="选择文件 · Ctrl+O"/>
-           <Button x:Name="ChooseFolderButton" ui:Glyph.Icon="folder" Content="选择文件夹" Click="PickFolder" BorderBrush="{DynamicResource HeroLine}" Margin="0,0,8,4"/>
-           <Button ui:Glyph.Icon="external" Style="{StaticResource Quiet}" Content="打开共享文件夹" Click="OpenWorkspaceFolder" Margin="0,0,0,4"/>
-          </WrapPanel>
-          <Border x:Name="ImportFeedback" Style="{StaticResource WorkspaceState}" Margin="0,9,0,0" Visibility="Collapsed">
-           <DockPanel>
-            <ui:Glyph x:Name="ImportIcon" Width="17" Height="17" Foreground="{DynamicResource Accent}" Margin="0,1,9,0" VerticalAlignment="Top"/>
-            <StackPanel>
-             <TextBlock x:Name="ImportTitle" FontSize="13" FontWeight="SemiBold" AutomationProperties.LiveSetting="Polite"/>
-             <TextBlock x:Name="ImportDetail" Style="{StaticResource Low}" TextWrapping="Wrap"/>
-             <ProgressBar x:Name="ImportProgress" Margin="0,7,0,0" AutomationProperties.Name="存入工作区的进度"/>
-            </StackPanel>
-           </DockPanel>
-          </Border>
-         </StackPanel>
-        </Grid>
-       </Border>
-       <Border Grid.Column="2" Style="{StaticResource Card}">
+      <DockPanel Margin="0,0,0,12">
+       <WrapPanel DockPanel.Dock="Right" HorizontalAlignment="Right">
+        <Button Style="{StaticResource Quiet}" ui:Glyph.Icon="monitor" Content="远程访问" Click="OpenRemoteAccess" Margin="5,0,0,0"/>
+        <Button Style="{StaticResource Primary}" ui:Glyph.Icon="plus" Content="新建设备组" Click="CreateWorkbenchGroup" Margin="7,0,0,0"/>
+       </WrapPanel>
+       <WrapPanel>
+        <RadioButton x:Name="GroupsTab" Style="{StaticResource Nav}" ui:Glyph.Icon="devices" GroupName="WorkspaceView"
+         Content="设备组" Click="ShowWorkspaceGroups" IsChecked="True" Margin="0,0,5,0"/>
+        <RadioButton Style="{StaticResource Nav}" ui:Glyph.Icon="history" GroupName="WorkspaceView"
+         Content="传输活动" Click="ShowWorkspaceActivity" Margin="0"/>
+       </WrapPanel>
+      </DockPanel>
+      <Border x:Name="ImportFeedback" Style="{StaticResource WorkspaceState}" Margin="0,0,0,10" Visibility="Collapsed">
+       <DockPanel>
+        <ui:Glyph x:Name="ImportIcon" Width="17" Height="17" Foreground="{DynamicResource Accent}" Margin="0,1,9,0" VerticalAlignment="Top"/>
         <StackPanel>
-         <StackPanel Orientation="Horizontal">
-          <ui:Glyph Kind="devices" Width="17" Height="17" Foreground="{DynamicResource Accent}" Margin="0,0,7,0"/>
-          <TextBlock Text="连接设备" Style="{StaticResource Low}" VerticalAlignment="Center" FontWeight="SemiBold"/>
+         <TextBlock x:Name="ImportTitle" FontSize="13" FontWeight="SemiBold" AutomationProperties.LiveSetting="Polite"/>
+         <TextBlock x:Name="ImportDetail" Style="{StaticResource Low}" TextWrapping="Wrap"/>
+         <ProgressBar x:Name="ImportProgress" Margin="0,7,0,0" AutomationProperties.Name="存入工作区的进度"/>
+        </StackPanel>
+       </DockPanel>
+      </Border>
+      <StackPanel x:Name="WorkbenchGroups">
+       <Border x:Name="NoGroups" Style="{StaticResource Card}" Margin="0,0,0,12">
+        <DockPanel>
+         <Button DockPanel.Dock="Right" ui:Glyph.Icon="link" Content="配对设备" Click="GoConnect" VerticalAlignment="Center" Margin="12,0,0,0"/>
+         <StackPanel>
+          <TextBlock Text="还没有设备组" Style="{StaticResource Heading}"/>
+          <TextBlock Text="先配对一台设备，或新建一个组来整理共享文件。" Style="{StaticResource Low}" TextWrapping="Wrap" Margin="0,5,0,0"/>
          </StackPanel>
-         <TextBlock x:Name="ConnectionPeer" Style="{StaticResource Heading}" TextWrapping="Wrap" MaxHeight="54" Margin="0,10,0,5"/>
-         <TextBlock x:Name="ConnectionChannel" FontSize="12" Foreground="{DynamicResource Accent}"/>
-         <TextBlock x:Name="ConnectionDetail" Style="{StaticResource Low}" TextWrapping="Wrap" MaxHeight="42" Margin="0,5,0,0"/>
-         <Button ui:Glyph.Icon="arrow" Click="GoConnect" x:Name="ConnectionAction" HorizontalAlignment="Left" Margin="0,10,0,0"/>
-         <Border Height="1" Background="{DynamicResource Line}" Margin="0,11,0,9"/>
-         <WrapPanel>
-          <Button ui:Glyph.Icon="monitor" Style="{StaticResource Primary}" Click="OpenStreamDesktop" x:Name="StreamDesktopAction"
-           Content="新版远程桌面…" Visibility="Collapsed" Margin="0,0,6,4"/>
-          <Button ui:Glyph.Icon="monitor" Click="OpenDesktop" x:Name="DesktopAction" Content="远程桌面…" Visibility="Collapsed" Margin="0,0,6,4"/>
-          <Button ui:Glyph.Icon="window" Click="OpenRemoteApp" x:Name="RemoteAppAction" Content="远程应用…" Visibility="Collapsed" Margin="0,0,6,4"/>
-          <Button ui:Glyph.Icon="settings" Style="{StaticResource Quiet}" Click="OpenRemoteAccess" Content="远程访问…" Margin="0,0,0,4"/>
-         </WrapPanel>
+        </DockPanel>
+       </Border>
+       <StackPanel x:Name="GroupCards"/>
+       <Border x:Name="LocalCard" Style="{StaticResource Card}">
+        <StackPanel>
+         <DockPanel>
+          <WrapPanel DockPanel.Dock="Right" HorizontalAlignment="Right">
+           <Button Style="{StaticResource Quiet}" ui:Glyph.Icon="plus" Content="添加文件" Click="PickLocalFiles"/>
+           <Button Style="{StaticResource Quiet}" ui:Glyph.Icon="folder" Content="添加文件夹" Click="PickLocalFolder"/>
+           <Button Style="{StaticResource Quiet}" ui:Glyph.Icon="external" Content="打开文件夹" Click="OpenLocalWorkspace"/>
+          </WrapPanel>
+          <TextBlock Text="本机文件" Style="{StaticResource Heading}" VerticalAlignment="Center"/>
+         </DockPanel>
+         <ContentControl x:Name="LocalFilesHost" Margin="0,7,0,0"/>
         </StackPanel>
        </Border>
-      </Grid>
-      <StackPanel Orientation="Horizontal" Margin="0,15,0,8">
-       <RadioButton Style="{StaticResource Nav}" ui:Glyph.Icon="folder" GroupName="WorkspaceView"
-        Content="文件浏览" Click="ShowWorkspaceFiles" IsChecked="True" Margin="0,0,5,0"/>
-       <RadioButton Style="{StaticResource Nav}" ui:Glyph.Icon="history" GroupName="WorkspaceView"
-        Content="传输活动" Click="ShowWorkspaceActivity" Margin="0"/>
       </StackPanel>
-      <Border x:Name="FileBrowser" Style="{StaticResource Card}">
-       <StackPanel>
-        <DockPanel Margin="0,0,0,12">
-         <Button DockPanel.Dock="Right" Style="{StaticResource Quiet}" ui:Glyph.Icon="refresh" Content="刷新" Click="RefreshWorkspaceFiles"/>
-         <StackPanel>
-          <TextBlock Text="共享工作区文件" Style="{StaticResource Heading}"/>
-          <TextBlock Text="浏览已存入这台设备的文件，无需配对。" Style="{StaticResource Low}" Margin="0,4,0,0"/>
-         </StackPanel>
-        </DockPanel>
-        <DockPanel Margin="0,0,0,9">
-         <Button x:Name="FileParent" DockPanel.Dock="Left" ui:Glyph.Icon="rollback" Content="上一级" Click="BrowseParent" Margin="0,0,8,0" Visibility="Collapsed"/>
-         <TextBlock x:Name="FileLocation" Text="根目录" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Focusable="True"/>
-        </DockPanel>
-        <Border x:Name="FileBrowserState" Style="{StaticResource WorkspaceState}">
-         <TextBlock x:Name="FileBrowserMessage" Text="正在读取工作区…" Style="{StaticResource Low}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
-        </Border>
-        <StackPanel x:Name="FileRows"/>
-        <Button x:Name="FileMore" Style="{StaticResource Quiet}" ui:Glyph.Icon="chevron" Content="显示更多" Click="BrowseMore"
-         HorizontalAlignment="Left" Visibility="Collapsed" Margin="0,8,0,0"/>
-       </StackPanel>
-      </Border>
       <ContentControl x:Name="BrowserActivity" Visibility="Collapsed"/>
      </StackPanel>
      <ContentControl x:Name="OtherPage" Visibility="Collapsed"/>

@@ -56,7 +56,7 @@ internal sealed class RemoteAccessSettings
         card.SetResourceReference(FrameworkElement.StyleProperty,"WorkspaceState");
         root.Children.Add(card);
         overview.Children.Add(MainWindow.CardHeading("连接时自动唤醒","monitor"));
-        Note(overview,"在「设备」里连接，或从工作台发起新版远程桌面。目标未在线时，CampusLink 会尝试通过同一局域网唤醒，并在上线后继续连接。");
+        Note(overview,"在「设备」里连接已配对的电脑。目标未在线时，CampusLink 会尝试通过同一局域网唤醒，并在上线后继续连接。");
         int ready=known.Count(item=>item.Device.Networks.Length>0);
         var summary=new TextBlock {Text=known.Count==0 ? "尚无已配对的电脑" : $"已配对 {known.Count} 台  ·  已获取 {ready} 台的唤醒资料",
             TextWrapping=TextWrapping.Wrap,FontWeight=FontWeights.SemiBold,Margin=new(0,10,0,3)};

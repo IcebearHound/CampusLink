@@ -26,6 +26,17 @@ public partial class MainWindow : Window
     private readonly WorkspaceShellFolder workspaceFolder;
     private WorkspaceWatch? diskWatch;
     private bool importing, removingWorkspaceItems;
+    private readonly WorkspaceBrowser localFiles;
+    internal string GroupWorkspaceRoot => Path.Combine(state.DataDirectory,"group-workspaces");
+    internal IReadOnlyList<SavedWorkbenchGroup> SavedGroups => state.Options.WorkbenchGroups;
+    internal WorkspaceFiles WidgetWorkspace => browser.SelectedWorkspace;
+    internal void StoreGroups(List<SavedWorkbenchGroup> groups)
+    {
+        state.Options.WorkbenchGroups=groups;
+        try { state.Save(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        { ToastMessage("无法保存本机的设备组设置。"); }
+    }
     internal bool ChangingWorkspace => importing || removingWorkspaceItems;
     internal WorkspaceFiles SharedFiles => state.Workspace;
     private object? FileConnection => browser.FileConnection;
@@ -57,8 +68,11 @@ public partial class MainWindow : Window
         browser = new(this,cache,pairingService);
         workspaceFolder = new(SharedFiles.Root,state.DataDirectory,state.IsDefaultProfile,state.CacheKey);
         RetiredWorkspaceDrive.Remove(SharedFiles.Root);
+        localFiles=new(this,SharedFiles,()=>browser.CaptureGroupSender(browser.SelectedGroup,this),sendHint:"发送到当前组");
+        LocalFilesHost.Content=localFiles;
+        EnableFileDrop(LocalCard,()=>null);
         ConfigureWorkspace();
-        FileBrowser.IsVisibleChanged += (_, _) => RefreshVisibleFiles();
+        InitializeGroupWorkspaceWatch();
         _ = Task.Run(() => SharedFiles.PruneAbandonedParts(DateTime.UtcNow.AddDays(-7)));
         BrowserActivity.Content = browser.ActivityPanel;
         pages = new() { ["Connect"] = browser.PairingPanel, ["Clipboard"] = ClipboardPage(), ["Settings"] = OptionsPage() };
@@ -112,40 +126,37 @@ public partial class MainWindow : Window
         OtherPage.Content = pages.GetValueOrDefault(page);
         OtherPage.Visibility = page == "Workspace" ? Visibility.Collapsed : Visibility.Visible;
         PageScroll.ScrollToTop();
+        UpdateConnectionBadge();
     }
 
     private void Navigate(object sender, RoutedEventArgs e)
     { if (sender is FrameworkElement { Tag: string name }) Switch(name); }
     internal void ShowDevicePage() => Switch("Connect");
     private void GoConnect(object sender, RoutedEventArgs e) => ShowDevicePage();
-    private void OpenDesktop(object sender, RoutedEventArgs e) => browser.OpenDesktop();
-    private void OpenStreamDesktop(object sender, RoutedEventArgs e) => browser.OpenDesktop(streaming:true);
-    private void OpenRemoteApp(object sender, RoutedEventArgs e) => browser.OpenRemoteApp();
     private void OpenRemoteAccess(object sender, RoutedEventArgs e) => browser.OpenRemoteAccessSettings();
 
     internal void RefreshConnectionView()
     {
         RefreshTitleStatusLights();
-        bool active = DeviceConnected;
-        ConnectionStatus.Text = DeviceConnectionStatus;
+        browser.RenderWorkbench(GroupCards);
+        localFiles.CanSend(DeviceConnected);
+        NoGroups.Visibility=browser.HasGroups ? Visibility.Collapsed : Visibility.Visible;
+        UpdateConnectionBadge();
+        RefreshClipboardBinding();
+        diskWatch?.SetPeer(state.Options.ShareFolderWrites ? FileConnection : null);
+        ConnectionViewChanged?.Invoke();
+    }
+
+    private void UpdateConnectionBadge()
+    {
+        var groups=browser.OnlineGroups;
+        bool aggregate=state.Page=="Workspace";
+        bool active=aggregate ? groups>0 : DeviceConnected;
+        ConnectionStatus.Text=aggregate && active ? $"{groups} 个组已连接" : active ? "已连接" : browser.Pairing ? "正在配对" : "未连接";
         ConnectionBadge.SetResourceReference(Border.BackgroundProperty, active ? "SuccessFill" : "Inset");
         ConnectionBadge.SetResourceReference(Border.BorderBrushProperty, active ? "SuccessFill" : "Line");
         ConnectionDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, active ? "Success" : "Soft");
         ConnectionStatus.SetResourceReference(TextBlock.ForegroundProperty, active ? "Success" : "Soft");
-        ConnectionAction.Content = active || browser.Pairing ? "连接详情" : "配对设备";
-        Glyph.SetIcon(ConnectionAction, active || browser.Pairing ? "arrow" : "link");
-        DesktopAction.Visibility = browser.DesktopAvailable ? Visibility.Visible : Visibility.Collapsed;
-        StreamDesktopAction.Visibility = BundledStreaming.Present ? Visibility.Visible : Visibility.Collapsed;
-        RemoteAppAction.Visibility = browser.RemoteAppAvailable ? Visibility.Visible : Visibility.Collapsed;
-        ConnectionPeer.Text = DeviceDisplayName;
-        ConnectionChannel.Text = active ? browser.Channel : "";
-        ConnectionDetail.Text = browser.Detail;
-        ConnectionDetail.ToolTip = ConnectionDetail.Text;
-        WorkspaceImportHint.Text = InMeshRoom ? "拖入文件或文件夹，加入工作区后可选择接收设备。" : "拖入文件或文件夹。连接时共享，超过 100 MB 需对方确认；断开时保留在本机。";
-        RefreshClipboardBinding();
-        diskWatch?.SetPeer(state.Options.ShareFolderWrites ? FileConnection : null);
-        foreach (var button in workspaceSendButtons) button.IsEnabled = active;
-        ConnectionViewChanged?.Invoke();
     }
 
     private void RefreshTitleStatusLights()
@@ -191,7 +202,7 @@ public partial class MainWindow : Window
     {
         if (GuideHost.Visibility == Visibility.Visible) return;
         if (e.Key == Key.W && Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift)) { Program.ShowWidget(); e.Handled = true; }
-        if (e.Key == Key.O && Keyboard.Modifiers == ModifierKeys.Control) { PickFiles(sender, e); e.Handled = true; }
+        if (e.Key == Key.O && Keyboard.Modifiers == ModifierKeys.Control) { _=PickAsync(false, this); e.Handled = true; }
     }
 
     protected override void OnClosing(CancelEventArgs e)
@@ -203,7 +214,7 @@ public partial class MainWindow : Window
     protected override void OnClosed(EventArgs e)
     {
         cacheClock.Stop();
-        workspaceBrowseClosed = true;
+        groupDiskWatch?.Dispose();
         clipboardBridge?.Dispose();
         diskWatch?.Dispose();
         try { workspaceFolder.Remove(); }
@@ -212,32 +223,54 @@ public partial class MainWindow : Window
         base.OnClosed(e);
     }
 
-    private async void PickFiles(object sender, RoutedEventArgs e) => await PickAsync(false, this);
-    private async void PickFolder(object sender, RoutedEventArgs e) => await PickAsync(true, this);
+    private void CreateWorkbenchGroup(object sender,RoutedEventArgs e)
+    {
+        GroupsTab.IsChecked=true;
+        SetWorkbenchActivity(false);
+        browser.CreateWorkbenchGroup();
+    }
+    private void ShowWorkspaceGroups(object sender,RoutedEventArgs e) => SetWorkbenchActivity(false);
+    private void ShowWorkspaceActivity(object sender,RoutedEventArgs e) => SetWorkbenchActivity(true);
+    private void SetWorkbenchActivity(bool active)
+    {
+        WorkbenchGroups.Visibility=active ? Visibility.Collapsed : Visibility.Visible;
+        BrowserActivity.Visibility=active ? Visibility.Visible : Visibility.Collapsed;
+    }
 
-    internal async Task PickAsync(bool folder, Window owner)
+    private async void PickLocalFiles(object sender,RoutedEventArgs e) => await PickForGroupAsync(false,this,null);
+    private async void PickLocalFolder(object sender,RoutedEventArgs e) => await PickForGroupAsync(true,this,null);
+    internal Task PickAsync(bool folder,Window owner) => PickForGroupAsync(folder,owner,browser.SelectedGroup,reveal:true);
+    internal async Task PickForGroupAsync(bool folder,Window owner,object? group,bool reveal=false)
     {
         if (ChangingWorkspace) { state.Say("共享工作区正在处理文件，请稍候。"); return; }
+        var files=browser.WorkspaceFor(group);
+        if (files is null) return;
         if (folder)
         {
-            var dialog = new OpenFolderDialog { Title = "添加文件夹到共享工作区", Multiselect = true, InitialDirectory = SharedFiles.Root };
-            if (dialog.ShowDialog(owner) == true) await SendSelectedPathsAsync(dialog.FolderNames, revealWorkspace:true, sendOwner:owner);
+            var dialog = new OpenFolderDialog { Title = "添加文件夹到共享工作区", Multiselect = true, InitialDirectory = files.Root };
+            if (dialog.ShowDialog(owner) == true) await ImportSelection(dialog.FolderNames);
         }
         else
         {
-            var dialog = new OpenFileDialog { Title = "添加文件到共享工作区", Multiselect = true, InitialDirectory = SharedFiles.Root };
-            if (dialog.ShowDialog(owner) == true) await SendSelectedPathsAsync(dialog.FileNames, revealWorkspace:true, sendOwner:owner);
+            var dialog = new OpenFileDialog { Title = "添加文件到共享工作区", Multiselect = true, InitialDirectory = files.Root };
+            if (dialog.ShowDialog(owner) == true) await ImportSelection(dialog.FileNames);
+        }
+        Task ImportSelection(string[] paths)
+        {
+            if (reveal) Switch("Workspace");
+            return ImportIntoAsync(paths,group,owner);
         }
     }
 
-    internal async Task SendSelectedPathsAsync(string[] paths,bool revealWorkspace = false,Window? sendOwner = null)
+    internal Task SendSelectedPathsAsync(string[] paths,Window? sendOwner = null) =>
+        ImportIntoAsync(paths,browser.SelectedGroup,sendOwner);
+
+    private async Task ImportIntoAsync(string[] paths,object? group,Window? owner=null)
     {
         if (ChangingWorkspace) { state.Say("共享工作区正在处理文件，请稍候。"); return; }
-        var target = FileConnection;
-        var roomTarget = browser.RoomIdentity;
-        if (revealWorkspace) Switch("Workspace");
+        if (browser.WorkspaceFor(group) is not { } files) return;
+        var send=browser.CaptureGroupSender(group,owner);
         importing = true;
-        ChooseFilesButton.IsEnabled = ChooseFolderButton.IsEnabled = false;
         ShowImport("clock","正在存入工作区","正在读取文件和文件夹…");
         var progress = new Progress<(int Saved, int Total)>(step =>
         {
@@ -250,7 +283,7 @@ public partial class MainWindow : Window
         IReadOnlyList<Source> items;
         try
         {
-            items = await Task.Run(() => SharedFiles.ImportAsync(paths,progress));
+            items = await Task.Run(() => files.ImportAsync(paths,progress));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
@@ -261,14 +294,12 @@ public partial class MainWindow : Window
         finally
         {
             importing = false;
-            ChooseFilesButton.IsEnabled = ChooseFolderButton.IsEnabled = true;
+            UpdateWorkspaceViews();
         }
         if (items.Count == 0) { ShowImport("folder","没有可添加的文件","空文件夹和符号链接会跳过。"); return; }
-        bool sharing = target is not null && ReferenceEquals(target,FileConnection);
-        ShowImport("check","已存入共享工作区",$"{items.Count} 项 · " + (sharing ? "发送进度见传输活动" : "保留在本机"));
-        if (sharing) await ShareFilesAsync(target!,items);
-        else if (roomTarget is not null && ReferenceEquals(roomTarget,browser.RoomIdentity) && browser.Connected)
-            await browser.SendToRoom(items,sendOwner);
+        ShowImport("check","已存入"+browser.WorkspaceName(group),
+            $"{items.Count} 项 · " + (send is null ? "已保存在本机" : "传输进度见传输活动"));
+        if (send is not null) await send(items);
     }
 
     private void ShowImport(string icon,string title,string detail)
@@ -296,20 +327,25 @@ public partial class MainWindow : Window
             diskWatch ??= new(SharedFiles, Dispatcher, ShareFilesAsync, state.Say, UpdateWorkspaceViews);
             diskWatch.SetPeer(state.Options.ShareFolderWrites ? FileConnection : null);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
-        { WorkspaceLocation.Text = "共享文件夹暂不可用"; return; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { return; }
 
         try
         {
             var inThisPc = state.Options.ShowWorkspaceInThisPc;
             workspaceFolder.SetVisible(inThisPc);
-            WorkspaceLocation.Text = inThisPc ? "此电脑 · 共享文件夹" : "Windows 本地文件夹";
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
-        { WorkspaceLocation.Text = "系统入口暂不可用 · 可直接打开文件夹"; }
+        { }
     }
 
-    internal void OpenWorkspaceFolder() => OpenDir(SharedFiles.Root);
+    internal void OpenWorkspaceFolder() => OpenWorkspace(WidgetWorkspace);
+    internal void OpenWorkspace(WorkspaceFiles files)
+    {
+        try { files.Open(); OpenDir(files.Root,create:false); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        { state.Say("无法打开该工作区。"); }
+    }
+    private void OpenLocalWorkspace(object sender,RoutedEventArgs e) => OpenWorkspace(SharedFiles);
     internal void OpenRemovedWorkspaceFolder()
     {
         try { ReceivePaths.CheckChain(SharedFiles.RemovedRoot); }
@@ -317,14 +353,24 @@ public partial class MainWindow : Window
         { state.Say("无法打开已移除文件夹。"); return; }
         OpenDir(SharedFiles.RemovedRoot);
     }
-    private void OpenWorkspaceFolder(object sender, RoutedEventArgs e) => OpenWorkspaceFolder();
+    private WorkspaceWatch? groupDiskWatch;
+    private void InitializeGroupWorkspaceWatch()
+    {
+        try
+        {
+            groupDiskWatch=new(new WorkspaceFiles(GroupWorkspaceRoot),Dispatcher,(_,_)=>Task.CompletedTask,state.Say,UpdateWorkspaceViews);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { }
+    }
+
     private void UpdateWorkspaceViews()
     {
-        RefreshVisibleFiles();
+        localFiles.Refresh();
+        browser.RefreshWorkbenchFiles();
         WorkspaceContentsChanged?.Invoke();
     }
 
-    internal async Task<(int Removed, int Failed)?> RemoveWorkspaceItemsAsync(string[] relatives)
+    internal async Task<(int Removed, int Failed)?> RemoveWorkspaceItemsAsync(WorkspaceFiles files,string[] relatives)
     {
         if (ChangingWorkspace || browser.CacheInUse || Program.Quitting) return null;
         removingWorkspaceItems = true;
@@ -335,7 +381,7 @@ public partial class MainWindow : Window
                 int removed = 0;
                 foreach (string relative in relatives)
                 {
-                    try { SharedFiles.MoveToRemoved(relative); removed++; }
+                    try { files.MoveToRemoved(relative); removed++; }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
                 }
                 return (removed, relatives.Length - removed);
@@ -348,23 +394,34 @@ public partial class MainWindow : Window
         }
     }
 
-    private void OverFiles(object sender, DragEventArgs e)
+    internal void EnableFileDrop(Border area,Func<object?> target)
     {
-        e.Effects = !ChangingWorkspace && FileDrop.CanAccept(e) ? DragDropEffects.Copy : DragDropEffects.None;
-        if (e.Effects != DragDropEffects.None) DropArea.SetResourceReference(Border.BorderBrushProperty, "Accent");
-        e.Handled = true;
+        area.AllowDrop=true;
+        void Reset() => area.SetResourceReference(Border.BorderBrushProperty,"Line");
+        area.DragOver+=(_,e)=>{
+            if (!FileDrop.IsExternalFile(e.Data)) return;
+            e.Effects=!ChangingWorkspace && FileDrop.CanAccept(e) ? DragDropEffects.Copy : DragDropEffects.None;
+            area.SetResourceReference(Border.BorderBrushProperty,e.Effects==DragDropEffects.Copy ? "Accent" : "Line");
+            e.Handled=true;
+        };
+        area.DragLeave+=(_,_)=>Reset();
+        area.Drop+=async (_,e)=>{
+            if (!FileDrop.IsExternalFile(e.Data)) return;
+            Reset();
+            var paths=ChangingWorkspace ? null : FileDrop.Paths(e);
+            e.Effects=paths is null ? DragDropEffects.None : DragDropEffects.Copy;
+            e.Handled=true;
+            if (paths is not null) await ImportIntoAsync(paths,target());
+        };
     }
-    private void LeaveFiles(object sender, DragEventArgs e) => DropArea.SetResourceReference(Border.BorderBrushProperty, "HeroLine");
-    private async void DropFiles(object sender, DragEventArgs e)
+
+    internal void ShowGroupCard(FrameworkElement card) =>
+        Dispatcher.InvokeAsync(()=>card.BringIntoView(),DispatcherPriority.Loaded);
+    internal void ScrollWorkbenchDrag(DragEventArgs drag)
     {
-        LeaveFiles(sender, e);
-        e.Handled = true;
-        var paths = ChangingWorkspace ? null : FileDrop.Paths(e);
-        e.Effects = paths is null ? DragDropEffects.None : DragDropEffects.Copy;
-        if (paths is not null)
-        {
-            await SendSelectedPathsAsync(paths);
-        }
+        var y=drag.GetPosition(PageScroll).Y;
+        if (y<32) PageScroll.ScrollToVerticalOffset(Math.Max(0,PageScroll.VerticalOffset-18));
+        else if (y>PageScroll.ActualHeight-32) PageScroll.ScrollToVerticalOffset(PageScroll.VerticalOffset+18);
     }
 
     internal void Locate(string path)

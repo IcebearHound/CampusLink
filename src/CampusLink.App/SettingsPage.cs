@@ -69,13 +69,15 @@ public partial class MainWindow
     private void StorageSettings(Panel page)
     {
         var workspace = SettingsSection(page, "共享工作区");
-        var files = SettingsRow(workspace, "folder", "共享文件夹", "校验成功后存入工作区。超过 100 MB 需确认接收；同名保留两份。");
+        var files = SettingsRow(workspace, "folder", "共享文件夹", "本机文件的资源管理器入口。各设备组的收件保存在自己的组文件夹。");
         SettingsPath(files.Copy, SharedFiles.Root);
         SettingsAction(files.Controls, "打开共享文件夹", "external", () => OpenDir(SharedFiles.Root));
         SettingsToggle(workspace, "monitor", "在「此电脑」中显示共享文件夹", "在 Windows 文件资源管理器中保留工作区入口。",
             state.Options.ShowWorkspaceInThisPc, value => { state.Options.ShowWorkspaceInThisPc = value; state.Save(); ConfigureWorkspace(); });
-        SettingsToggle(workspace, "transfer", "连接时自动共享写入的文件", "从资源管理器或其他应用写入共享文件夹时自动发送。",
+        SettingsToggle(workspace, "transfer", "连接时自动共享写入的文件", "当前组为单设备直连时，从资源管理器或其他应用写入本机共享文件夹即可发送。",
             state.Options.ShareFolderWrites, value => { state.Options.ShareFolderWrites = value; state.Save(); RefreshConnectionView(); });
+        var groupFiles = SettingsRow(workspace,"devices","设备组文件位置","每组使用独立文件夹。删除设备组后，已保存的文件仍可在这里找回。");
+        SettingsAction(groupFiles.Controls,"打开设备组文件位置","external",()=>OpenDir(GroupWorkspaceRoot));
         var removed = SettingsRow(workspace, "history", "已移除文件", "从共享工作区移出的文件可在这里查看。");
         SettingsAction(removed.Controls, "打开已移除文件", "external", OpenRemovedWorkspaceFolder);
 

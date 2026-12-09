@@ -1,11 +1,14 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Interop;
+using System.Windows.Threading;
 using CampusLink.App;
 
 internal static partial class Program
@@ -58,11 +61,12 @@ internal static partial class Program
         var scopes=Elements<ComboBox>(host).Single(c=>AutomationProperties.GetName(c)=="当前连接");
         scopes.SelectedIndex=0;
         await Until(()=>host.DeviceDisplayName=="甲组" && host.DeviceConnected,"原设备组");
-        if (output is not null) await SaveWindow(host,output);
         scopes.SelectedIndex=1;
         await Until(()=>host.DeviceDisplayName=="乙电脑" && host.DeviceConnected,"第二组");
-        await Leave(host,"乙电脑");
+        await VerifyWorkbench();
         await Until(()=>host.DeviceDisplayName=="甲组" && host.DeviceConnected && scopes.Items.Count==1,"退出第二组后保留第一组");
+        SelectPage(host,"Connect");
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
         await Leave(host,"甲组");
         await Until(()=>DeviceStatus(host).Text=="设备 · 未连接","最后一个连接关闭后的标题栏状态");
         await Leave(guest,"乙电脑");
@@ -81,7 +85,150 @@ internal static partial class Program
         await Until(()=>list.Items.Count==0,"批量删除");
         Press(editor,"完成");
         await editing;
-        Console.WriteLine("PASS Windows group management, signaled pairing, invite rotation and independent group selection");
+        Console.WriteLine("PASS WPF group cards, scoped files, targeted remote request, rename, reorder, move, delete, and signaled pairing");
+
+        async Task VerifyWorkbench()
+        {
+            SelectPage(host,"Workspace");
+            host.UpdateLayout();
+            var first=Card("甲组");
+            var second=Card("乙电脑");
+            var firstFiles=Files("甲组");
+            var secondFiles=Files("乙电脑");
+            await File.WriteAllTextAsync(Path.Combine(firstFiles,"项目计划.txt"),"仅甲组",ct);
+            await File.WriteAllTextAsync(Path.Combine(secondFiles,"实验数据.csv"),"仅第二组",ct);
+            await Until(()=>HasText(first,"项目计划.txt") && HasText(second,"实验数据.csv"),"各组的文件列表");
+            if (HasText(first,"实验数据.csv") || HasText(second,"项目计划.txt") ||
+                !Rows(first).SequenceEqual(new[]{"设备 乙电脑"}) || !Rows(second).SequenceEqual(new[]{"设备 乙电脑"}))
+                throw new IOException("两组的设备或文件混在同一张卡片。");
+            if (output is not null)
+            {
+                await SaveWindow(host,output);
+                host.Width=850;
+                await SaveWindow(host,Path.ChangeExtension(output,".min.png"));
+                host.Width=1070;
+            }
+
+            var settings=host.Dispatcher.InvokeAsync(()=>PressIn(second,"远程设置：乙电脑"));
+            var remote=await WaitWindow("远程设置",ct);
+            Elements<ComboBox>(remote).Single(t=>AutomationProperties.GetName(t)=="远程连接方式").SelectedIndex=1;
+            Press(remote,"保存");
+            await settings;
+            PressIn(second,"远程连接：乙电脑");
+            var request=await WaitWindow("远程协助请求",ct);
+            if (!guest.Requests.Contains(request)) throw new IOException("组卡片的远程连接请求未送达指定设备。");
+            request.Close();
+
+            var editDevice=host.Dispatcher.InvokeAsync(()=>PressIn(second,"设备设置：乙电脑"));
+            Task<Window> DeviceSettings() => WaitWindow("设备设置",ct);
+            var deviceToRename=await DeviceSettings();
+            var renameStart=host.Dispatcher.InvokeAsync(()=>Press(deviceToRename,"重命名"));
+            var nameDialog=await WaitWindow("重命名设备",ct);
+            Elements<TextBox>(nameDialog).Single(t=>AutomationProperties.GetName(t)=="设备名称").Text="实验室电脑";
+            Press(nameDialog,"保存");
+            await renameStart;
+            await editDevice;
+            await Until(()=>Rows(second).SequenceEqual(new[]{"设备 实验室电脑"}),"设备别名");
+
+            if (output is null) await Move(second,"实验室电脑",0,place:1);
+            else await Drag(second,first,"实验室电脑","乙电脑",after:true);
+            await Until(()=>Rows(first).SequenceEqual(new[]{"设备 乙电脑","设备 实验室电脑"}) && Rows(second).Count()==0,"跨组移动");
+            await Move(first,"实验室电脑",0,place:0);
+            await Until(()=>Rows(first).SequenceEqual(new[]{"设备 实验室电脑","设备 乙电脑"}),"组内重排");
+            if (output is not null)
+            {
+                await Drag(first,first,"乙电脑","实验室电脑",after:false);
+                await Until(()=>Rows(first).SequenceEqual(new[]{"设备 乙电脑","设备 实验室电脑"}),"鼠标拖拽组内重排");
+                Console.WriteLine("PASS native WPF drag and drop between and within group cards");
+            }
+
+            // The old room still supplies mesh signaling; deleting its card must not close the moved link.
+            var groupEdit=host.Dispatcher.InvokeAsync(()=>PressIn(second,"设备组设置"));
+            var groupDialog=await WaitWindow("设备组设置",ct);
+            var delete=host.Dispatcher.InvokeAsync(()=>Press(groupDialog,"删除设备组"));
+            Press(await WaitWindow("删除「乙电脑」？",ct),"删除");
+            await delete; await groupEdit;
+
+            var source=Path.Combine(guest.LocalProfilePath,"已移动的连接.txt");
+            await File.WriteAllTextAsync(source,"跨组移动后经原有直连送达",ct);
+            var sending=guest.SendSelectedPathsAsync([source]);
+            Press(await WaitWindow("接收文件请求",ct),"接收");
+            await sending;
+            await Until(()=>HasText(first,"已移动的连接.txt"),"移动后收件进入目标组");
+            if (File.Exists(Path.Combine(secondFiles,"已移动的连接.txt")) || !File.Exists(Path.Combine(secondFiles,"实验数据.csv")))
+                throw new IOException("跨组移动重定向了旧文件或把新文件写到了原组。");
+
+            var removing=host.Dispatcher.InvokeAsync(()=>PressIn(first,"设备设置：实验室电脑"));
+            var device=await DeviceSettings();
+            var remove=host.Dispatcher.InvokeAsync(()=>Press(device,"移除设备"));
+            Press(await WaitWindow("移除「实验室电脑」？",ct),"移除");
+            await remove; await removing;
+            await Until(()=>Rows(first).SequenceEqual(new[]{"设备 乙电脑"}) && host.DeviceConnected,"移除设备不影响其他链接");
+            var saved=new Profile(host.LocalProfilePath).Settings.WorkbenchGroups;
+            if (saved.Count!=1 || saved[0].Name!="甲组" || Path.Combine(host.GroupWorkspaceRoot,saved[0].Id.ToString("N"))!=firstFiles)
+                throw new IOException("组名和工作区位置未保存在本机。");
+
+            FrameworkElement Card(string group) => Elements<Border>(host)
+                .Single(b=>b.IsVisible && AutomationProperties.GetName(b)=="设备组 "+group);
+            string Files(string group) => Path.Combine(host.GroupWorkspaceRoot,host.SavedGroups.Single(g=>g.Name==group).Id.ToString("N"));
+            static bool HasText(DependencyObject root,string value) => Elements<TextBlock>(root).Any(t=>t.IsVisible && t.Text==value);
+            static string[] Rows(DependencyObject root) => Elements<Border>(root).Select(AutomationProperties.GetName)
+                .Where(name=>name.StartsWith("设备 ",StringComparison.Ordinal)).ToArray();
+            static void PressIn(DependencyObject root,string name)
+            {
+                var button=Elements<Button>(root).Single(b=>b.IsVisible && AutomationProperties.GetName(b)==name);
+                if (!button.IsEnabled) throw new IOException("组卡片的按钮不可用："+name);
+                button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            }
+            async Task Drag(DependencyObject from,DependencyObject to,string moving,string anchor,bool after)
+            {
+                var handle=Elements<Border>(from).Single(b=>AutomationProperties.GetName(b)=="拖动："+moving);
+                var target=Elements<Border>(to).Single(b=>AutomationProperties.GetName(b)=="设备 "+anchor);
+                var hwnd=new WindowInteropHelper(host).Handle;
+                host.Activate();
+                host.UpdateLayout();
+                await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                var start=handle.PointToScreen(new Point(handle.ActualWidth/2,handle.ActualHeight/2));
+                var end=target.PointToScreen(new Point(12,target.ActualHeight*(after ? .8 : .2)));
+                if (!ReadGroupProbeCursor(out var prior) || GetForegroundWindow()!=hwnd ||
+                    !HitOwnWindow(start) || !HitOwnWindow(end))
+                    throw new IOException("需要探针窗口处于前台且拖拽位置可见。");
+                try
+                {
+                    Pointer(start);
+                    await Task.Delay(45,ct);
+                    GroupProbeMouse(0x0002,0,0,0,0);
+                    for (var i=1;i<=12;i++)
+                    {
+                        Pointer(start+(end-start)*(i/12d));
+                        await Task.Delay(32,ct);
+                    }
+                }
+                finally
+                {
+                    GroupProbeMouse(0x0004,0,0,0,0);
+                    await Task.Delay(80);
+                    SetGroupProbeCursor(prior.X,prior.Y);
+                }
+
+                bool HitOwnWindow(Point p) => GroupProbeRoot(GroupProbeWindowAt(new NativePoint((int)p.X,(int)p.Y)),2)==hwnd;
+                static void Pointer(Point p) => SetGroupProbeCursor((int)p.X,(int)p.Y);
+            }
+            async Task Move(DependencyObject card,string label,int target,int place)
+            {
+                var open=host.Dispatcher.InvokeAsync(()=>PressIn(card,"设备设置："+label));
+                var deviceDialog=await DeviceSettings();
+                var move=host.Dispatcher.InvokeAsync(()=>Press(deviceDialog,"移动…"));
+                var dialog=await WaitWindow("移动设备",ct);
+                Elements<ComboBox>(dialog).Single(c=>AutomationProperties.GetName(c)=="目标设备组").SelectedIndex=target;
+                Elements<ComboBox>(dialog).Single(c=>AutomationProperties.GetName(c)=="插入位置").SelectedIndex=place;
+                Press(dialog,"移动");
+                await move; await open;
+            }
+        }
+
+        static void SelectPage(MainWindow window,string name) =>
+            Elements<RadioButton>(window).Single(b=>Equals(b.Tag,name)).RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
 
         async Task Rename(MainWindow window,string name)
         {
@@ -144,6 +291,19 @@ internal static partial class Program
             catch (OperationCanceledException) { throw new IOException("等待超时："+description); }
         }
     }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private readonly record struct NativePoint(int X,int Y);
+    [DllImport("user32.dll",EntryPoint="SetCursorPos")]
+    private static extern bool SetGroupProbeCursor(int x,int y);
+    [DllImport("user32.dll",EntryPoint="GetCursorPos")]
+    private static extern bool ReadGroupProbeCursor(out NativePoint point);
+    [DllImport("user32.dll",EntryPoint="WindowFromPoint")]
+    private static extern nint GroupProbeWindowAt(NativePoint point);
+    [DllImport("user32.dll",EntryPoint="GetAncestor")]
+    private static extern nint GroupProbeRoot(nint window,uint flags);
+    [DllImport("user32.dll",EntryPoint="mouse_event")]
+    private static extern void GroupProbeMouse(uint flags,uint x,uint y,uint data,nuint extra);
 
     private static Button? FindButton(Window window,string text) => Elements<Button>(window)
         .SingleOrDefault(b=>b.IsVisible && (Equals(b.Content,text) || AutomationProperties.GetName(b)==text));
