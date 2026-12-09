@@ -46,15 +46,15 @@ internal sealed class DesktopPacing(bool preferVideo=false)
                 (!preferVideo || !waiting.TryPeek(out var front) || front.Sequence!=1);
     }
 
-    internal void Sent(int sequence,int bytes,double millis,bool motion,bool initial,bool video=false)
+    internal void Sent(int sequence,int bytes,double millis,bool motion,bool initial,bool video=false,bool continuation=false)
     {
         lock (gate)
         {
             waiting.Enqueue((sequence,Stopwatch.GetTimestamp(),bytes,initial));
             outstanding+=bytes;
             if (video) lastVideo=Stopwatch.GetTimestamp();
-            // A new encoder or a sharp still refresh should not train the steady-motion controller.
-            if (initial) return;
+            // Skip startup and count several patches from one capture as one work sample.
+            if (initial || continuation) return;
             samples++;
             workTime=Smooth(workTime,millis,.15);
             payload=Smooth(payload,bytes,.12);

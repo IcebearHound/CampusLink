@@ -27,6 +27,7 @@ internal static partial class Program
     {
         if (args is ["--send-activation", var pipe]) return DesktopActivation.RequestAsync(pipe).GetAwaiter().GetResult() ? 0 : 1;
         if (args.FirstOrDefault()=="--video-codec") { DesktopVideoProbe.Run(); return 0; }
+        if (args.FirstOrDefault()=="--office-deltas") { OfficeDeltaProbe.Run(); return 0; }
         if (args.FirstOrDefault() is "--trusted-reconnect" or "--known-signal-guidance" or "--device-request-flow") return KnownReconnectProbe.Run(args);
         if (args.FirstOrDefault()=="--nearby-ui") return NearbyUiProbe.Run(args.ElementAtOrDefault(1));
         if (args.FirstOrDefault()=="--device-groups") return RunDeviceGroups(args);

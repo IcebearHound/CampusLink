@@ -43,9 +43,10 @@ internal sealed class DesktopStream(DesktopVideoFormats formats=DesktopVideoForm
                     }
                 }
                 bool credit=pacing.CanCapture(plan,buffered);
+                DrainPatches();
                 if (credit && pipeline?.Take() is { } output)
                 {
-                    Send(output.Frame with {Sequence=next},output.Work,true,output.Warmup,true);
+                    Send(output.Frame,output.Work,true,output.Warmup,true);
                     credit=pacing.CanCapture(plan,wire.BufferedBytes);
                 }
                 if (started>=captureAt && credit)
@@ -60,8 +61,12 @@ internal sealed class DesktopStream(DesktopVideoFormats formats=DesktopVideoForm
                     if (edge==plan.Edge && capture is not null)
                     {
                         long before=Stopwatch.GetTimestamp();
-                        if (capture.Capture(next,plan.MotionQuality,gpu,plan.Fps>60,out var cost,pipeline,plan.Bitrate,plan.PreferAv1) is { } frame)
+                        if (capture.Capture(plan.MotionQuality,gpu,plan.Fps>60,out var cost,pipeline,plan.Bitrate,plan.PreferAv1) is { } frame)
+                        {
                             Send(frame,Stopwatch.GetElapsedTime(before).TotalMilliseconds,cost.Motion,cost.Initial,false);
+                            credit=pacing.CanCapture(plan,wire.BufferedBytes);
+                            DrainPatches();
+                        }
                     }
                     double interval=1000d/plan.Fps;
                     if (Stopwatch.GetElapsedTime(lastChange).TotalSeconds>2)
@@ -72,12 +77,22 @@ internal sealed class DesktopStream(DesktopVideoFormats formats=DesktopVideoForm
                 double left=(captureAt-Stopwatch.GetTimestamp())*1000d/Stopwatch.Frequency;
                 clock.Wait(!credit ? 5 : pipeline is { Busy:true } ? Math.Clamp(left,0,3) : Math.Max(0,left));
 
-                void Send(DesktopFrame frame,double work,bool motion,bool initial,bool temporal)
+                void DrainPatches()
+                {
+                    while (credit && capture?.TakePending() is { } patch)
+                    {
+                        Send(patch,0,false,false,false,continuation:true);
+                        credit=pacing.CanCapture(plan,wire.BufferedBytes);
+                    }
+                }
+
+                void Send(DesktopFrame frame,double work,bool motion,bool initial,bool temporal,bool continuation=false)
                 {
                     lastChange=started;
                     ct.ThrowIfCancellationRequested();
-                    pacing.Sent(next++,frame.Image.Length,work,motion,initial,temporal);
-                    frame.Send(wire,id,ct);
+                    int sequence=next++;
+                    pacing.Sent(sequence,frame.Image.Length,work,motion,initial,temporal,continuation);
+                    (frame with { Sequence=sequence }).Send(wire,id,ct);
                 }
             }
         }
