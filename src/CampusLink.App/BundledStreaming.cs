@@ -79,10 +79,42 @@ internal sealed class BundledStreaming(string profileRoot,string? appRoot=null)
 internal static class BundledStreamHost
 {
     private static Process? process;
+    private static bool virtualSecondary;
     internal const int ManagementPort=47990;
     internal static bool Running => process is { HasExited:false };
+    internal static bool VirtualSecondary => Running && virtualSecondary;
 
-    internal static async Task StartAsync(string path,CancellationToken token)
+    internal static ProcessStartInfo Command(string path,bool useVirtualSecondary)
+    {
+        var start=new ProcessStartInfo(path)
+        { UseShellExecute=false,WorkingDirectory=Path.GetDirectoryName(path)!,CreateNoWindow=true };
+        if (useVirtualSecondary)
+        {
+            // Foundation's process-scoped overrides keep the existing PIN, apps and host config.
+            start.ArgumentList.Add("output_name=ZakoHDR");
+            start.ArgumentList.Add("display_device_prep=ensure_secondary");
+            start.ArgumentList.Add("capture=ddx");
+            start.ArgumentList.Add("capture_target=display");
+        }
+        return start;
+    }
+
+    internal static ProcessStartInfo ControlPanelCommand(string hostPath)
+    {
+        string root=Path.GetDirectoryName(hostPath)!;
+        var start=new ProcessStartInfo(Path.Combine(root,"assets","gui","sunshine-gui.exe"))
+        { UseShellExecute=false,WorkingDirectory=root };
+        start.ArgumentList.Add($"--url=https://localhost:{ManagementPort}/config");
+        return start;
+    }
+
+    internal static void OpenControlPanel()
+    {
+        if (!Running) throw new InvalidOperationException("请先启动内置 Sunshine。");
+        using var panel=Process.Start(ControlPanelCommand(process!.StartInfo.FileName));
+    }
+
+    internal static async Task StartAsync(string path,CancellationToken token,bool useVirtualSecondary=false)
     {
         if (Running) return;
         foreach (int port in new[] { SunshineTarget.DefaultPort,ManagementPort })
@@ -90,9 +122,10 @@ internal static class BundledStreamHost
                 throw new InvalidOperationException($"本机 TCP {port} 已被使用。请先停止已有 Sunshine，或继续使用已有主机。");
         token.ThrowIfCancellationRequested();
         process?.Dispose();
-        process=Process.Start(new ProcessStartInfo(path)
-        { UseShellExecute=false,WorkingDirectory=Path.GetDirectoryName(path)!,CreateNoWindow=true })
+        process=null;
+        process=Process.Start(Command(path,useVirtualSecondary))
             ?? throw new InvalidOperationException("无法启动内置 Sunshine。");
+        virtualSecondary=useVirtualSecondary;
         try
         {
             for (int attempt=0;attempt<30;attempt++)

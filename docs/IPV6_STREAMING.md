@@ -14,6 +14,20 @@ V+ 把会话内的延迟、丢帧和解码反馈发给 Foundation 主机，由�
 
 CampusLink 先检查指定 IPv6 的控制端口，再把 IPv6 地址交给 Moonlight。TCP 连接成功不代表 UDP 串流正常。Moonlight 可能使用该主机以前保存的其他地址；验收时在 Moonlight 日志确认实际会话地址。需要重新配对时，从 Moonlight 移除旧主机，在 Sunshine 撤销旧配对后重试。
 
+## 直接启动应用，或把画面放到虚拟副屏
+
+**直接启动某个应用：** 在被控电脑的 Sunshine 管理页打开 **应用**，添加程序并给它取一个唯一的名字。回到控制端的 **IPv6 串流**，把这个名字填入 **Sunshine 应用（可选）**，点击 **开始串流**。也可以点 **打开客户端** 查看主机的应用列表。留空仍连接 Desktop。应用入口只负责启动程序，采集范围由主机决定。
+
+**想让主屏留在本地：** 在被控电脑的 **本机作为被控端** 勾选 **串流虚拟副屏**，再启动内置 Sunshine。如果已在运行，请先结束 Moonlight 会话，再停止并以新模式启动。首次点 **虚拟屏驱动…**，在 Foundation 桌面控制面板的 **显示与视频 → 基地虚拟显示器** 中安装或确认 ZakoVDD 驱动已就绪。驱动需要 Windows 10 22H2 或更新版本，安装可能需要管理员权限或重启；CampusLink 不自动安装。
+
+1. Moonlight V+ 的屏幕组合与显示目标沿用主机设置，不在客户端指定其他显示器。连接后，Sunshine 扩展一块虚拟屏作为采集目标，实体主屏保留。
+2. 把要看的程序移到副屏（聚焦窗口后按 **Win+Shift+左/右方向键**），检查控制端只显示副屏。用无敏感内容的窗口先试；该屏上的其他窗口、弹窗也可能出现在串流中。
+3. 用 Moonlight 结束会话后，检查主屏布局是否恢复。要回到之前的采集设置，停止内置 Sunshine，取消勾选后重新启动。这个选项仅在本次主机运行中生效，不改已保存的主机设置、应用或配对。
+
+副屏是同一个 Windows 会话的扩展显示器，两边共用鼠标、键盘焦点和系统快捷键，适合保留主屏画面，不适合两人同时独立操作。
+
+内置的 Foundation Sunshine 还提供[实验性窗口采集](https://github.com/AlkaidLab/foundation-sunshine/blob/d1bf61510a20169f012deb1d8035ab9fe952696e/docs/zh-CN/features.md#画面捕获与编码)：在被控端的 **显示与视频 → 显示器 → 高级** 选择 **捕获目标 → 窗口** 并填写标题（用户模式 WGC）。当前版本找不到可采集的窗口时会[退回整屏](https://github.com/AlkaidLab/foundation-sunshine/blob/d1bf61510a20169f012deb1d8035ab9fe952696e/src/platform/windows/display_wgc.cpp#L566-L592)，不能用它保证只共享一个窗口。
+
 ## 限制谁能连入
 
 内置 Sunshine 首次启动前已写好下面的网络配置；自备主机可在 [Sunshine 网络设置](https://docs.lizardbyte.dev/projects/sunshine/latest/md_docs_2configuration.html#address_family) 中匹配这些设置：

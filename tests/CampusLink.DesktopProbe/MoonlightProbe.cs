@@ -4,6 +4,7 @@ using System.IO.Compression;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -64,9 +65,18 @@ internal static class MoonlightProbe
             Check(Descendants<TextBlock>(content).Any(x=>x.Text=="内置 Moonlight V+") &&
                 Descendants<Button>(content).Any(x=>Equals(x.Content,"启动内置 Sunshine")),
                 "The bundled client and host were not offered without separate installation.");
+            var secondary=Descendants<CheckBox>(content).Single(x=>Equals(x.Content,"串流虚拟副屏"));
+            var hint=Descendants<TextBlock>(content).Single(x=>x.Text.Contains("共用键鼠和焦点",StringComparison.Ordinal));
+            Check(secondary.IsChecked==false && hint.Visibility==Visibility.Collapsed,
+                "The virtual display changed the existing host default.");
+            secondary.IsChecked=true;
+            Check(hint.Visibility==Visibility.Visible,"Selecting the secondary display did not reveal its requirements.");
+            var panel=BundledStreamHost.ControlPanelCommand(host);
+            Check(File.Exists(panel.FileName) && panel.ArgumentList.SequenceEqual(new[] { "--url=https://localhost:47990/config" }),
+                "Driver setup must open the bundled desktop panel with its driver bridge.");
             if (preview is not null) await CaptureAsync(window,preview);
             window.Close();
-            Console.WriteLine("PASS Windows ZIP supplies both runtime archives, ABR defaults, protected host defaults, and retained local preferences");
+            Console.WriteLine("PASS Windows ZIP runtime archives, retained preferences, virtual-secondary command, and driver panel");
         }
         finally
         {
@@ -77,6 +87,12 @@ internal static class MoonlightProbe
 
     internal static async Task RunAsync(string? preview,CancellationToken token)
     {
+        string host=Path.Combine(Path.GetTempPath(),"Sunshine Fixture","sunshine.exe");
+        Check(BundledStreamHost.Command(host,false).ArgumentList.Count==0 &&
+            BundledStreamHost.Command(host,true).ArgumentList.SequenceEqual(
+                new[] { "output_name=ZakoHDR","display_device_prep=ensure_secondary","capture=ddx","capture_target=display" }),
+            "The bundled host did not request the virtual display as an extended secondary.");
+
         foreach (string value in new[] { "192.0.2.4","192.0.2.4:47989","[::ffff:192.0.2.4]","::192.0.2.4",
             "fe80::1%4","ff02::1","::","[::]","[2001:db8::1]:65515","[2001:db8::1]:+47989",
             "https://home.example","home.example/path","-fps","home..example","home.example:0","home.example:abc" })
@@ -126,6 +142,26 @@ internal static class MoonlightProbe
         Check(MoonlightStream.Command(path,target,false,MoonlightQuality.Adaptive,true).ArgumentList.SequenceEqual(
             new[] { "stream","--absolute-mouse","--no-quit-after","--performance-overlay",target,"Desktop" }),
             "Adaptive mode must preserve the V+ client limits and not invent an ABR launch flag.");
+        const string application="记事本 \u0022Project A\u0022";
+        var named=MoonlightStream.Command(path,target,false,MoonlightQuality.Stable,true,"  "+application+"  ");
+        Check(named.ArgumentList[^1]==application && named.ArgumentList[^2]==target &&
+            named.ArgumentList.Count==MoonlightStream.Command(path,target,false,MoonlightQuality.Stable,true).ArgumentList.Count,
+            "The named application must replace Desktop as a single argument.");
+        Check(MoonlightStream.Command(path,target,true,MoonlightQuality.Smooth,true,application).ArgumentList.SequenceEqual(pair.ArgumentList),
+            "Pairing should not take a stream application.");
+        foreach (string invalid in new[] { "--help","记事本\nDesktop",new string('x',257) })
+        {
+            try
+            {
+                MoonlightStream.Command(path,target,false,MoonlightQuality.Adaptive,true,invalid);
+                throw new IOException("Invalid application name was handed to Moonlight.");
+            }
+            catch (ArgumentException) { }
+        }
+        Check(JsonSerializer.Deserialize<MoonlightPreferences>("{}")?.Application=="" &&
+            JsonSerializer.Deserialize<MoonlightPreferences>(JsonSerializer.Serialize(
+                new MoonlightPreferences(Application:application)))?.Application==application,
+            "Moonlight preferences did not round-trip the target while retaining the old default.");
         CheckAdaptiveSettings();
 
         var window=new MoonlightWindow(null,Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N"))).Window;
@@ -139,14 +175,21 @@ internal static class MoonlightProbe
         start.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Check(Descendants<TextBlock>(root).Any(x=>x.Text.StartsWith("请输入可路由",StringComparison.Ordinal)),
             "Clicking Start without an address did not explain how to continue.");
+        var input=Descendants<TextBox>(root).Single(x=>AutomationProperties.GetName(x)=="Sunshine 主机");
+        var targetApp=Descendants<TextBox>(root).Single(x=>AutomationProperties.GetName(x)=="Sunshine 应用（可选）");
+        input.Text="desktop.example.net";
+        Check(targetApp.Text=="","Desktop is no longer the default target on fresh profiles.");
+        targetApp.Text="--help";
+        start.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Check(Descendants<TextBlock>(root).Any(x=>x.Text.StartsWith("请输入 Sunshine 应用",StringComparison.Ordinal)),
+            "Invalid application names did not get a useful error before starting the client.");
         if (preview is not null)
         {
-            var input=Descendants<TextBox>(root).Single(x=>AutomationProperties.GetName(x)=="Sunshine 主机");
-            input.Text="desktop.example.net";
+            targetApp.Text="记事本";
             await CaptureAsync(window,preview);
         }
         window.Close();
-        Console.WriteLine("PASS IPv6-only control hop, Moonlight handoff, V+ ABR opt-in and default adaptive mode");
+        Console.WriteLine("PASS IPv6-only control hop, Desktop and named application handoff, V+ ABR opt-in and default adaptive mode");
     }
 
     private static async Task CaptureAsync(Window window,string preview)

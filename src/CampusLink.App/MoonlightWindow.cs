@@ -9,7 +9,7 @@ using Microsoft.Win32;
 namespace CampusLink.App;
 
 internal sealed record MoonlightPreferences(string Address="",string? ClientPath=null,
-    MoonlightQuality Quality=MoonlightQuality.Adaptive,bool Statistics=true);
+    MoonlightQuality Quality=MoonlightQuality.Adaptive,bool Statistics=true,string Application="");
 
 internal sealed class MoonlightWindow
 {
@@ -19,6 +19,7 @@ internal sealed class MoonlightWindow
     private readonly CancellationTokenSource lifetime=new();
     private readonly StackPanel form=new();
     private readonly TextBox address=new() { MaxLength=261 };
+    private readonly TextBox application=new() { MaxLength=MoonlightStream.ApplicationNameLimit };
     private sealed record Mode(MoonlightQuality Value,string Label);
     private readonly ComboBox quality=new()
     {
@@ -50,13 +51,17 @@ internal sealed class MoonlightWindow
             MaxHeight=Math.Max(410,SystemParameters.WorkArea.Height-35),
             Content=new ScrollViewer { Content=body,VerticalScrollBarVisibility=ScrollBarVisibility.Auto }
         };
-        body.Children.Add(Label("用 Moonlight 操作 Sunshine 主机的桌面。首次使用须在主机上确认 PIN，与 CampusLink 配对无关。",true));
+        body.Children.Add(Label("用 Moonlight 连接 Sunshine 主机。首次使用须在主机上确认 PIN。",true));
         form.Margin=new(0,6,0,0);
         body.Children.Add(form);
         Field("Sunshine 主机",address);
         var example=Label("IPv6 地址或有 AAAA 记录的域名",true);
         example.Margin=new(0,4,0,6);
         form.Children.Add(example);
+        Field("Sunshine 应用（可选）",application);
+        var targetHint=Label("填主机应用列表中的名称，留空连接 Desktop。应用名称只决定启动项，画面范围由主机设置。",true);
+        targetHint.Margin=new(0,4,0,6);
+        form.Children.Add(targetHint);
         Field("串流画质",quality);
         modeHint=Label("拥堵时降码率，恢复后再升；分辨率和帧率使用客户端设置。",true);
         modeHint.Margin=new(0,4,0,0);
@@ -86,12 +91,14 @@ internal sealed class MoonlightWindow
 
         var settings=LoadPreferences();
         address.Text=settings.Address;
+        application.Text=settings.Application ?? "";
         clientPath=settings.ClientPath;
         quality.SelectedValue=Enum.IsDefined(settings.Quality) ? settings.Quality : MoonlightQuality.Adaptive;
         statistics.IsChecked=settings.Statistics;
         UpdateClient();
         quality.SelectionChanged+=(_,_)=> { feedback.Text=""; UpdateClient(); };
         address.TextChanged+=(_,_)=>feedback.Text="";
+        application.TextChanged+=(_,_)=>feedback.Text="";
         Window.Loaded+=(_,_)=> { if (address.Text.Length==0) address.Focus(); else start.Focus(); };
         Window.Closed+=(_,_)=> { lifetime.Cancel(); lifetime.Dispose(); };
     }
@@ -112,13 +119,13 @@ internal sealed class MoonlightWindow
         }
     }
 
-    private bool SavePreferences(string input,MoonlightQuality preset,bool overlay)
+    private bool SavePreferences(string input,MoonlightQuality preset,bool overlay,string appName)
     {
         if (!canSave) return false;
         try
         {
             string stage=preferencesFile+".tmp";
-            File.WriteAllBytes(stage,JsonSerializer.SerializeToUtf8Bytes(new MoonlightPreferences(input,clientPath,preset,overlay)));
+            File.WriteAllBytes(stage,JsonSerializer.SerializeToUtf8Bytes(new MoonlightPreferences(input,clientPath,preset,overlay,appName)));
             File.Move(stage,preferencesFile,true);
             return true;
         }
@@ -183,18 +190,29 @@ internal sealed class MoonlightWindow
     private void AddLocalHost()
     {
         var host=new StackPanel();
-        var note=Label("仅在自己要被控的电脑上启动。先到本机管理页设置密码和确认 PIN；需保持登录并连接显示器。",true);
+        var note=Label("仅在被控电脑上启动。保持 Windows 登录，并在本机管理页设置密码和确认 PIN。",true);
         note.Margin=new(0,6,0,6);
         host.Children.Add(note);
+        var secondary=new CheckBox { Content="串流虚拟副屏",Margin=new(0,0,0,5),IsChecked=BundledStreamHost.VirtualSecondary };
+        var secondaryHint=Label("串流时扩展出一块虚拟屏，保留实体主屏。连接后把应用移到副屏；两边仍共用键鼠和焦点。首次需安装 ZakoVDD 驱动。",true);
+        secondaryHint.Margin=new(0,0,0,8);
+        host.Children.Add(secondary);
+        host.Children.Add(secondaryHint);
+        secondary.Checked+=(_,_)=>secondaryHint.Visibility=Visibility.Visible;
+        secondary.Unchecked+=(_,_)=>secondaryHint.Visibility=Visibility.Collapsed;
+        secondaryHint.Visibility=secondary.IsChecked==true ? Visibility.Visible : Visibility.Collapsed;
         var row=new WrapPanel();
         host.Children.Add(row);
         form.Children.Add(new Expander { Header="本机作为被控端",Content=host,Margin=new(0,9,0,0) });
-        Button? toggle=null,admin=null;
+        Button? toggle=null,admin=null,driver=null;
         void Refresh()
         {
             bool running=BundledStreamHost.Running;
             toggle!.Content=running ? "停止内置 Sunshine" : "启动内置 Sunshine";
             admin!.IsEnabled=running;
+            driver!.IsEnabled=running;
+            secondary.IsEnabled=!running;
+            if (running) secondary.IsChecked=BundledStreamHost.VirtualSecondary;
         }
         toggle=Add(row,"启动内置 Sunshine",async ()=>
         {
@@ -211,8 +229,10 @@ internal sealed class MoonlightWindow
                 {
                     feedback.Text="正在准备并启动内置 Sunshine…";
                     string path=await bundled.PrepareAsync(BundledStreaming.Host,token);
-                    await BundledStreamHost.StartAsync(path,token);
-                    feedback.Text="内置 Sunshine 已启动。点「管理与 PIN」完成首次设置。";
+                    bool useVirtualSecondary=secondary.IsChecked==true;
+                    await BundledStreamHost.StartAsync(path,token,useVirtualSecondary);
+                    feedback.Text=useVirtualSecondary ? "已按虚拟副屏模式启动。首次使用请先确认虚拟屏驱动已就绪。" :
+                        "内置 Sunshine 已启动。点「管理与 PIN」完成首次设置。";
                 }
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { }
@@ -223,12 +243,24 @@ internal sealed class MoonlightWindow
         admin=Add(row,"管理与 PIN",()=>
         {
             if (!BundledStreamHost.Running) { Refresh(); feedback.Text="请先启动内置 Sunshine。"; return; }
+            string url=$"https://localhost:{BundledStreamHost.ManagementPort}";
             try
             {
-                using var browser=Process.Start(new ProcessStartInfo("https://localhost:47990") { UseShellExecute=true });
+                using var browser=Process.Start(new ProcessStartInfo(url) { UseShellExecute=true });
             }
-            catch (Win32Exception) { feedback.Text="无法打开浏览器。请在本机打开 https://localhost:47990。"; }
+            catch (Win32Exception) { feedback.Text=$"无法打开浏览器。请在本机打开 {url}"; }
         });
+        driver=Add(row,"虚拟屏驱动…",()=>
+        {
+            if (!BundledStreamHost.Running) { Refresh(); feedback.Text="请先启动内置 Sunshine。"; return; }
+            try
+            {
+                BundledStreamHost.OpenControlPanel();
+                feedback.Text="在 Foundation 控制面板打开「显示与视频 → 基地虚拟显示器」，检查或安装驱动。";
+            }
+            catch (Win32Exception)
+            { feedback.Text="无法打开内置 Foundation 控制面板。请检查组件是否完整。"; }
+        },"Quiet");
         Refresh();
     }
 
@@ -239,6 +271,13 @@ internal sealed class MoonlightWindow
         {
             feedback.Text="请输入可路由的 IPv6 地址或有 AAAA 记录的域名。指定端口时，IPv6 地址要加方括号。";
             address.Focus();
+            return;
+        }
+        string appName=application.Text.Trim();
+        if (!pair && !MoonlightStream.ValidApplicationName(appName))
+        {
+            feedback.Text="请输入 Sunshine 应用列表中的名称，不能以连字符开头或包含控制字符。";
+            application.Focus();
             return;
         }
         var closing=lifetime.Token;
@@ -277,11 +316,11 @@ internal sealed class MoonlightWindow
             }
             await target.CheckControlPortAsync(ip,timeout.Token);
             if (closing.IsCancellationRequested) return;
-            using var launched=Process.Start(MoonlightStream.Command(path,target.MoonlightAddress(ip),pair,preset,overlay));
+            using var launched=Process.Start(MoonlightStream.Command(path,target.MoonlightAddress(ip),pair,preset,overlay,appName));
             string result=pair ? "请在 Sunshine 管理页输入 Moonlight 显示的 PIN；成功后回来开始串流。" :
                 preset==MoonlightQuality.Adaptive ? "已打开 Moonlight V+，由客户端和 Foundation 主机协商自适应码率。" :
                 "已打开 Moonlight。连接进度、画质统计和错误将显示在 Moonlight 中。";
-            feedback.Text=SavePreferences(input,preset,overlay) ? result : result+" 本次设置未保存。";
+            feedback.Text=SavePreferences(input,preset,overlay,appName) ? result : result+" 本次设置未保存。";
         }
         catch (OperationCanceledException) when (closing.IsCancellationRequested) { }
         catch (Exception ex) when (ex is SocketException or OperationCanceledException)

@@ -89,6 +89,11 @@ internal static class MoonlightStream
 {
     private const string SettingsOrganization="Moonlight Game Streaming Project";
     private const string AbrSetting="sunshineabr";
+    internal const int ApplicationNameLimit=256;
+
+    // Qt parses dash-prefixed arguments as options even after the host address.
+    internal static bool ValidApplicationName(string name) =>
+        name.Length<=ApplicationNameLimit && !name.StartsWith('-') && !name.Any(char.IsControl);
 
     internal static string? FindInstalled() =>
         new[] { Environment.SpecialFolder.ProgramFiles,Environment.SpecialFolder.ProgramFilesX86 }
@@ -136,7 +141,8 @@ internal static class MoonlightStream
     internal static ProcessStartInfo OpenClient(string executable) =>
         new(executable) { UseShellExecute=false,WorkingDirectory=Path.GetDirectoryName(executable)! };
 
-    internal static ProcessStartInfo Command(string executable,string address,bool pair,MoonlightQuality quality,bool statistics)
+    internal static ProcessStartInfo Command(string executable,string address,bool pair,MoonlightQuality quality,bool statistics,
+        string application="")
     {
         var start=OpenClient(executable);
         start.ArgumentList.Add(pair ? "pair" : "stream");
@@ -158,7 +164,12 @@ internal static class MoonlightStream
             start.ArgumentList.Add(statistics ? "--performance-overlay" : "--no-performance-overlay");
         }
         start.ArgumentList.Add(address);
-        if (!pair) start.ArgumentList.Add("Desktop");
+        if (!pair)
+        {
+            application=application.Trim();
+            if (!ValidApplicationName(application)) throw new ArgumentException("无效的 Sunshine 应用名称。",nameof(application));
+            start.ArgumentList.Add(application.Length==0 ? "Desktop" : application);
+        }
         return start;
     }
 }
