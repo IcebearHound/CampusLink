@@ -293,6 +293,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
             current.Ticket=host
                 ? await signaling.ReserveAsync(name,ct)
                 : await signaling.JoinAsync(name,shortCode!,ct);
+            SetCloudAvailability(true);
             current.OwnsTicket=true;
             ct.ThrowIfCancellationRequested();
             current.Lifetime.CancelAfter(TimeSpan.FromMilliseconds(Math.Max(0,current.Ticket.Expires-DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())));
@@ -346,6 +347,9 @@ internal sealed partial class BrowserWorkspace : IDisposable
         catch(BrowserCodeNotFound) when (tryRoom && current is { Ticket:null,Canceled:false }) { fallbackRoom=true; }
         catch(Exception ex) when(Expected(ex))
         {
+            if (host && (ex is HttpRequestException ||
+                ex is OperationCanceledException { InnerException:TimeoutException } && current?.Lifetime.IsCancellationRequested==false))
+                SetCloudAvailability(false);
             if(current?.SwitchOffline!=true)
                 failure=ex switch
                 {
@@ -990,6 +994,9 @@ internal sealed partial class BrowserWorkspace : IDisposable
     public void Dispose()
     {
         closed=true; knownLifetime.Cancel(); nearbyDiscovery?.Cancel(); desktop.Dispose();
+        cloudProbeTimer?.Stop();
+        cloudProbeLifetime.Cancel();
+        cloudProbeLifetime.Dispose();
         foreach (var group in rooms.ToArray()) LeaveRoom(group);
         DismissDialog(); sending?.Cancel(); attempt?.Lifetime.Cancel();
         foreach (var request in receiveRequests.Values) request.Dispose();

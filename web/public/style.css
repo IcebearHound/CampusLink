@@ -202,6 +202,9 @@ button .icon, .action-link .icon { width: 16px; height: 16px; }
 }
 .pair-option.featured { background: var(--tint); border-color: var(--line-input); }
 .pair-option.featured .tile { background: var(--accent); color: var(--accent-ink); }
+.pair-option.featured[data-unavailable] { background: var(--inset); border-color: var(--line); color: var(--soft); }
+.pair-option.featured[data-unavailable] .tile { background: var(--hover); color: var(--soft); }
+.pair-option.featured[data-unavailable] .option-arrow { color: var(--soft); }
 .pair-option:hover:not(:disabled), .pair-option:focus-visible { border-color: var(--accent); }
 .option-copy { display: grid; gap: 2px; }
 .option-copy strong { font-size: 1rem; }

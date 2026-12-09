@@ -56,3 +56,42 @@ test("Switch to offline pairing immediately and copy the invitation", async ({pa
     await expect(page.locator("#pair-error")).toBeHidden();
   } finally { release(); }
 });
+
+test("Detected outage leaves Create tappable for explanation; retry recovers online pairing", async ({page},info) => {
+  let reachable = false, creates = 0;
+  await page.route("**/api/health",route=> reachable
+    ? route.fulfill({json:{product:"CampusLink",protocol:1}})
+    : route.fulfill({status:503,json:{error:"unavailable"}}));
+  await page.route("**/api/web/create",route=>{
+    creates++;
+    return route.continue();
+  });
+  await page.goto("./");
+  const create=page.locator("#create");
+  await expect(create).toHaveAttribute("data-unavailable","");
+  await expect(create).toBeEnabled();
+  await create.focus();
+  await page.keyboard.press("Enter");
+  const popup=page.getByRole("dialog",{name:"暂时无法创建配对"});
+  await expect(popup).toContainText("无法连接 Cloudflare");
+  expect(creates).toBe(0);
+  await popup.screenshot({path:info.outputPath("unavailable-action.png")});
+  await popup.getByRole("button",{name:"重试创建"}).click();
+  await expect(popup).toContainText("仍无法连接");
+  expect(creates).toBe(0);
+
+  reachable=true;
+  await popup.getByRole("button",{name:"重试创建"}).click();
+  await expect(page.locator("#ticket-code")).toHaveText(/^[A-Z0-9]{8}$/);
+  await expect(create).not.toHaveAttribute("data-unavailable","");
+  expect(creates).toBe(1);
+});
+
+test("Outage popup can go directly to offline pairing", async ({page})=>{
+  await page.route("**/api/health",route=>route.abort());
+  await page.goto("./");
+  await expect(page.locator("#create")).toHaveAttribute("data-unavailable","");
+  await page.locator("#create").click();
+  await page.getByRole("button",{name:"使用离线配对",exact:true}).click();
+  await expect(page.locator("#manual-output")).toHaveValue(/#invite=/,{timeout:12000});
+});

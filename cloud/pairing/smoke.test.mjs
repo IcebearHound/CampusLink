@@ -85,6 +85,10 @@ async function call(route, data, expected = 200, type = "application/json") {
 test("public pairing service reports its protocol", async () => {
   const r = await fetch(new URL("/api/health", root));
   assert.deepEqual(await r.json(), { product: "CampusLink", protocol: 1 });
+  const pages = "https://icebearhound.github.io";
+  const health = new URL("/api/health",root);
+  assert.equal((await fetch(health,{headers:{Origin:pages}})).headers.get("Access-Control-Allow-Origin"),pages);
+  assert.equal((await fetch(health,{headers:{Origin:"https://unrelated.example"}})).headers.get("Access-Control-Allow-Origin"),null);
 });
 
 test("WebRTC pairing wakes both sides and exchanges late candidates only after approval", async () => {
