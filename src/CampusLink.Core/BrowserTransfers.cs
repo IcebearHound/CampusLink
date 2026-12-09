@@ -55,6 +55,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
     public Guid? Peer => current?.Peer is { } p && p != Guid.Empty ? p : null;
     public BrowserClipboard? Clipboard => current?.Clipboard;
     public DesktopTransport? Desktop => current is { DesktopEnabled:true } link ? link.Transport.Desktop : null;
+    internal bool UsesBluetooth => current?.Transport is WorkspaceStreamTransport;
     public object? Connection => current is { Peer: var p } link && p != Guid.Empty ? link : null;
     public CancellationToken ConnectionClosed => current?.Transport.Closed ?? new CancellationToken(true);
     public bool SupportsPaths => current?.Paths == true;

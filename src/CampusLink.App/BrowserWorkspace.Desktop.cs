@@ -33,15 +33,17 @@ internal sealed partial class BrowserWorkspace
 
     private static bool CanRequestDesktop(RemoteDesktop.Peer peer) => !peer.Wire.Closed.IsCancellationRequested || peer.CanRepair;
 
-    private IEnumerable<RemoteDesktop.Peer> DesktopPeers
-    {
-        get
-        {
-            if (room is not null)
-                return ReadyRoomPeers.Select(p=>p.Desktop).OfType<RemoteDesktop.Peer>().Where(CanRequestDesktop);
-            return desktopPeer is { } peer && transfers.Peer is not null && CanRequestDesktop(peer) ? [peer] : [];
-        }
-    }
+    private IEnumerable<(BrowserTransfers Engine, RemoteDesktop.Peer? Desktop)> DesktopConnections =>
+        room is not null ? ReadyRoomPeers.Select(p=>(p.Engine,p.Desktop)) :
+        transfers.Peer is not null ? [(transfers,desktopPeer)] : [];
+
+    private IEnumerable<RemoteDesktop.Peer> DesktopPeers =>
+        DesktopConnections.Select(p=>p.Desktop).OfType<RemoteDesktop.Peer>().Where(CanRequestDesktop);
+
+    internal static string? StreamingBlocker(BrowserTransfers engine, RemoteDesktop.Peer? peer) =>
+        engine.UsesBluetooth ? "当前是纯蓝牙连接，无法共享桌面。请让两台电脑接入可互通的 Wi-Fi 或有线网络，再重新连接。" :
+        peer is not null ? RemoteDesktop.StreamingBlocker(peer) :
+        "当前连接没有远程桌面通道。请确认两端都使用 Windows 客户端，再重新连接。";
 
     internal void OpenRemoteAccessSettings()
     {
@@ -57,7 +59,8 @@ internal sealed partial class BrowserWorkspace
 
     internal void OpenDesktop(bool streaming=false)
     {
-        var peers=DesktopPeers.Where(peer=>!streaming || RemoteDesktop.StreamCapable(peer)).ToArray();
+        var targets=streaming ? DesktopConnections.Select(p=>(p.Desktop,Blocker:StreamingBlocker(p.Engine,p.Desktop))).ToArray() : [];
+        var peers=streaming ? targets.Where(p=>p.Blocker is null).Select(p=>p.Desktop!).ToArray() : DesktopPeers.ToArray();
         if (peers.Length==0)
         {
             if (streaming && room?.Ticket is null && !Connected && !PairBusy && known.Devices is { Count:>0 } remembered)
@@ -68,7 +71,7 @@ internal sealed partial class BrowserWorkspace
                 return;
             }
             main.ToastMessage(!Connected ? "请先连接对方设备，再发起远程协助。"
-                : streaming ? "对方未开启新版远程桌面能力。请更新两端，或继续使用原生远程桌面。"
+                : streaming ? string.Join("\n",targets.Select(p=>p.Blocker).Distinct())
                 : DesktopAvailable ? "远程桌面通道已断开。请重新连接对方设备，再发起远程协助。"
                 : "当前连接不支持远程桌面。请确认两端都使用支持远程桌面的 Windows 版 CampusLink。");
             return;
@@ -103,9 +106,6 @@ internal sealed partial class BrowserWorkspace
     {
         await Reconnect(target);
         if (!closed && transfers.Peer is not null && desktopPeer is { } peer && peer.AutomaticIdentity?.Mailbox==target.Device.Mailbox)
-        {
-            if (RemoteDesktop.StreamCapable(peer)) desktop.Request(peer,streaming:true);
-            else main.ToastMessage("已连接。对方不支持新版远程桌面，可继续用原生远程桌面。");
-        }
+            desktop.Request(peer,streaming:true);
     }
 }

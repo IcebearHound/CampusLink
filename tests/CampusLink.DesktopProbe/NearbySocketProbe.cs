@@ -33,6 +33,19 @@ internal static class NearbySocketProbe
         var confirmHost = host.ConfirmAsync((_,_) => Task.FromResult(true),token);
         var confirmJoin = join.ConfirmAsync((_,_) => Task.FromResult(true),token);
         if (!await confirmHost || !await confirmJoin) throw new IOException("Nearby Bluetooth confirmation failed.");
-        Console.WriteLine("PASS WinRT StreamSocket carries the Bluetooth TLS handshake and both code confirmations");
+
+        string root = Path.GetTempPath();
+        using var hostFiles = new BrowserTransfers(root);
+        using var joinFiles = new BrowserTransfers(root);
+        await Task.WhenAll(hostFiles.AttachAsync(host.TakeBluetoothTransport(),token),
+            joinFiles.AttachAsync(join.TakeBluetoothTransport(),token));
+        foreach (var files in new[]{hostFiles,joinFiles})
+        {
+            if (files.Peer is null || files.Desktop is not null ||
+                BrowserWorkspace.StreamingBlocker(files,null) is not { } guidance ||
+                !guidance.Contains("纯蓝牙",StringComparison.Ordinal) || !guidance.Contains("重新连接",StringComparison.Ordinal))
+                throw new IOException("Same-version Bluetooth peers must receive network guidance instead of a version warning.");
+        }
+        Console.WriteLine("PASS Bluetooth TLS, both code confirmations, transfer hello and same-version streaming guidance");
     }
 }
