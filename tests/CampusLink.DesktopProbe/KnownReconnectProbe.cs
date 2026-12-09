@@ -249,7 +249,6 @@ internal static class KnownReconnectProbe
             Console.WriteLine("PASS minimized receiver: saved-device reconnect and remote-assistance refusal");
         }
 
-
         async Task DropAndRecover(string scenario)
         {
             var aLink=left.FileConnection;
@@ -280,7 +279,7 @@ internal static class KnownReconnectProbe
                 throw new IOException("Automatic desktop consent granted more than screen viewing: "+scenario);
             await Until(()=>Application.Current.Windows.OfType<DesktopViewer>().Any(w=>w.IsVisible &&
                 Elements<Image>(w).Any(i=>i.Source is WriteableBitmap) &&
-                Elements<TextBlock>(w).Any(t=>t.Text.EndsWith(" · 仅观看",StringComparison.Ordinal))),token,scenario+" draws a view-only frame");
+                !Field<bool>(w,"control")),token,scenario+" draws a view-only frame");
             await Until(()=>left.ClipboardBinding is {Active:false,StartingWithDesktop:false} &&
                 right.ClipboardBinding is {Active:false,StartingWithDesktop:false},token,scenario+" does not bind the clipboard");
             Console.WriteLine("PASS automatic remote desktop, view only: "+scenario);
