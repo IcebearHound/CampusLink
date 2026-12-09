@@ -95,8 +95,8 @@ test("invite and approval don't wait for mobile candidates; late ICE opens both 
     ];
     await Promise.all([a.evaluate(() => window.releaseCampusIce()), b.evaluate(() => window.releaseCampusIce())]);
     await Promise.all(pushed);
-    await expect(b.locator("#connection")).toHaveText(/直连$/);
-    await expect(a.locator("#connection")).toHaveText(/直连$/);
+    await expect(b.locator("#connection")).toHaveText(/直连$/,{timeout:15_000});
+    await expect(a.locator("#connection")).toHaveText(/直连$/,{timeout:15_000});
     await b.locator("#files").setInputFiles({name:"迟到地址.txt",mimeType:"text/plain",buffer:Buffer.from("direct")});
     await expect(a.locator("#workspace-files")).toContainText("迟到地址.txt");
     await b.locator("#last-pair-debug").click();

@@ -21,7 +21,7 @@ internal static class NearbyBluetoothSession
     {
         var peer = await ExchangePreferenceAsync(link,local,token).ConfigureAwait(false);
         if (local.PreferLan != peer.PreferLan)
-            throw new IOException("两端选了不同的传输方式。请重新配对，在两端同时勾选或取消「仅用蓝牙传文件」。若有一端还用 1.8.8，请先更新。");
+            throw new IOException("两端选了不同的传输方式。请重新配对，在两端同时勾选或取消「仅用蓝牙传文件」。若有一端仍默认走蓝牙，请先更新。");
         if (!local.PreferLan) return new(peer.Name,true);
         if (!await TryLanAsync(link,host,rtc,networks,peer,token).ConfigureAwait(false))
             throw new IOException("未建立 IP 直连。请确认两端 IPv6 或局域网可互通。若只传文件，重新配对时请两端都勾选「仅用蓝牙传文件」。");
