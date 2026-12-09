@@ -23,6 +23,7 @@ internal static partial class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        if (args is ["--send-activation", var pipe]) return DesktopActivation.RequestAsync(pipe).GetAwaiter().GetResult() ? 0 : 1;
         if (args.FirstOrDefault()=="--video-codec") { DesktopVideoProbe.Run(); return 0; }
         if (args.FirstOrDefault()=="--trusted-reconnect") return KnownReconnectProbe.Run(args);
         if (args.FirstOrDefault()=="--nearby-ui") return NearbyUiProbe.Run(args.ElementAtOrDefault(1));
@@ -38,6 +39,7 @@ internal static partial class Program
                 else if (args.FirstOrDefault()=="--viewer-preview") ViewerPreview(args.ElementAtOrDefault(1));
                 else if (args.FirstOrDefault()=="--keyboard") await KeyboardProbe(limit.Token);
                 else if (args.FirstOrDefault()=="--popups") await PopupProbe.RunAsync(args.ElementAtOrDefault(1),limit.Token);
+                else if (args.FirstOrDefault()=="--tray") await TrayProbe.RunAsync(args.ElementAtOrDefault(1),limit.Token);
                 else if (args.FirstOrDefault()=="--motion-bench") await DesktopMotionProbe.RunAsync(limit.Token,args.ElementAtOrDefault(1) switch
                 {
                     "--jpeg"=>DesktopVideoFormats.None,"--h264"=>DesktopVideoFormats.H264,"--av1"=>DesktopVideoFormats.Av1,

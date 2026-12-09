@@ -79,6 +79,8 @@ jobs:
           exit $LASTEXITCODE
       - name: Exercise the native remote viewer layout and controls
         run: dotnet run --project tests/CampusLink.DesktopProbe -c Release --no-build -- --viewer-preview
+      - name: Exercise desktop relaunch and tray actions
+        run: dotnet run --project tests/CampusLink.DesktopProbe -c Release --no-build -- --tray
       - name: Verify trusted reconnect against the live pairing service
         if: github.event_name == 'push' && github.ref_type == 'tag'
         run: dotnet run --project tests/CampusLink.Smoke -c Release --no-build -- --known-relay https://campuslink-pairing.campuslink-pairing.workers.dev

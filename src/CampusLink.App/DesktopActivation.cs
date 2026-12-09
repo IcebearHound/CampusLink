@@ -1,0 +1,100 @@
+using System.Diagnostics;
+using System.IO.Pipes;
+using System.Runtime.InteropServices;
+using System.Security.Principal;
+using System.Windows.Interop;
+using Microsoft.Win32.SafeHandles;
+
+namespace CampusLink.App;
+
+// Only a foreground activation request crosses this pipe; launch arguments never do.
+internal sealed class DesktopActivation : IDisposable
+{
+    internal static string PipeName { get; } = SessionPipeName();
+    private const byte OpenWorkspace = 1;
+    private const PipeOptions Access = PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly;
+    private readonly CancellationTokenSource stop = new();
+    private readonly Task listener;
+
+    internal DesktopActivation(string name, Action activate)
+    {
+        var pipe = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
+            Access | PipeOptions.FirstPipeInstance);
+        listener = ListenAsync(pipe, activate, stop.Token);
+    }
+
+    private static string SessionPipeName()
+    {
+        using var process = Process.GetCurrentProcess();
+        return $"CampusLink.Desktop.Activate.{process.SessionId}";
+    }
+
+    internal static async Task<bool> RequestAsync(string name)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        using var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut, Access, TokenImpersonationLevel.Identification);
+        try
+        {
+            await pipe.ConnectAsync(timeout.Token).ConfigureAwait(false);
+            // A shortcut launch can pass Windows' foreground permission to the existing app.
+            if (GetNamedPipeServerProcessId(pipe.SafePipeHandle, out uint pid)) AllowSetForegroundWindow(pid);
+            byte[] buffer = [OpenWorkspace];
+            await pipe.WriteAsync(buffer, timeout.Token).ConfigureAwait(false);
+            return await pipe.ReadAsync(buffer, timeout.Token).ConfigureAwait(false) == 1 && buffer[0] == OpenWorkspace;
+        }
+        catch (Exception ex) when (ex is IOException or OperationCanceledException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    private static async Task ListenAsync(NamedPipeServerStream pipe, Action activate, CancellationToken token)
+    {
+        using (pipe)
+        {
+            byte[] buffer = new byte[1];
+            while (!token.IsCancellationRequested)
+            {
+                bool connected = false;
+                try
+                {
+                    await pipe.WaitForConnectionAsync(token).ConfigureAwait(false);
+                    connected = true;
+                    using var request = CancellationTokenSource.CreateLinkedTokenSource(token);
+                    request.CancelAfter(TimeSpan.FromSeconds(1));
+                    if (await pipe.ReadAsync(buffer, request.Token).ConfigureAwait(false) == 1 && buffer[0] == OpenWorkspace)
+                    {
+                        activate();
+                        await pipe.WriteAsync(buffer, request.Token).ConfigureAwait(false);
+                        // Keep this connection alive until the client has read the acknowledgement and closed.
+                        await pipe.ReadAsync(buffer, request.Token).ConfigureAwait(false);
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or OperationCanceledException) { }
+                finally { if (connected) pipe.Disconnect(); }
+            }
+        }
+    }
+
+    internal static void Show(Window window)
+    {
+        if (!window.IsVisible) window.Show();
+        if (window.WindowState == WindowState.Minimized)
+            ShowWindow(new WindowInteropHelper(window).Handle, 9); // SW_RESTORE also remembers maximized state.
+        window.Activate();
+    }
+
+    public void Dispose()
+    {
+        stop.Cancel();
+        listener.GetAwaiter().GetResult();
+        stop.Dispose();
+    }
+
+    [DllImport("kernel32.dll")]
+    private static extern bool GetNamedPipeServerProcessId(SafePipeHandle pipe, out uint serverProcessId);
+    [DllImport("user32.dll")]
+    private static extern bool AllowSetForegroundWindow(uint processId);
+    [DllImport("user32.dll")]
+    private static extern bool ShowWindow(nint hwnd, int command);
+}

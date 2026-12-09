@@ -15,6 +15,7 @@ public partial class App : Application
     private bool dragReveal, dragLift;
     private Forms.NotifyIcon? tray;
     private Mutex? instance;
+    private DesktopActivation? activation;
     private bool ownsInstance;
     private bool light = true;
     internal bool Quitting { get; private set; }
@@ -64,13 +65,22 @@ public partial class App : Application
         {
             var i = Array.IndexOf(e.Args, "--profile");
             string? sandbox = i >= 0 && i + 1 < e.Args.Length ? Path.GetFullPath(e.Args[i + 1]) : null;
+            bool startInTray = e.Args.Contains("--tray");
+            bool maintenanceStartup = e.Args.FirstOrDefault() is "--maintenance-probe" or "--maintenance-result";
             if (sandbox is null)
             {
                 instance = new(false, @"Local\CampusLink.Desktop");
-                try { ownsInstance = instance.WaitOne(0); }
-                catch (AbandonedMutexException) { ownsInstance = true; }
+                ownsInstance = TryTakeInstance();
                 if (!ownsInstance)
-                { PopupWindow.Notice("CampusLink", "CampusLink 已在运行，可从系统托盘打开。"); Shutdown(); return; }
+                {
+                    if (maintenanceStartup || startInTray) { Shutdown(maintenanceStartup ? 1 : 0); return; }
+                    if (DesktopActivation.RequestAsync(DesktopActivation.PipeName).GetAwaiter().GetResult())
+                    { Shutdown(); return; }
+                    // The previous instance may have exited during the handoff.
+                    ownsInstance = TryTakeInstance();
+                    if (!ownsInstance) { Shutdown(1); return; }
+                }
+                activation = new(DesktopActivation.PipeName, () => Dispatcher.InvokeAsync(ShowMain));
             }
             profile = new Profile(sandbox);
             state = new RelayState(profile);
@@ -84,13 +94,13 @@ public partial class App : Application
             dragMonitor.Enable(state.WidgetOnDrag);
             state.FileReceived += FileReceived;
             CreateTray();
-            if (!e.Args.Contains("--tray")) main.Show();
+            if (!startInTray) main.Show();
             else
             {
                 // Initialize the main window handle for tray activation.
                 _ = new System.Windows.Interop.WindowInteropHelper(main).EnsureHandle();
             }
-            if (state.Options.WidgetShown && !e.Args.Contains("--tray")) ShowWidget();
+            if (state.Options.WidgetShown && !startInTray) ShowWidget();
             main.StartCacheCleanup();
             main.BeginUpdateChecks();
             if (e.Args.Length >= 3 && e.Args[0] is "--maintenance-probe" or "--maintenance-result" &&
@@ -104,6 +114,12 @@ public partial class App : Application
                 "本地设置无法读取。请备份本地 CampusLink 配置，再重新启动。\n" + ex.GetType().Name);
             Shutdown(1);
         }
+    }
+
+    private bool TryTakeInstance()
+    {
+        try { return instance!.WaitOne(0); }
+        catch (AbandonedMutexException) { return true; }
     }
 
     private async Task RunUpdateHelperAsync(string install, Guid id)
@@ -193,21 +209,19 @@ public partial class App : Application
     private void CreateTray()
     {
         using var source = GetResourceStream(new Uri("Assets/CampusLink.ico", UriKind.Relative))!.Stream;
-        tray = new Forms.NotifyIcon { Icon = new System.Drawing.Icon(source), Text = "CampusLink", Visible = true };
-        var menu = new TrayMenu();
-        menu.Items.Add("打开 CampusLink", null, (_, _) => Dispatcher.Invoke(ShowMain));
-        menu.Items.Add("显示 / 隐藏小组件", null, (_, _) => Dispatcher.Invoke(() => { if (widget?.IsVisible == true) HideWidget(); else ShowWidget(); }));
-        menu.Items.Add("退出", null, (_, _) => Dispatcher.Invoke(Quit));
-        tray.ContextMenuStrip = menu;
-        tray.DoubleClick += (_, _) => Dispatcher.Invoke(ShowMain);
+        var icon = new System.Drawing.Icon(source);
+        var menu = new TrayMenu(icon, ShowMain, () =>
+        {
+            if (widget?.IsVisible == true) HideWidget();
+            else ShowWidget();
+        }, Quit, () => (widget?.IsVisible == true, !remoteViewFocused));
+        tray = new Forms.NotifyIcon { Icon = icon, Text = "CampusLink", ContextMenuStrip = menu, Visible = true };
+        tray.MouseDoubleClick += (_, e) => { if (e.Button == Forms.MouseButtons.Left) ShowMain(); };
     }
 
     internal void ShowMain()
     {
-        if (main is null) return;
-        main.Show();
-        if (main.WindowState == WindowState.Minimized) main.WindowState = WindowState.Normal;
-        main.Activate();
+        if (!Quitting && main is not null) DesktopActivation.Show(main);
     }
 
     private bool remoteViewFocused, restoreWidgetAfterRemote;
@@ -348,6 +362,7 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        activation?.Dispose();
         dragMonitor?.Dispose();
         if (state is not null)
         {

@@ -62,22 +62,7 @@ internal static class PopupProbe
             }
             finally { menu.IsOpen = false; }
 
-            using var tray = new TrayMenu();
-            tray.Items.Add("打开 CampusLink");
-            tray.Items.Add("显示 / 隐藏小组件");
-            tray.Items.Add("退出");
-            var position = fixture.PointToScreen(new Point(90,90));
-            tray.Show(new Drawing.Point((int)position.X,(int)position.Y));
-            try
-            {
-                await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
-                var r = tray.Bounds;
-                if (tray.Region is null || tray.Region.IsVisible(0,0) || !tray.Region.IsVisible(r.Width/2,r.Height/2))
-                    throw new IOException("The tray menu still has square window corners.");
-                Capture(r,"tray-dark");
-            }
-            finally { tray.Close(); }
-            Console.WriteLine("PASS real rounded window bounds, theme palettes, safe dismissal, confirmation, and rounded tray menu");
+            Console.WriteLine("PASS real rounded window bounds, theme palettes, safe dismissal and confirmation");
         }
         finally { fixture.Close(); }
 
