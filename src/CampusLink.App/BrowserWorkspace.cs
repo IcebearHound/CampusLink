@@ -533,14 +533,19 @@ internal sealed partial class BrowserWorkspace : IDisposable
         }
     }
 
-    private async Task Connect(Attempt current,string? name,TimeSpan? wait=null)
+    private async Task Connect(Attempt current,string? name,TimeSpan? wait=null,WorkspaceStreamTransport? bluetooth=null)
     {
         var token=current.Lifetime.Token;
-        await transfers.AttachAsync(current.Rtc,token,wait);
+        if (bluetooth is null) await transfers.AttachAsync(current.Rtc,token,wait);
+        else
+        {
+            try { await transfers.AttachAsync(bluetooth,token); token.ThrowIfCancellationRequested(); }
+            catch { bluetooth.Dispose(); throw; }
+        }
         token.ThrowIfCancellationRequested();
         current.Attached=true;
         knownNotice.Text="";
-        string? family=current.Rtc.AddressFamilyLabel();
+        string? family=bluetooth is null ? current.Rtc.AddressFamilyLabel() : null;
         peerName = string.IsNullOrWhiteSpace(name) ? "对方设备" : name;
         // Saved-device signaling authenticates this WebRTC link against the saved key.
         desktopPeer=desktop.Track(transfers.Desktop,peerName,transfers.Clipboard,current.SavedDevice,ReceiveWakeGrant,
@@ -569,7 +574,9 @@ internal sealed partial class BrowserWorkspace : IDisposable
             live.Received += (revision,kind,bytes) => main.Dispatcher.InvokeAsync(
                 () => main.ApplyBoundClipboard(live,revision,kind,bytes,source));
         }
-        channel = family is null ? "WebRTC · 加密直连" : family + " · WebRTC 加密直连";
+        channel = bluetooth is not null ? "蓝牙 · 加密直连" :
+            current.Nearby ? $"局域网{(family is null ? "" : " " + family)} · 加密直连" :
+            family is null ? "WebRTC · 加密直连" : family + " · WebRTC 加密直连";
         Status($"已与「{peerName}」建立加密直连。");
         DismissDialog();
         Refresh();

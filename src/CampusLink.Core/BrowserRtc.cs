@@ -9,7 +9,7 @@ using System.Threading.Channels;
 namespace CampusLink.Core;
 
 /// <summary>Native WebRTC data channel using the pinned libdatachannel C ABI.</summary>
-public sealed partial class BrowserRtc : IDisposable
+public sealed partial class BrowserRtc : IWorkspaceTransport
 {
     private const string Label = "campuslink.v1";
     private readonly int connection;
@@ -126,23 +126,35 @@ public sealed partial class BrowserRtc : IDisposable
 
     public string? AddressFamilyLabel()
     {
-        var local=new byte[512];
-        var remote=new byte[512];
-        if(Native.rtcGetSelectedCandidatePair(connection,local,local.Length,remote,remote.Length)<0) return null;
-        static AddressFamily? Family(byte[] bytes)
-        {
-            var parts=Read(bytes).Split(' ',StringSplitOptions.RemoveEmptyEntries);
-            return parts.Length>=5 && IPAddress.TryParse(parts[4],out var ip) ? ip.AddressFamily : null;
-        }
-        return (Family(local),Family(remote)) switch {
+        var pair=SelectedAddresses();
+        return (pair.Local?.AddressFamily,pair.Remote?.AddressFamily) switch {
             (AddressFamily.InterNetworkV6,AddressFamily.InterNetworkV6) => "IPv6",
             (AddressFamily.InterNetwork,AddressFamily.InterNetwork) => "IPv4",
             _ => null
         };
     }
 
+    internal (IPAddress? Local,IPAddress? Remote) SelectedAddresses()
+    {
+        var local=new byte[512];
+        var remote=new byte[512];
+        if(Native.rtcGetSelectedCandidatePair(connection,local,local.Length,remote,remote.Length)<0) return default;
+        return (Address(local),Address(remote));
+
+        static IPAddress? Address(byte[] bytes)
+        {
+            var parts=Read(bytes).Split(' ',StringSplitOptions.RemoveEmptyEntries);
+            return parts.Length>=5 && IPAddress.TryParse(parts[4],out var ip) ? ip : null;
+        }
+    }
+
     internal IAsyncEnumerable<(string? Text, byte[]? Data)> ReadAsync(CancellationToken token) => inbox.Reader.ReadAllAsync(token);
     internal void Send(string value) => Required(Native.rtcSendText(OpenChannel(),value,-1));
+    IAsyncEnumerable<(string? Text, byte[]? Data)> IWorkspaceTransport.ReadAsync(CancellationToken token) => ReadAsync(token);
+    void IWorkspaceTransport.Send(string value) => Send(value);
+    void IWorkspaceTransport.Send(ReadOnlySpan<byte> value) => Send(value);
+    DesktopTransport? IWorkspaceTransport.Desktop => Desktop;
+    void IWorkspaceTransport.StartDesktop() => StartDesktop();
     internal unsafe void Send(ReadOnlySpan<byte> value)
     {
         fixed(byte* bytes=value) Required(Native.rtcSendBinary(OpenChannel(),bytes,value.Length));
