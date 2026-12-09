@@ -14,7 +14,7 @@ using CampusLink.Core;
 
 internal static partial class Program
 {
-    private static async Task DesktopDisplayResume(CancellationToken token)
+    private static async Task DesktopDisplayResume(CancellationToken token,string? preview)
     {
         CheckDisplayPacing();
 
@@ -69,6 +69,7 @@ internal static partial class Program
                 var text=menu.Items.OfType<MenuItem>().Single(x=>Equals(x.Header,"输入文字…"));
                 var box=Elements<TextBox>(viewer).Single();
                 var send=Elements<Button>(viewer).Single(x=>Equals(x.Content,"发送文字"));
+                var resume=Elements<Button>(viewer).Single(x=>Equals(x.Content,"恢复键鼠控制"));
                 void OpenText(string value)
                 {
                     text.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
@@ -82,8 +83,10 @@ internal static partial class Program
                 await Read(DesktopMessage.InputText,id);
 
                 OpenText("熄屏期间的文字");
-                NotifyDisplayPower(viewer,0);
-                NotifyDisplayPower(viewer,0); // duplicate notification should not duplicate a transition
+                bool console=DesktopDisplayPower.OnPhysicalConsole;
+                // On a physical console, test the console notification can stop input on its own.
+                NotifyDisplayPower(viewer,0,console);
+                NotifyDisplayPower(viewer,0); // Overlapping/duplicate off notifications must stay off.
                 SendText();
                 await Read(DesktopMessage.ViewerDisplay,id);
                 ApplyPower(expected:0);
@@ -95,14 +98,30 @@ internal static partial class Program
 
                 long woke=Stopwatch.GetTimestamp();
                 NotifyDisplayPower(viewer,1);
+                if (console)
+                {
+                    if (viewer.DisplayAwake!=false || resume.IsVisible)
+                        throw new IOException("The session woke but the console still reported its display off.");
+                    NotifyDisplayPower(viewer,1,console:true);
+                }
                 await Read(DesktopMessage.ViewerDisplay,id);
                 ApplyPower(expected:1);
                 await AcknowledgeFrame();
                 if (remote.Viewer!=viewer || box.Text!="熄屏期间的文字")
                     throw new IOException("Waking the display replaced the viewer or replayed queued input.");
+                if (viewer.CanForwardInput || !resume.IsVisible)
+                    throw new IOException("The wake notification re-enabled control without a local confirmation.");
+                double redraw=Stopwatch.GetElapsedTime(woke).TotalMilliseconds;
+                SendText();
+                if (box.Text!="熄屏期间的文字")
+                    throw new IOException("Text was sent after wake without the user rearming control.");
+                if (preview is not null) await SaveWindow(viewer,preview);
+                resume.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                if (!viewer.CanForwardInput || resume.IsVisible)
+                    throw new IOException("The local resume button did not re-enable control.");
                 SendText();
                 await Read(DesktopMessage.InputText,id);
-                Console.WriteLine($"PASS display-off control signal, text blocked, capture paused, unchanged {width}x{height} full image after wake ({Stopwatch.GetElapsedTime(woke).TotalMilliseconds:F0} ms including text round trip)");
+                Console.WriteLine($"PASS display off and wake keep input paused until rearmed; {width}x{height} full frame restored in {redraw:F0} ms");
 
                 async Task AcknowledgeFrame()
                 {
@@ -155,10 +174,10 @@ internal static partial class Program
             throw new IOException("Old feedback after wake altered quality or leaked capture credits.");
     }
 
-    private static void NotifyDisplayPower(Window window,int state)
+    private static void NotifyDisplayPower(Window window,int state,bool console=false)
     {
         Span<byte> message=stackalloc byte[24];
-        new Guid("2b84c20e-ad23-4ddf-93db-05ffbd7efca5").TryWriteBytes(message);
+        new Guid(console ? "6fe69556-704a-47a0-8f24-c28d936fda47" : "2b84c20e-ad23-4ddf-93db-05ffbd7efca5").TryWriteBytes(message);
         BinaryPrimitives.WriteInt32LittleEndian(message[16..],4);
         BinaryPrimitives.WriteInt32LittleEndian(message[20..],state);
         nint buffer=Marshal.AllocHGlobal(message.Length);

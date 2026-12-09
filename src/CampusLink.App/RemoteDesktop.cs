@@ -830,7 +830,7 @@ internal sealed partial class RemoteDesktop : IDisposable
     private void SendInput(Session s,DesktopInput input)
     {
         if (session!=s || s.Phase!=Phase.Viewing || !s.Control ||
-            input.Kind!=DesktopInputKind.ReleaseAll && s.Viewer?.DisplayAwake!=true) return;
+            input.Kind!=DesktopInputKind.ReleaseAll && s.Viewer?.CanForwardInput!=true) return;
         if (input.Kind!=DesktopInputKind.ReleaseAll && s.Peer.Wire.BufferedBytes>96*1024)
         {
             if (input.Kind==DesktopInputKind.Move) return;
@@ -841,7 +841,7 @@ internal sealed partial class RemoteDesktop : IDisposable
     }
 
     private bool SendText(Session s,string text) =>
-        session==s && s.Phase==Phase.Viewing && s.Control && s.Viewer?.DisplayAwake==true && s.Peer.Wire.SupportsTextInput &&
+        session==s && s.Phase==Phase.Viewing && s.Control && s.Viewer?.CanForwardInput==true && s.Peer.Wire.SupportsTextInput &&
         s.Peer.Wire.BufferedBytes<=96*1024 && DesktopText.Encode(text) is { } payload &&
         Send(s,DesktopMessage.InputText,payload);
 

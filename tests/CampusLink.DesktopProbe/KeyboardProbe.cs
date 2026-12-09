@@ -35,6 +35,8 @@ internal static partial class Program
         nint observer=InstallKeyboardHook(13,observe,GetCurrentModule(0),0);
         if (observer==0) throw new IOException("Could not install the keyboard probe observer.");
         var inputs=new List<DesktopInput>();
+        var mouse=new List<DesktopInputKind>();
+        NativePoint? originalCursor=null;
         DesktopViewer? viewer=null;
         try
         {
@@ -78,22 +80,38 @@ internal static partial class Program
             if (!box.Text.Equals("g",StringComparison.OrdinalIgnoreCase))
                 throw new IOException("Local text input was not restored.");
             if (!stage.Focus()) throw new IOException("Could not focus the stage for the display power test.");
+            var point=stage.PointToScreen(new(stage.ActualWidth*.72,stage.ActualHeight*.56));
+            if (!ReadGroupProbeCursor(out var saved) || !SetGroupProbeCursor((int)point.X,(int)point.Y))
+                throw new IOException("The mouse probe could not enter the remote stage.");
+            originalCursor=saved;
             await Keys(LeftWin);
             Assert([],[LeftWin]);
+            await MouseButtons(2); // Hold left down across display off.
+            AssertMouse(DesktopInputKind.MouseDown);
             NotifyDisplayPower(viewer,0);
             if (!inputs.SequenceEqual([new DesktopInput(DesktopInputKind.ReleaseAll)]) || !stage.IsKeyboardFocused)
                 throw new IOException("Display off did not release the remote modifier while retaining viewer focus.");
             inputs.Clear();
             await Keys(LeftWin,-LeftWin,Tab,-Tab);
             Assert([Tab,-Tab],[]);
+            await MouseButtons(4,2,4);
+            AssertMouse();
             NotifyDisplayPower(viewer,1);
             await Keys(LeftWin,-LeftWin);
+            Assert([LeftWin,-LeftWin],[]);
+            await MouseButtons(2,4,0x800);
+            AssertMouse();
+            Press(viewer,"恢复键鼠控制");
+            await Keys(LeftWin,-LeftWin);
             Assert([],[LeftWin,-LeftWin]);
-            Console.WriteLine("PASS native keyboard capture: shortcuts, repeats, view-only, focus loss, display off and wake");
+            await MouseButtons(2,4,0x800);
+            AssertMouse(DesktopInputKind.MouseDown,DesktopInputKind.MouseUp,DesktopInputKind.Wheel);
+            Console.WriteLine("PASS native keyboard and mouse: display off releases holds; wake inputs stay local; both resume after confirmation");
         }
         finally
         {
             viewer?.Close();
+            if (originalCursor is { } pos) SetGroupProbeCursor(pos.X,pos.Y);
             RemoveKeyboardHook(observer);
             GC.KeepAlive(observe);
         }
@@ -103,6 +121,7 @@ internal static partial class Program
             var view=new DesktopViewer("键盘测试",input =>
             {
                 if (input.Kind is DesktopInputKind.KeyDown or DesktopInputKind.KeyUp or DesktopInputKind.ReleaseAll) inputs.Add(input);
+                else if (input.Kind is DesktopInputKind.MouseDown or DesktopInputKind.MouseUp or DesktopInputKind.Wheel) mouse.Add(input.Kind);
             },_=>true,()=>{},_=>{},_=>{},_=>{});
             view.Accepted(control,true);
             view.Show();
@@ -132,6 +151,25 @@ internal static partial class Program
             if (InjectKeyboard((uint)batch.Length,batch,Marshal.SizeOf<ProbeInput>())!=batch.Length)
                 throw new IOException("Windows declined the keyboard probe input.");
             await Task.Delay(100,token);
+        }
+
+        async Task MouseButtons(params uint[] flags)
+        {
+            if (viewer is null || GetForegroundWindow()!=new WindowInteropHelper(viewer).Handle)
+                throw new IOException("The mouse probe viewer is no longer active.");
+            foreach (uint action in flags)
+            {
+                var input=new ProbeInput { Type=0,Data=new() { Mouse=new() { Flags=action,Data=action==0x800 ? 120u : 0 } } };
+                if (InjectKeyboard(1,[input],Marshal.SizeOf<ProbeInput>())!=1)
+                    throw new IOException("Windows declined the mouse probe input.");
+                await Task.Delay(40,token);
+            }
+        }
+
+        void AssertMouse(params DesktopInputKind[] expected)
+        {
+            if (!mouse.SequenceEqual(expected)) throw new IOException("Mouse route mismatch: "+string.Join(", ",mouse));
+            mouse.Clear();
         }
 
         void Assert(int[] expectedLocal,int[] expectedRemote)
