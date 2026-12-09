@@ -1,0 +1,226 @@
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Threading;
+
+namespace CampusLink.App;
+
+// An owned, transparent window leaves decoding and remote input in Moonlight. Only
+// the opaque HUD and window buttons take clicks; the rest belongs to the SDL window.
+internal sealed partial class MoonlightViewer : Window
+{
+    private const int StyleIndex=-16, WindowChrome=0x00cf0000;
+    private readonly nint stream;
+    private readonly DesktopHud hud=new();
+    private readonly DispatcherTimer tracking;
+    private readonly Action<bool> focusChanged;
+    private readonly DesktopKeyboardCapture keys;
+    private readonly MenuItem full;
+    private readonly Border fullscreenControls;
+    private DesktopDisplayPower? power;
+    private WindowPlacement placement;
+    private int originalStyle;
+    private NativeRect? overlayBounds;
+    private bool fullscreen, focused, closed;
+
+    internal MoonlightViewer(nint stream,string title,bool clipboard,Action<bool> syncClipboard,
+        Action<bool> focusChanged,Action stop,Action displayOff)
+    {
+        this.stream=stream;
+        this.focusChanged=focusChanged;
+        Title=title;
+        WindowStyle=WindowStyle.None;
+        ResizeMode=ResizeMode.NoResize;
+        WindowStartupLocation=WindowStartupLocation.Manual;
+        ShowActivated=false;
+        ShowInTaskbar=false;
+        AllowsTransparency=true;
+        Background=Brushes.Transparent;
+        Width=Height=1;
+        new WindowInteropHelper(this).Owner=stream;
+        _=SetWindowText(stream,title);
+        hud.Text="串流中";
+        UpdateLink(default);
+        hud.ShowSignal();
+        if (clipboard)
+        {
+            bool enabled=true;
+            MenuItem item=null!;
+            item=hud.Action("暂停剪贴板同步","clipboard",()=>
+            {
+                enabled=!enabled;
+                syncClipboard(enabled);
+                item.Header=enabled ? "暂停剪贴板同步" : "恢复剪贴板同步";
+            });
+        }
+        full=hud.Action("全屏","maximize",ToggleFullscreen);
+        full.InputGestureText="F11";
+        hud.Action("最小化","minimize",MinimizeStream);
+        hud.AddMonitorAction(initiallyVisible:true);
+        hud.Menu.Items.Add(new Separator());
+        hud.Action("结束会话","close",stop);
+        fullscreenControls=hud.FullscreenControls(MinimizeStream,ToggleFullscreen,()=>
+        {
+            if (PopupWindow.Confirm(this,"关闭远程桌面？",
+                "远程桌面将关闭，你将返回 CampusLink 主界面。","关闭远程桌面")) stop();
+            else ActivateStream();
+        });
+        Content=new Grid { Children={hud,fullscreenControls} };
+        keys=new(Dispatcher,stream,()=>IsVisible,vk=>vk!=0x7a && (vk!=0x1b || !fullscreen),(vk,down)=>
+        {
+            if (down) ToggleFullscreen();
+        }, allowRepeat:false);
+        tracking=new(DispatcherPriority.Input,Dispatcher) { Interval=TimeSpan.FromMilliseconds(60) };
+        tracking.Tick+=(_,_)=>TrackWindow();
+        SourceInitialized+=(_,_) =>
+        {
+            power=new(HwndSource.FromHwnd(new WindowInteropHelper(this).Handle),awake=> { if (!awake) displayOff(); });
+            AlignOverlay();
+        };
+        Closed+=(_,_) =>
+        {
+            closed=true;
+            tracking.Stop();
+            keys.Dispose();
+            power?.Dispose();
+            if (focused) focusChanged(false);
+            _=Dispatcher.InvokeAsync(stop);
+        };
+        Show();
+        TrackWindow();
+        keys.TryInstall();
+        tracking.Start();
+    }
+
+    private void TrackWindow()
+    {
+        if (closed) return;
+        if (!IsWindow(stream)) { Close(); return; }
+        AlignOverlay();
+        var foreground=GetForegroundWindow();
+        bool active=!IsIconic(stream) &&
+            (foreground==stream || foreground==new WindowInteropHelper(this).Handle || hud.Menu.IsOpen);
+        if (active==focused) return;
+        focused=active;
+        focusChanged(active);
+    }
+
+    private void AlignOverlay()
+    {
+        NativePoint origin=default;
+        if (IsIconic(stream) || !GetClientRect(stream,out var rect) || rect.Right<=0 || rect.Bottom<=0 ||
+            !ClientToScreen(stream,ref origin)) return;
+        var bounds=new NativeRect(origin.X,origin.Y,origin.X+rect.Right,origin.Y+rect.Bottom);
+        if (overlayBounds==bounds) return;
+        if (SetWindowPos(new WindowInteropHelper(this).Handle,0,bounds.Left,bounds.Top,rect.Right,rect.Bottom,0x14))
+            overlayBounds=bounds;
+    }
+
+    internal void ActivateStream()
+    {
+        if (IsIconic(stream)) _=ShowWindow(stream,9); // SW_RESTORE
+        _=SetForegroundWindow(stream);
+        TrackWindow();
+    }
+
+    internal void Dismiss()
+    {
+        if (!closed) Close();
+    }
+
+    private void MinimizeStream() => ShowWindow(stream,6); // SW_MINIMIZE
+
+    private void ToggleFullscreen()
+    {
+        if (!IsWindow(stream) || IsIconic(stream)) return;
+        if (!fullscreen)
+        {
+            var monitor=System.Windows.Forms.Screen.FromHandle(stream).Bounds;
+            placement=new() { Length=Marshal.SizeOf<WindowPlacement>() };
+            if (!GetWindowPlacement(stream,ref placement)) return;
+            originalStyle=GetWindowLong(stream,StyleIndex);
+            if (originalStyle==0) return;
+            if (placement.ShowCommand==3) _=ShowWindow(stream,9);
+            _=SetWindowLong(stream,StyleIndex,originalStyle & ~WindowChrome);
+            if (!SetWindowPos(stream,0,monitor.Left,monitor.Top,monitor.Width,monitor.Height,0x34))
+            {
+                RestoreWindow();
+                return;
+            }
+        }
+        else RestoreWindow();
+        fullscreen=!fullscreen;
+        fullscreenControls.Visibility=fullscreen ? Visibility.Visible : Visibility.Collapsed;
+        full.Header=fullscreen ? "退出全屏" : "全屏";
+        ActivateStream();
+    }
+
+    private void RestoreWindow()
+    {
+        _=SetWindowLong(stream,StyleIndex,originalStyle);
+        _=SetWindowPlacement(stream,in placement);
+        _=SetWindowPos(stream,0,0,0,0,0,0x37); // Refresh non-client chrome without moving the window.
+    }
+
+    internal void UpdateLink(DesktopLinkQuality quality) => hud.UpdateLink(quality,"CampusLink 控制通道");
+    internal void SetVideo(string description) => hud.Text=description;
+
+    // Moonlight 6.5.11 reports the negotiated stream during decoder setup, not its live rendered FPS.
+    internal static string? VideoDescription(string line)
+    {
+        var match=StreamMode().Match(line);
+        return match.Success ? $"{match.Groups[1]} × {match.Groups[2]}  ·  目标 {match.Groups[3]} FPS" : null;
+    }
+
+    [GeneratedRegex(@"Video stream is ([1-9][0-9]{0,4})x([1-9][0-9]{0,4})x([1-9][0-9]{0,2}) \(format 0x[0-9a-f]+\)")]
+    private static partial Regex StreamMode();
+
+    internal static nint FindStreamWindow(int process)
+    {
+        nint found=0;
+        var name=new StringBuilder(64);
+        // The launcher/pairing UI is Qt. The visible top-level streaming window is SDL.
+        _=EnumWindows((hwnd,data) =>
+        {
+            _=GetWindowThreadProcessId(hwnd,out uint owner);
+            if (owner!=process || !IsWindowVisible(hwnd) ||
+                GetClassName(hwnd,name,name.Capacity)==0 || name.ToString()!="SDL_app") return true;
+            found=hwnd;
+            return false;
+        },0);
+        return found;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private readonly record struct NativeRect(int Left,int Top,int Right,int Bottom);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativePoint { public int X,Y; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WindowPlacement
+    {
+        public int Length,Flags,ShowCommand;
+        public NativePoint Min,Max;
+        public NativeRect Restore;
+    }
+
+    private delegate bool WindowEnumerator(nint hwnd,nint data);
+    [DllImport("user32.dll")] private static extern bool EnumWindows(WindowEnumerator callback,nint data);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint hwnd,out uint process);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern int GetClassName(nint hwnd,StringBuilder text,int max);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern bool SetWindowText(nint hwnd,string text);
+    [DllImport("user32.dll")] private static extern bool IsWindow(nint hwnd);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(nint hwnd);
+    [DllImport("user32.dll")] private static extern bool IsIconic(nint hwnd);
+    [DllImport("user32.dll")] private static extern bool GetClientRect(nint hwnd,out NativeRect rect);
+    [DllImport("user32.dll")] private static extern bool ClientToScreen(nint hwnd,ref NativePoint point);
+    [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(nint hwnd);
+    [DllImport("user32.dll")] private static extern bool ShowWindow(nint hwnd,int command);
+    [DllImport("user32.dll",EntryPoint="GetWindowLongW")] private static extern int GetWindowLong(nint hwnd,int index);
+    [DllImport("user32.dll",EntryPoint="SetWindowLongW")] private static extern int SetWindowLong(nint hwnd,int index,int value);
+    [DllImport("user32.dll")] private static extern bool GetWindowPlacement(nint hwnd,ref WindowPlacement placement);
+    [DllImport("user32.dll")] private static extern bool SetWindowPlacement(nint hwnd,in WindowPlacement placement);
+    [DllImport("user32.dll")] private static extern bool SetWindowPos(nint hwnd,nint after,int x,int y,int width,int height,uint flags);
+}

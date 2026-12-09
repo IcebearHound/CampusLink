@@ -26,6 +26,12 @@ internal static partial class Program
     private static int Main(string[] args)
     {
         if (args is ["--managed-stream-child"]) { Thread.Sleep(TimeSpan.FromSeconds(30)); return 0; }
+        if (args is ["--managed-stream-window"])
+        {
+            using var window=new System.Windows.Forms.Form { Text="Moonlight test stream",Width=680,Height=420 };
+            System.Windows.Forms.Application.Run(window);
+            return 0;
+        }
         if (args is ["--send-activation", var pipe]) return DesktopActivation.RequestAsync(pipe).GetAwaiter().GetResult() ? 0 : 1;
         if (args.FirstOrDefault()=="--video-codec") { DesktopVideoProbe.Run(args.ElementAtOrDefault(1)); return 0; }
         if (args.FirstOrDefault()=="--codec-switch") { DesktopVideoProbe.VerifySwitching(); return 0; }

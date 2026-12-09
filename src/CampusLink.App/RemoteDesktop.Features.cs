@@ -7,13 +7,17 @@ namespace CampusLink.App;
 internal sealed partial class RemoteDesktop
 {
     private const int RemoteItemLimit=45;
+    private const byte ClipboardFeature=1, ClipboardPauseFeature=1<<5;
     private static readonly UTF8Encoding WorkspacePathEncoding=new(false,true);
     internal sealed record RemoteFile(string Name,long? Size);
     internal sealed record RemoteListing(string Folder,RemoteFile[] Entries,bool More,string? Error);
 
     private void SetClipboard(Session s,bool enabled)
     {
-        if (session==s && s.Clipboard) SetClipboardSession(s,enabled);
+        if (session!=s || !s.Clipboard || s.Peer.Clipboard is not { } clipboard) return;
+        if (!s.PeerSupportsClipboardPause) { SetClipboardSession(s,enabled); return; }
+        try { clipboard.PauseDesktopSession(s.Id,!enabled); }
+        catch (IOException) { }
     }
 
     private bool FeatureSignal(Session s,DesktopMessage kind,ReadOnlyMemory<byte> body)
@@ -24,7 +28,8 @@ internal sealed partial class RemoteDesktop
             {
                 s.FeaturesReceived=true;
                 s.PeerReportsQueue=(body.Span[0]&DesktopLinkMonitor.QueueFeature)!=0;
-                s.Clipboard=(body.Span[0]&1)!=0 && s.Peer.Clipboard is not null;
+                s.PeerSupportsClipboardPause=(body.Span[0]&ClipboardPauseFeature)!=0;
+                s.Clipboard=(body.Span[0]&ClipboardFeature)!=0 && s.Peer.Clipboard is not null;
                 s.Workspace=(body.Span[0]&2)!=0;
                 if ((body.Span[0]&8)!=0)
                 {

@@ -145,7 +145,7 @@ internal sealed class RemoteAccessSettings
                     try { desktop.RevokeStreamTrust(grant.Key); ShowTrust(); }
                     catch (IOException ex) { ShowTrustError(ex.Message); }
                 };
-                Note(row,grant.Name+" · 新版远程桌面（可操作）");
+                Note(row,grant.Name+" · 新版远程桌面（可操作"+(grant.Clipboard ? "、剪贴板同步" : "")+"）");
                 trusted.Children.Add(row);
             }
         }

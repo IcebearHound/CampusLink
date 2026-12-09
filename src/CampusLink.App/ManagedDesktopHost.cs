@@ -100,6 +100,7 @@ internal sealed class ManagedDesktopHost : IDisposable
             wan_encryption_mode = 2
             install_steam_audio_drivers = disabled
             system_tray = disabled
+            clipboard_sync = disabled
             telemetry_consent = off
             telemetry_errors = off
             display_device_prep = no_operation

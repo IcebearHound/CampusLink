@@ -4,7 +4,7 @@ using System.Text.Json;
 namespace CampusLink.App;
 
 internal sealed record DesktopGrant(string Key,string Name,string Display,bool Control,bool Clipboard=true,bool Workspace=false,bool WakeLogin=false);
-internal sealed record StreamGrant(string Key,string Name);
+internal sealed record StreamGrant(string Key,string Name,bool Clipboard=false);
 
 internal sealed class DesktopTrustedDevices(string root)
 {

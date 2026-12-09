@@ -5,7 +5,6 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Globalization;
 using System.Text;
-using System.Windows.Interop;
 
 namespace CampusLink.App;
 
@@ -41,22 +40,15 @@ internal sealed partial class RemoteDesktop
 
     private void ShowStreamRequest(Session s)
     {
-        var window=new PopupWindow("新版远程桌面 · "+s.Peer.Name,428) {ShowInTaskbar=true};
-        RemoteDesktopTaskbar.Separate(window);
-        var body=new StackPanel {Margin=new(20,10,20,20)};
-        window.Content=body;
-        s.Window=window;
-        s.StreamStatus=StreamLabel("正在联系对方设备…");
-        body.Children.Add(s.StreamStatus);
-        var buttons=Buttons(body);
-        ActionButton(buttons,"结束连接",()=>End(s));
-        window.Closed+=(_,_)=> { if (session==s) End(s,close:false); };
+        var window=new DesktopViewer(s.Peer.Name,_=>{},_=>false,()=>End(s),_=>{},_=>{},_=>{})
+        { Title="新版远程桌面 · "+s.Peer.Name };
+        s.Window=s.Viewer=window;
+        ConfirmViewerClose(s,window);
+        window.DisplayPowerChanged+=awake=>
+        {
+            if (!awake && session==s) End(s,"本机显示器已关闭，新版远程桌面已结束。");
+        };
         window.Show();
-        if (HwndSource.FromHwnd(new WindowInteropHelper(window).Handle) is { } source)
-            s.StreamDisplayPower=new(source,awake=>
-            {
-                if (!awake && session==s) End(s,"本机显示器已关闭，新版远程桌面已结束。");
-            });
     }
 
     private void OfferStream(Peer peer,Guid id,string key)
@@ -73,22 +65,26 @@ internal sealed partial class RemoteDesktop
         _=Watch(s);
         try
         {
-            if (Trusted?.StreamGrants.Any(g=>g.Key==key)==true) { _=StartStreamHost(s,remember:false); return; }
+            if (Trusted?.StreamGrants.FirstOrDefault(g=>g.Key==key) is { } grant)
+            { _=StartStreamHost(s,remember:false,grant.Clipboard); return; }
         }
         catch (IOException ex) { notify(ex.Message); }
         var prompt=requests.Create("新版远程桌面请求",out var panel,448);
         s.Window=prompt;
         Caption(panel,"「"+peer.Name+"」请求观看屏幕并操作鼠标和键盘。只允许你认识的设备。仅观看请改用原生远程桌面。");
-        var remember=new CheckBox {Content="信任此设备的新版远程桌面（包括键鼠）",Margin=new(0,10,0,0),IsEnabled=Trusted is not null};
+        var clipboard=new CheckBox { Content="同步新复制的文本和图片",IsChecked=true,Margin=new(0,8,0,0),
+            Visibility=peer.Wire.SupportsStreamingClipboard && peer.Clipboard is not null ? Visibility.Visible : Visibility.Collapsed };
+        panel.Children.Add(clipboard);
+        var remember=new CheckBox {Content="信任此设备，以后无需再确认本次授权",Margin=new(0,8,0,0),IsEnabled=Trusted is not null};
         panel.Children.Add(remember);
         var actions=Buttons(panel);
         ActionButton(actions,"拒绝",()=>End(s,decline:true));
-        ActionButton(actions,"允许控制",()=>_ = StartStreamHost(s,remember.IsChecked==true),primary:true);
+        ActionButton(actions,"允许控制",()=>_ = StartStreamHost(s,remember.IsChecked==true,clipboard.IsChecked==true),primary:true);
         prompt.Closed+=(_,_)=> { if (session==s && s.Window==prompt) End(s,decline:true,close:false); };
         requests.Show(prompt);
     }
 
-    private async Task StartStreamHost(Session s,bool remember)
+    private async Task StartStreamHost(Session s,bool remember,bool clipboard)
     {
         if (session!=s || s.LaunchingStream || WorkspaceOwner is not { } workspace || s.VerifiedKey is not { } key) return;
         if (!DesktopInputTarget.IsInteractiveDesktop() || !DesktopInputTarget.CanControl)
@@ -96,30 +92,10 @@ internal sealed partial class RemoteDesktop
         s.LaunchingStream=true;
         s.RequestReceived=true;
         Interlocked.Exchange(ref s.LastHeard,clock.GetTimestamp());
+        s.Clipboard=clipboard && s.Peer.Wire.SupportsStreamingClipboard && s.Peer.Clipboard is not null;
+        if (!ShowSharingStatus(s,null,s.Clipboard,"正在共享屏幕 · 新版串流")) return;
         if (!Send(s,DesktopMessage.RequestReceived,[1])) return;
         var token=s.Life.Token;
-        var previous=s.Window;
-        var window=new PopupWindow("正在共享 · 新版远程桌面",417)
-        {Topmost=true,ShowInTaskbar=true,ShowActivated=false};
-        RemoteDesktopTaskbar.Separate(window);
-        s.Window=window;
-        var body=new StackPanel {Margin=new(20,8,20,20)};
-        window.Content=body;
-        s.StreamStatus=StreamLabel("正在准备内置 Sunshine · "+s.Peer.Name);
-        body.Children.Add(s.StreamStatus);
-        ActionButton(Buttons(body),"结束共享",()=>End(s));
-        window.Closed+=(_,_)=> { if (session==s && s.Window==window) End(s,close:false); };
-        previous?.Close();
-        window.Show();
-        s.Source=HwndSource.FromHwnd(new WindowInteropHelper(window).EnsureHandle());
-        if (s.Source is null || !RegisterHotKey(s.Source.Handle,StopHotkey,0x4003,0x1b))
-        { End(s,"无法注册 Ctrl+Alt+Esc，未开启新版共享。",decline:true); return; }
-        s.Hotkey=true;
-        s.Source.AddHook((IntPtr _,int msg,IntPtr wp,IntPtr lp,ref bool handled)=>
-        {
-            if (msg==0x0312 && wp.ToInt64()==StopHotkey) {handled=true; End(s,"你已结束新版远程桌面。");}
-            return IntPtr.Zero;
-        });
         try
         {
             string executable=await new BundledStreaming(workspace.LocalProfilePath).PrepareAsync(BundledStreaming.Host,token);
@@ -130,19 +106,29 @@ internal sealed partial class RemoteDesktop
             if (session!=s) return;
             if (count>1) throw new IOException("此设备的串流配置有多个客户端，请改用原生远程桌面。");
             if (remember)
-                try { Trusted?.TrustStream(new(key,s.Peer.Name)); }
+                try { Trusted?.TrustStream(new(key,s.Peer.Name,s.Clipboard)); }
                 catch (IOException ex) { notify(ex.Message); }
             s.AwaitingPin=count==0;
             s.Phase=Phase.Hosting;
+            s.Peer.LastRequest=0;
             Interlocked.Exchange(ref s.LastHeard,clock.GetTimestamp());
-            s.StreamStatus.Text=s.AwaitingPin ? "正在通过当前连接配对 Moonlight…"
-                : "正在共享 · "+s.Peer.Name+" · Ctrl+Alt+Esc 停止";
-            if (s.AwaitingPin) _=ExpireInitialPairing(s,token);
-            Send(s,DesktopMessage.StreamReady,[s.AwaitingPin ? (byte)1 : (byte)0]);
+            if (s.AwaitingPin)
+            {
+                _=ExpireInitialPairing(s,token);
+                Send(s,DesktopMessage.StreamReady,[1]);
+            }
+            else ReadyToStream(s);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex) when (StreamFailure(ex))
         { if (session==s) End(s,ex is IOException ? ex.Message : "无法启动内置 Sunshine。",decline:s.Phase==Phase.Approval); }
+    }
+
+    private void ReadyToStream(Session s)
+    {
+        byte features=(byte)(DesktopLinkMonitor.QueueFeature | ClipboardPauseFeature | (s.Clipboard ? ClipboardFeature : 0));
+        if (!Send(s,DesktopMessage.Features,[features]) || !Send(s,DesktopMessage.StreamReady,[0])) return;
+        if (s.Clipboard) SetClipboardSession(s,true);
     }
 
     private async Task ExpireInitialPairing(Session s,CancellationToken token)
@@ -159,14 +145,23 @@ internal sealed partial class RemoteDesktop
         {
             s.RequestReceived=true;
             Interlocked.Exchange(ref s.LastHeard,clock.GetTimestamp());
-            if (s.StreamStatus is not null) s.StreamStatus.Text="对方已收到请求，等待授权并准备串流…";
+            s.Viewer?.SetPending("对方已收到请求，等待授权…");
         }
         else if (kind==DesktopMessage.RequestReceived && s.Phase==Phase.Requesting && !s.StreamPeerApproved &&
             body.Length==1 && body.Span[0]==1)
         {
             s.RequestReceived=s.StreamPeerApproved=true;
             Interlocked.Exchange(ref s.LastHeard,clock.GetTimestamp());
-            if (s.StreamStatus is not null) s.StreamStatus.Text="对方已允许控制，正在准备串流…";
+            s.Viewer?.SetPending("对方已允许控制，正在准备串流…");
+        }
+        else if (kind==DesktopMessage.Features && (s.Phase==Phase.Requesting || s.Phase==Phase.Viewing && s.AwaitingPin) &&
+            s.StreamPeerApproved && body.Length==1 && !s.FeaturesReceived)
+        {
+            s.FeaturesReceived=true;
+            s.PeerReportsQueue=(body.Span[0]&DesktopLinkMonitor.QueueFeature)!=0;
+            s.PeerSupportsClipboardPause=(body.Span[0]&ClipboardPauseFeature)!=0;
+            s.Clipboard=s.Peer.Wire.SupportsStreamingClipboard && s.PeerSupportsClipboardPause &&
+                (body.Span[0]&ClipboardFeature)!=0 && s.Peer.Clipboard is not null;
         }
         else if (kind==DesktopMessage.StreamReady && (s.Phase==Phase.Requesting || s.Phase==Phase.Viewing && s.AwaitingPin) &&
             !s.LaunchingStream && body.Length==1 && body.Span[0]<=1)
@@ -214,8 +209,7 @@ internal sealed partial class RemoteDesktop
             if (clients!=1)
             { End(s,"Sunshine 未完成此设备的配对，请重新发起。"); return; }
             s.AwaitingPin=false;
-            s.StreamStatus!.Text="正在共享 · "+s.Peer.Name+" · Ctrl+Alt+Esc 停止";
-            Send(s,DesktopMessage.StreamReady,[0]);
+            ReadyToStream(s);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex) when (StreamFailure(ex))
@@ -230,11 +224,11 @@ internal sealed partial class RemoteDesktop
         {
             if (WorkspaceOwner is not { } workspace || StreamAddress(s.Peer.Wire.SelectedAddresses().Remote) is not { } endpoint)
                 throw new IOException("当前路由不适合新版远程桌面。请使用 IPv6 或局域网直连。");
-            if (s.StreamStatus is not null)
-                s.StreamStatus.Text=firstPair ? "正在自动配对 Moonlight。首次配对成功后，在 Moonlight 中点「确定」。" : "正在打开 Moonlight 串流…";
-            string path=await new BundledStreaming(workspace.LocalProfilePath).PrepareAsync(BundledStreaming.Client,token);
+            s.Viewer?.SetPending(firstPair ? "首次配对：请在 Moonlight 中确认…" : "正在打开串流…");
+            string path=await new BundledStreaming(workspace.LocalProfilePath).PrepareAsync(BundledStreaming.Client,token,managedClient:true);
             token.ThrowIfCancellationRequested();
             var command=MoonlightStream.Command(path,endpoint,firstPair,MoonlightQuality.Adaptive,false);
+            command.Environment.Remove("MOONLIGHT_CLIPBOARD_HELPER");
             string? pin=null;
             if (firstPair)
             {
@@ -242,17 +236,58 @@ internal sealed partial class RemoteDesktop
                 command.ArgumentList.Add("--pin");
                 command.ArgumentList.Add(pin);
             }
+            else
+            {
+                command.ArgumentList.Add("--display-mode");
+                command.ArgumentList.Add("windowed");
+                command.RedirectStandardError=true;
+            }
             var process=ManagedDesktopProcess.Start(command);
             s.StreamProcess=process;
             s.AwaitingPin=firstPair;
             if (pin is not null && !Send(s,DesktopMessage.StreamPin,Encoding.ASCII.GetBytes(pin))) return;
-            if (!firstPair && s.StreamStatus is { } status) status.Text="已打开 Moonlight · 结束连接可随时停止串流";
+            if (!firstPair)
+            {
+                process.Process.ErrorDataReceived+=(_,e)=>
+                {
+                    if (e.Data is not { } line || MoonlightViewer.VideoDescription(line) is not { } video) return;
+                    _=main.Dispatcher.InvokeAsync(()=>
+                    {
+                        if (session!=s) return;
+                        s.StreamVideo=video;
+                        s.StreamViewer?.SetVideo(video);
+                    });
+                };
+                process.Process.BeginErrorReadLine();
+                var start=System.Diagnostics.Stopwatch.GetTimestamp();
+                nint stream=0;
+                while (!process.Process.HasExited && System.Diagnostics.Stopwatch.GetElapsedTime(start)<TimeSpan.FromSeconds(30))
+                {
+                    stream=MoonlightViewer.FindStreamWindow(process.Process.Id);
+                    if (stream!=0) break;
+                    await Task.Delay(60,token);
+                }
+                if (stream==0) throw new IOException("Moonlight 未能打开串流画面。请检查目标显示器和网络后重试。");
+                var viewer=new MoonlightViewer(stream,"新版远程桌面 · "+s.Peer.Name,s.Clipboard,enabled=>SetClipboard(s,enabled),
+                    focused=>workspace.SetRemoteViewFocus(focused),()=>End(s),
+                    ()=>End(s,"本机显示器已关闭，新版远程桌面已结束。"));
+                if (session!=s) { viewer.Dismiss(); return; }
+                s.StreamViewer=viewer;
+                if (s.StreamVideo is { } video) viewer.SetVideo(video);
+                if (s.PeerReportsQueue) s.Link=new();
+                var request=s.Viewer;
+                s.Window=s.Viewer=null;
+                request?.Close();
+                if (s.Clipboard) SetClipboardSession(s,true);
+            }
             await process.Process.WaitForExitAsync(token);
             if (session!=s) return;
+            int exitCode=process.Process.ExitCode;
             s.StreamProcess=null;
             process.Dispose();
             s.LaunchingStream=false;
-            if (firstPair) Send(s,DesktopMessage.StreamPaired);
+            if (firstPair && exitCode==0) Send(s,DesktopMessage.StreamPaired);
+            else if (firstPair) End(s,"首次 Moonlight 配对未完成，请重试。");
             else End(s);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
@@ -271,5 +306,4 @@ internal sealed partial class RemoteDesktop
         UnauthorizedAccessException or Win32Exception or InvalidOperationException or HttpRequestException or
         System.Text.Json.JsonException or CryptographicException or OperationCanceledException;
 
-    private static TextBlock StreamLabel(string text) => new() {Text=text,TextWrapping=TextWrapping.Wrap};
 }

@@ -19,10 +19,11 @@ internal sealed class BundledStreaming(string profileRoot,string? appRoot=null)
 
     internal bool Available(StreamComponent component) => File.Exists(Path.Combine(packages,component.Archive));
 
-    internal async Task<string> PrepareAsync(StreamComponent component,CancellationToken token)
+    internal async Task<string> PrepareAsync(StreamComponent component,CancellationToken token,bool managedClient=false)
     {
         string archive=Path.Combine(packages,component.Archive);
-        string install=Path.Combine(root,Path.GetFileNameWithoutExtension(component.Archive));
+        string standalone=Path.Combine(root,Path.GetFileNameWithoutExtension(component.Archive));
+        string install=managedClient ? Path.Combine(root,"managed-"+Path.GetFileName(standalone)) : standalone;
         string executable=Path.Combine(install,component.Executable);
         await installGate.WaitAsync(token).ConfigureAwait(false);
         try
@@ -43,9 +44,18 @@ internal sealed class BundledStreaming(string profileRoot,string? appRoot=null)
                     if (component==Client)
                     {
                         if (!File.Exists(Path.Combine(folder,"portable.dat"))) throw new InvalidDataException("内置 Moonlight 缺少便携配置。");
-                        string config=Path.Combine(folder,"Moonlight Game Streaming Project");
+                        const string organization="Moonlight Game Streaming Project";
+                        string config=Path.Combine(folder,organization);
                         Directory.CreateDirectory(config);
-                        File.WriteAllText(Path.Combine(config,"Moonlight.ini"),"[General]\nsunshineabr=true\n");
+                        string preferences=Path.Combine(config,"Moonlight.ini");
+                        File.WriteAllText(preferences,"[General]\nsunshineabr=true\n");
+                        if (managedClient)
+                        {
+                            // The managed session uses the CampusLink clipboard, even with an older Sunshine host.
+                            File.Delete(Path.Combine(folder,"moonlight-clipboard-helper.exe"));
+                            string existing=Path.Combine(standalone,organization,"Moonlight.ini");
+                            if (File.Exists(existing)) File.Copy(existing,preferences,overwrite:true);
+                        }
                     }
                     else
                     {

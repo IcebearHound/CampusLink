@@ -11,19 +11,21 @@ internal sealed class DesktopKeyboardCapture : IDisposable
     private readonly Func<bool> hasFocus;
     private readonly Func<int,bool> isLocalKey;
     private readonly Action<int,bool> forward;
+    private readonly bool allowRepeat;
     private readonly KeyboardHook callback;
     private readonly Dictionary<int,int> captured = [];
     private nint hook;
     private int generation;
 
     internal DesktopKeyboardCapture(Dispatcher dispatcher,nint window,Func<bool> hasFocus,
-        Func<int,bool> isLocalKey,Action<int,bool> forward)
+        Func<int,bool> isLocalKey,Action<int,bool> forward,bool allowRepeat=true)
     {
         this.dispatcher=dispatcher;
         this.window=window;
         this.hasFocus=hasFocus;
         this.isLocalKey=isLocalKey;
         this.forward=forward;
+        this.allowRepeat=allowRepeat;
         callback=OnKey;
     }
 
@@ -54,7 +56,7 @@ internal sealed class DesktopKeyboardCapture : IDisposable
                 if (captured.TryGetValue(vk,out int owner))
                 {
                     if (!down) captured.Remove(vk);
-                    if (owner==generation && IsTarget()) Queue(vk,down,owner);
+                    if (owner==generation && IsTarget() && (!down || allowRepeat)) Queue(vk,down,owner);
                     return 1;
                 }
                 // Do not take over an auto-repeat whose initial press was delivered locally.

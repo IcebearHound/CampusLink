@@ -41,7 +41,7 @@ public sealed class DesktopTransport
     {
         LocalVideo=LocalVideo,RemoteVideo=RemoteVideo,SupportsTextInput=SupportsTextInput,
         LocalScroll=LocalScroll,RemoteScroll=RemoteScroll,
-        LocalStreaming=LocalStreaming,RemoteStreaming=RemoteStreaming,
+        LocalStreaming=LocalStreaming,RemoteStreaming=RemoteStreaming,SupportsStreamingClipboard=SupportsStreamingClipboard,
         SupportsRequestReceipt=SupportsRequestReceipt,SupportsRemoteApp=SupportsRemoteApp,LocalFingerprint=LocalFingerprint,
         RemoteFingerprint=RemoteFingerprint,RemoteChallenge=RemoteChallenge
     };
@@ -51,6 +51,7 @@ public sealed class DesktopTransport
     public bool RemoteScroll { get; internal set; }
     public bool LocalStreaming { get; init; }
     public bool RemoteStreaming { get; internal set; }
+    public bool SupportsStreamingClipboard { get; internal set; }
     public (IPAddress? Local,IPAddress? Remote) SelectedAddresses() => Closed.IsCancellationRequested ? default : route?.Invoke() ?? default;
 
     internal byte[]? LocalFingerprint,RemoteFingerprint;

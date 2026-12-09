@@ -2,7 +2,6 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Windows.Automation;
 using System.Windows.Interop;
-using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -20,21 +19,10 @@ internal sealed class DesktopViewer : Window
     private readonly Canvas pointerLayer = new() { ClipToBounds = true };
     private static readonly Geometry CursorShape = Geometry.Parse("M1,1 L1,19 L6,14 L10,22 L14,20 L10,12 L17,12 Z");
     private readonly MenuItem full, close, textAction, fileAction, clipboardAction, monitorAction;
+    private readonly DesktopHud hud=new();
     private readonly TextBlock? appStatus;
     private readonly Border? appCover;
-    private readonly TextBlock stats = new(), filesState = new() { TextWrapping=TextWrapping.Wrap };
-    private readonly StackPanel monitor = new() { Orientation=Orientation.Horizontal };
-    private readonly TextBlock signalDetails = new() { LineHeight=19 };
-    private readonly StackPanel signal = new() { Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Center,Background=Brushes.Transparent };
-    private readonly Border[] signalBars = new Border[4];
-    private static readonly Brush[] SignalColors=
-    [
-        SignalBrush(0xA4,0xB1,0xC3), // 未测得
-        SignalBrush(0xFB,0x71,0x85), // 红
-        SignalBrush(0xFB,0x92,0x3C), // 橙
-        SignalBrush(0xFA,0xCC,0x15), // 黄
-        SignalBrush(0x4A,0xDE,0x80)  // 绿
-    ];
+    private readonly TextBlock filesState = new() { TextWrapping=TextWrapping.Wrap };
     private readonly Border fileDock;
     private readonly Border fullscreenChrome;
     private readonly Button fileUp, takeFile;
@@ -43,7 +31,7 @@ internal sealed class DesktopViewer : Window
     private readonly Action<bool> syncClipboard;
     private string folder="", pending="正在联系对方电脑…";
     private double? measuredFps;
-    private bool clipboardAvailable, clipboardOn, workspaceAvailable, monitorVisible=true;
+    private bool clipboardAvailable, clipboardOn, workspaceAvailable;
     private readonly TextBox textInput = new() { MaxLength=DesktopText.MaxCharacters, FontSize=16, MinWidth=100 };
     private readonly DockPanel textPanel = new() { Margin=new(12,0,12,59),Visibility=Visibility.Collapsed,
         VerticalAlignment=VerticalAlignment.Bottom,HorizontalAlignment=HorizontalAlignment.Left,MaxWidth=535 };
@@ -96,42 +84,30 @@ internal sealed class DesktopViewer : Window
 
         var root = new DockPanel();
         root.SetResourceReference(Panel.BackgroundProperty,"Panel");
-        var menu = new ContextMenu { Placement=PlacementMode.Top,VerticalOffset=-6 };
-        AutomationProperties.SetName(menu,"远程桌面设置");
-        fileAction = MenuAction(menu,"显示目标文件","folder",()=>
+        fileAction = hud.Action("显示目标文件","folder",()=>
         {
             var show=fileDock!.Visibility!=Visibility.Visible;
             SetFileDock(show);
         },initiallyVisible:false);
-        clipboardAction = MenuAction(menu,"暂停剪贴板同步","clipboard",()=>
+        clipboardAction = hud.Action("暂停剪贴板同步","clipboard",()=>
         {
             clipboardOn=!clipboardOn;
             syncClipboard(clipboardOn);
             UpdateClipboardAction();
         },initiallyVisible:false);
-        textAction = MenuAction(menu,"输入文字…","clipboard",()=>
+        textAction = hud.Action("输入文字…","clipboard",()=>
         {
             if (textPanel.Visibility==Visibility.Visible) { CloseTextPanel(); return; }
             textHint.Text="用本机输入法打字，再发送到对方当前的输入框。";
             textPanel.Visibility=Visibility.Visible;
             textInput.Focus();
         },initiallyVisible:false);
-        full = MenuAction(menu,"全屏","maximize",ToggleFullscreen,initiallyVisible:false);
+        full = hud.Action("全屏","maximize",ToggleFullscreen,initiallyVisible:false);
         full.InputGestureText="F11";
-        MenuAction(menu,"最小化","minimize",()=>WindowState=WindowState.Minimized);
-        monitorAction=MenuAction(menu,"隐藏监控数据","devices",()=>
-        {
-            monitorVisible=!monitorVisible;
-            monitor.Visibility=monitorVisible ? Visibility.Visible : Visibility.Collapsed;
-            monitorAction!.Header=monitorVisible ? "隐藏监控数据" : "显示监控数据";
-        },initiallyVisible:false);
-        menu.Items.Add(new Separator());
-        close=MenuAction(menu,"取消请求","close",stop);
-        var more = new Button { Content="⋯",FontSize=20,FontWeight=FontWeights.SemiBold,
-            Foreground=Brushes.WhiteSmoke,Background=Brushes.Transparent,BorderBrush=Brushes.Transparent,
-            Width=36,Padding=new(0),ToolTip="远程桌面设置",ContextMenu=menu };
-        AutomationProperties.SetName(more,"远程桌面设置");
-        more.Click+=(_,_)=> { menu.PlacementTarget=more; menu.IsOpen=true; };
+        hud.Action("最小化","minimize",()=>WindowState=WindowState.Minimized);
+        monitorAction=hud.AddMonitorAction(initiallyVisible:false);
+        hud.Menu.Items.Add(new Separator());
+        close=hud.Action("取消请求","close",stop);
 
         arrow = new System.Windows.Shapes.Path { Data = CursorShape, Stroke = Brushes.Black, Fill = Brushes.White,
             StrokeThickness = 1.25, Visibility = Visibility.Collapsed };
@@ -205,30 +181,6 @@ internal sealed class DesktopViewer : Window
 
         var viewport=new Grid();
         viewport.Children.Add(stage);
-        stats.Foreground=Brushes.WhiteSmoke;
-        stats.FontSize=12;
-        stats.FontWeight=FontWeights.SemiBold;
-        stats.VerticalAlignment=VerticalAlignment.Center;
-        stats.Margin=new(7,0,7,0);
-        AutomationProperties.SetName(stats,"远程桌面监控");
-        for (int i=0;i<signalBars.Length;i++)
-        {
-            var bar=new Border { Width=3,Height=4+i*3,Margin=new(0,0,2,0),
-                VerticalAlignment=VerticalAlignment.Bottom,CornerRadius=new(1) };
-            signalBars[i]=bar;
-            signal.Children.Add(bar);
-        }
-        signal.Visibility=Visibility.Collapsed;
-        signal.Margin=new(8,0,1,0);
-        signal.ToolTip=signalDetails;
-        monitor.Children.Add(signal);
-        monitor.Children.Add(stats);
-        var hudRow=new StackPanel { Orientation=Orientation.Horizontal };
-        hudRow.Children.Add(monitor);
-        hudRow.Children.Add(more);
-        var hud=new Border { Child=hudRow,Background=new SolidColorBrush(Color.FromArgb(230,18,25,38)),
-            CornerRadius=new(9),Margin=new(12),HorizontalAlignment=HorizontalAlignment.Left,
-            VerticalAlignment=VerticalAlignment.Bottom };
         viewport.Children.Add(textPanel);
         if (app is not null)
         {
@@ -250,25 +202,12 @@ internal sealed class DesktopViewer : Window
         };
         viewport.Children.Add(resumeInput);
         root.Children.Add(viewport);
-        UpdateLink(default);
         RenderHud();
-        var minimizeFullscreen=FullscreenButton("minimize","最小化");
-        minimizeFullscreen.Command=SystemCommands.MinimizeWindowCommand;
-        var exitFullscreen=FullscreenButton("maximize","退出全屏","退出全屏（Esc）");
-        exitFullscreen.Click+=(_,_) =>
+        fullscreenChrome=hud.FullscreenControls(()=>SystemCommands.MinimizeWindow(this),()=>
         {
             ToggleFullscreen();
-            more.Focus();
-        };
-        var closeFullscreen=FullscreenButton("close","关闭远程桌面");
-        closeFullscreen.Command=SystemCommands.CloseWindowCommand;
-        fullscreenChrome=new Border
-        {
-            Child=new StackPanel { Orientation=Orientation.Horizontal,Children={minimizeFullscreen,exitFullscreen,closeFullscreen} },
-            Background=hud.Background,CornerRadius=hud.CornerRadius,Padding=new(2),Margin=new(10),
-            HorizontalAlignment=HorizontalAlignment.Right,VerticalAlignment=VerticalAlignment.Top,
-            Visibility=Visibility.Collapsed
-        };
+            hud.More.Focus();
+        },()=>SystemCommands.CloseWindow(this));
         Content = new Grid { Children={root,fullscreenChrome} };
         AutomationProperties.SetName(stage,app is null ? "远程屏幕" : "远程应用画面");
         RenderOptions.SetBitmapScalingMode(image,BitmapScalingMode.HighQuality);
@@ -350,9 +289,12 @@ internal sealed class DesktopViewer : Window
         if (!e.Cancel) RemoteDesktopTaskbar.Clear(this);
     }
 
-    internal void WaitingForPeer(bool received)
+    internal void WaitingForPeer(bool received) =>
+        SetPending(received ? "对方已收到 · 等待回应…" : "请求已发送 · 等待回应…");
+
+    internal void SetPending(string status)
     {
-        pending=received ? "对方已收到 · 等待回应…" : "请求已发送 · 等待回应…";
+        pending=status;
         RenderHud();
     }
 
@@ -465,7 +407,7 @@ internal sealed class DesktopViewer : Window
         ResizeMode=ResizeMode.CanResize;
         stage.Visibility=full.Visibility=monitorAction.Visibility=Visibility.Visible;
         UpdateInputResume();
-        signal.Visibility=Visibility.Visible;
+        hud.ShowSignal();
         fileAction.Visibility=workspaceAvailable ? Visibility.Visible : Visibility.Collapsed;
         clipboardAction.Visibility=clipboardAvailable ? Visibility.Visible : Visibility.Collapsed;
         if (workspaceAvailable && Width>=880 && fileDock.Visibility!=Visibility.Visible)
@@ -475,72 +417,24 @@ internal sealed class DesktopViewer : Window
         if (canSendText) textAction.Visibility=Visibility.Visible;
     }
 
-    private static MenuItem MenuAction(ContextMenu menu,string name,string icon,Action action,bool initiallyVisible=true)
-    {
-        var item=new MenuItem { Header=name,Icon=new Glyph { Kind=icon,Width=16,Height=16 },
-            Visibility=initiallyVisible ? Visibility.Visible : Visibility.Collapsed };
-        item.SetResourceReference(Control.ForegroundProperty,"Ink");
-        item.Click+=(_,_)=>action();
-        menu.Items.Add(item);
-        return item;
-    }
-
-    private static Button FullscreenButton(string icon,string name,string? tooltip=null)
-    {
-        var button=new Button
-        {
-            Content=new Glyph { Kind=icon,Width=14,Height=14 },Width=34,Height=30,MinHeight=0,Padding=new(0),
-            HorizontalContentAlignment=HorizontalAlignment.Center,Foreground=Brushes.WhiteSmoke,
-            Background=Brushes.Transparent,BorderBrush=Brushes.Transparent,ToolTip=tooltip ?? name
-        };
-        AutomationProperties.SetName(button,name);
-        return button;
-    }
-
     private void UpdateFrameRate(double? fps)
     {
         measuredFps=fps;
         RenderHud();
     }
 
-    internal void UpdateLink(DesktopLinkQuality link)
-    {
-        int bars=link.Bars;
-        string state=bars switch { 4=>"稳定",3=>"一般",2=>"不稳",1=>"较差",_=>"暂无数据" };
-        string title=$"网络质量：{state}（{bars} 格）";
-        string timing=$"往返延迟：{Millis(link.LatencyMs)}　抖动：{Millis(link.JitterMs)}";
-        string timeouts=link.ProbeCount>0 ? $"{link.TimeoutCount}/{link.ProbeCount}" : "—";
-        string queue=$"发送排队（近 3 秒采样峰值）：本机 {Size(link.ViewerQueueBytes)} · 对方 {Size(link.HostQueueBytes)}";
-        signalDetails.Text=$"{title}\n{timing}\n探测超时（近 8 秒）：{timeouts}\n{queue}";
-        AutomationProperties.SetName(signal,$"{title}，{timing}，探测超时：{timeouts}，{queue}");
-        for (int i=0;i<signalBars.Length;i++)
-        {
-            bool lit=i<bars;
-            signalBars[i].Background=SignalColors[lit ? bars : 0];
-            signalBars[i].Opacity=lit ? 1 : .34;
-        }
-
-        static string Millis(double? value) => value is { } ms ? $"{ms:F0} ms" : "—";
-        static string Size(int? value) => value is { } bytes ? $"{bytes/1024d:F0} KiB" : "—";
-    }
-
-    private static Brush SignalBrush(byte red,byte green,byte blue)
-    {
-        var brush=new SolidColorBrush(Color.FromRgb(red,green,blue));
-        brush.Freeze();
-        return brush;
-    }
+    internal void UpdateLink(DesktopLinkQuality link) => hud.UpdateLink(link);
 
     private void RenderHud()
     {
         if (control && DisplayAwake is null)
         {
-            stats.Text="无法检测本机显示状态 · 键鼠已暂停";
+            hud.Text="无法检测本机显示状态 · 键鼠已暂停";
             return;
         }
         if (bitmap is null)
         {
-            stats.Text=pending;
+            hud.Text=pending;
             return;
         }
         var parts=new List<string>{ $"{bitmap.PixelWidth} × {bitmap.PixelHeight}" };
@@ -548,7 +442,7 @@ internal sealed class DesktopViewer : Window
         else if (activeFormat==DesktopPixels.H264) parts.Add("H.264");
         else if (activeFormat==DesktopPixels.Hevc) parts.Add("H.265");
         if (measuredFps is { } fps) parts.Add($"{fps:F0} FPS");
-        stats.Text=string.Join("  ·  ",parts);
+        hud.Text=string.Join("  ·  ",parts);
     }
 
     internal void Features(bool clipboard,bool workspace)

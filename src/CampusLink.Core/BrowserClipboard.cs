@@ -13,7 +13,7 @@ public sealed class BrowserClipboard(Guid session, Guid peer, Action<object> con
     private readonly bool localWinsTies = string.CompareOrdinal(session.ToString("D"), peer.ToString("D")) > 0;
     private string? local, remote, localManual, remoteManual;
     private Guid? desktopSession, peerDesktopSession, stoppedDesktop, peerStoppedDesktop;
-    private bool declined;
+    private bool declined, desktopPaused, peerDesktopPaused;
     private int clock, latest, consentVersion;
     private bool fromPeer, closed;
     private Entry? sending, queued, receiving;
@@ -30,7 +30,8 @@ public sealed class BrowserClipboard(Guid session, Guid peer, Action<object> con
 
     public bool ManualAvailable => manual;
     public bool SupportsDesktop => desktop;
-    private bool DesktopOffered => desktopSession is { } id && stoppedDesktop != id && peerStoppedDesktop != id;
+    private bool DesktopOffered => desktopSession is { } id && stoppedDesktop != id && peerStoppedDesktop != id &&
+        !desktopPaused && !(peerDesktopSession==id && peerDesktopPaused);
     public bool Automatic { get { lock (gate) return Active && localManual != local; } }
     public bool StartingWithDesktop { get { lock (gate) return !closed && DesktopOffered && !Active; } }
     public bool Enabled { get { lock (gate) return !closed && (localManual is not null || DesktopOffered); } }
@@ -103,9 +104,23 @@ public sealed class BrowserClipboard(Guid session, Guid peer, Action<object> con
             if (closed || !desktop || desktopSession == id || id == Guid.Empty) return;
             var previous = desktopSession;
             desktopSession = id;
+            desktopPaused = false;
             UpdateStream();
             if (previous is { } ended) SendDesktop(ended, false);
             if (DesktopOffered && id is { } started) SendDesktop(started, true);
+            Changed?.Invoke();
+        }
+    }
+
+    public void PauseDesktopSession(Guid id,bool paused)
+    {
+        lock (gate)
+        {
+            if (closed || desktopSession != id || desktopPaused == paused ||
+                stoppedDesktop == id || peerStoppedDesktop == id) return;
+            desktopPaused=paused;
+            UpdateStream();
+            control(new { type = "clip-desktop-pause", session = id, paused });
             Changed?.Invoke();
         }
     }
@@ -176,13 +191,26 @@ public sealed class BrowserClipboard(Guid session, Guid peer, Action<object> con
             {
                 if (!desktop || !ValidId(String(obj, "session"), out var id) ||
                     !obj.TryGetProperty("enabled", out var enabled)) return;
-                if (enabled.ValueKind == JsonValueKind.True) peerDesktopSession = id;
+                if (enabled.ValueKind == JsonValueKind.True)
+                {
+                    if (peerDesktopSession != id) peerDesktopPaused=false;
+                    peerDesktopSession = id;
+                }
                 else if (enabled.ValueKind == JsonValueKind.False)
                 {
                     if (peerDesktopSession == id) peerDesktopSession = null;
                     peerStoppedDesktop = id;
                 }
                 else return;
+                UpdateStream();
+                Changed?.Invoke();
+                return;
+            }
+            if (type == "clip-desktop-pause")
+            {
+                if (!desktop || !ValidId(String(obj, "session"), out var id) || peerDesktopSession != id ||
+                    !obj.TryGetProperty("paused", out var paused) || paused.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return;
+                peerDesktopPaused=paused.GetBoolean();
                 UpdateStream();
                 Changed?.Invoke();
                 return;

@@ -48,6 +48,9 @@ internal static class BrowserSmoke
         Flush(pendingA,b);
         b.SetDesktopSession(first);
         Flush(pendingB,a);
+        a.PauseDesktopSession(first,true);
+        Flush(pendingA,b);
+        Expect(a.Active && b.Active && a.CaptureConsent()==manualConsent,"Pausing remote clipboard stopped an independent binding.");
         a.SetDesktopSession(null);
         Flush(pendingA,b);
         b.SetDesktopSession(null);
@@ -70,6 +73,15 @@ internal static class BrowserSmoke
             "Matching approved desktop sessions did not auto-bind.");
         var automaticToken = a.TransferToken(a.CaptureConsent()!.Value);
         Expect(b.AuthorizesTransfer(automaticToken,false),"Remote binding did not authorize the same transfer scope on both peers.");
+        a.PauseDesktopSession(Guid.NewGuid(),true);
+        Expect(a.Active && b.Active,"Pausing another session affected the current clipboard binding.");
+        a.PauseDesktopSession(second,true);
+        Flush(pendingA,b);
+        Expect(!a.Active && !b.Active && !a.Publish("text","paused"u8.ToArray()) && !b.Publish("text","paused"u8.ToArray()),
+            "An automatic remote clipboard update was allowed during pause.");
+        a.PauseDesktopSession(second,false);
+        Flush(pendingA,b);
+        Expect(a.Automatic && b.Automatic,"Resuming did not restore the same approved session.");
         b.Enable(false);
         Flush(pendingB,a);
         Expect(!a.Active && !b.Active && !a.AuthorizesTransfer(automaticToken,true),"Explicit unbind did not revoke the remote grant.");

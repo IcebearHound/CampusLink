@@ -42,11 +42,11 @@ internal sealed partial class RemoteDesktop : IDisposable
         public readonly Mode SessionMode=mode;
         public bool Streaming => SessionMode==Mode.Streaming;
         public bool App => SessionMode==Mode.App;
-        public TextBlock? StreamStatus;
         public ManagedDesktopHost? StreamHost;
         public ManagedDesktopProcess? StreamProcess;
+        public MoonlightViewer? StreamViewer;
         public Task<bool>? StreamPairConfirmation;
-        public DesktopDisplayPower? StreamDisplayPower;
+        public string? StreamVideo;
         public bool AwaitingPin, LaunchingStream, StreamPeerApproved;
         public long LastHeard = started;
         public volatile Phase Phase = phase;
@@ -73,7 +73,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         public string? VerifiedKey, AutomaticMailbox;
         public long LastWorkspaceRequest;
         public DesktopLinkMonitor? Link;
-        public bool PeerReportsQueue;
+        public bool PeerReportsQueue, PeerSupportsClipboardPause;
         public bool Workspace, Clipboard, FeaturesReceived;
     }
 
@@ -132,7 +132,8 @@ internal sealed partial class RemoteDesktop : IDisposable
         if (app && !peer.Wire.SupportsRemoteApp) { notify("对方的 Windows 版 CampusLink 不支持远程应用。"); return; }
         if (session is { } current && !EndIfExpired(current))
         {
-            if (current.Window is { } window) { if (window.WindowState == WindowState.Minimized) window.WindowState=WindowState.Normal; window.Activate(); }
+            if (current.StreamViewer is { } stream) stream.ActivateStream();
+            else if (current.Window is { } window) { if (window.WindowState == WindowState.Minimized) window.WindowState=WindowState.Normal; window.Activate(); }
             notify("请先结束当前的远程桌面会话。");
             return;
         }
@@ -238,7 +239,13 @@ internal sealed partial class RemoteDesktop : IDisposable
             int size=link.StartProbe(body,s.PeerReportsQueue);
             if (size>0 && !TrySend(s.Peer,s.Id,DesktopMessage.Probe,body[..size])) link.CancelProbe();
         }
-        s.Viewer?.UpdateLink(link.Snapshot());
+        ShowLink(s,link.Snapshot());
+    }
+
+    private static void ShowLink(Session s,DesktopLinkQuality quality)
+    {
+        if (s.Streaming) s.StreamViewer?.UpdateLink(quality);
+        else s.Viewer?.UpdateLink(quality);
     }
 
     // A retry or incoming request can run before the watchdog's next dispatcher tick.
@@ -347,6 +354,8 @@ internal sealed partial class RemoteDesktop : IDisposable
                         if (body.IsEmpty && s.Phase is Phase.Hosting or Phase.Viewing)
                             Interlocked.Exchange(ref s.LastHeard,clock.GetTimestamp());
                     }
+                    else if (kind is DesktopMessage.Probe or DesktopMessage.ProbeReply)
+                        await main.Dispatcher.InvokeAsync(()=>ProbeSignal(s,kind,body),DispatcherPriority.Input);
                     else if (s.Streaming)
                         await main.Dispatcher.InvokeAsync(()=>StreamSignal(s,kind,body),DispatcherPriority.Input);
                     else if (kind==DesktopMessage.Presented && body.Length==4 && s.Phase==Phase.Hosting)
@@ -517,14 +526,6 @@ internal sealed partial class RemoteDesktop : IDisposable
             s.Stream?.SetViewerAwake(awake);
             if (!awake) s.Input?.Release();
         }
-        else if (kind==DesktopMessage.Probe && s.Phase==Phase.Hosting)
-        {
-            Span<byte> reply=stackalloc byte[sizeof(long)+sizeof(int)];
-            int size=DesktopLinkMonitor.WriteReply(body.Span,s.Peer.Wire.BufferedBytes,reply);
-            if (size>0) TrySend(s.Peer,s.Id,DesktopMessage.ProbeReply,reply[..size]);
-        }
-        else if (kind==DesktopMessage.ProbeReply && s.Link is { } link && link.ReceiveReply(body.Span))
-            s.Viewer?.UpdateLink(link.Snapshot());
         else if (s.App ? AppSignal(s,kind,body) : FeatureSignal(s,kind,body)) return;
         else if (kind==DesktopMessage.Decline && s.Phase==Phase.Requesting)
         {
@@ -534,6 +535,19 @@ internal sealed partial class RemoteDesktop : IDisposable
                 End(s,"接收端未能验证远程信任凭据。请重新连接设备后再试。",send:false);
         }
         else if (kind==DesktopMessage.End && body.IsEmpty) End(s,s.App ? "对方已结束远程应用共享。" : "对方已结束远程桌面。",send:false);
+    }
+
+    private void ProbeSignal(Session s,DesktopMessage kind,ReadOnlyMemory<byte> body)
+    {
+        if (session!=s) return;
+        if (kind==DesktopMessage.Probe && s.Phase==Phase.Hosting)
+        {
+            Span<byte> reply=stackalloc byte[sizeof(long)+sizeof(int)];
+            int size=DesktopLinkMonitor.WriteReply(body.Span,s.Peer.Wire.BufferedBytes,reply);
+            if (size>0) TrySend(s.Peer,s.Id,DesktopMessage.ProbeReply,reply[..size]);
+        }
+        else if (kind==DesktopMessage.ProbeReply && s.Link is { } link && link.ReceiveReply(body.Span))
+            ShowLink(s,link.Snapshot());
     }
 
     private void Offer(Peer peer,Guid id,string? key,bool app)
@@ -630,8 +644,8 @@ internal sealed partial class RemoteDesktop : IDisposable
         s.Workspace=workspace && WorkspaceOwner is not null && s.Peer.OfferFile is not null;
         s.Clipboard=clipboard && s.Peer.Clipboard is not null;
         if (s.Clipboard || s.AutomaticMailbox is not null) SetClipboardSession(s,true);
-        TrySend(s.Peer,s.Id,DesktopMessage.Features,[(byte)((s.Clipboard ? 1 : 0) | (s.Workspace ? 2 : 0) |
-            (wakeLogin ? 4 : 0) | (s.AutomaticMailbox is null ? 8 : 0) | DesktopLinkMonitor.QueueFeature)]);
+        TrySend(s.Peer,s.Id,DesktopMessage.Features,[(byte)((s.Clipboard ? ClipboardFeature : 0) | (s.Workspace ? 2 : 0) |
+            (wakeLogin ? 4 : 0) | (s.AutomaticMailbox is null ? 8 : 0) | DesktopLinkMonitor.QueueFeature | ClipboardPauseFeature)]);
         if (remember && s.VerifiedKey is { } trustedKey)
         {
             try
@@ -664,7 +678,8 @@ internal sealed partial class RemoteDesktop : IDisposable
         approval?.Close();
 
         string? shortcut=null;
-        if (controlArea is { } area)
+        bool control=s.Streaming || controlArea.HasValue;
+        if (control)
         {
             s.Source=HwndSource.FromHwnd(new WindowInteropHelper(window).EnsureHandle());
             if (s.Source is not null)
@@ -681,9 +696,9 @@ internal sealed partial class RemoteDesktop : IDisposable
                 if (msg==0x0312 && wp.ToInt64()==StopHotkey) { handled=true; End(s,"你已结束远程协助。"); }
                 return IntPtr.Zero;
             });
-            s.Input=new DesktopInputTarget(area);
+            if (controlArea is { } area) s.Input=new DesktopInputTarget(area);
         }
-        string status=sharing+" · "+(controlArea.HasValue ? "键鼠已授权" : "仅观看");
+        string status=sharing+" · "+(control ? "键鼠已授权" : "仅观看");
         string details=status+"\n对方："+s.Peer.Name;
         if (clipboard && s.Peer.Clipboard is not null && s.AutomaticMailbox is null)
             details+="\n剪贴板默认随会话同步";
@@ -772,7 +787,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         bool confirming=false;
         viewer.Closing+=(_,e)=>
         {
-            if (session!=s || Application.Current is App { Quitting:true }) return;
+            if (session!=s || s.Window!=viewer || Application.Current is App { Quitting:true }) return;
             e.Cancel=true;
             if (confirming) return;
             confirming=true;
@@ -878,18 +893,20 @@ internal sealed partial class RemoteDesktop : IDisposable
     {
         if (session!=s) return;
         session=null;
-        if (s.SessionMode==Mode.Screen && s.Phase is (Phase.Hosting or Phase.Viewing)) SetClipboardSession(s, false);
+        bool returnToWorkspace=!s.App && (s.Viewer is not null || s.StreamViewer is not null);
+        if ((s.SessionMode==Mode.Screen && s.Phase is (Phase.Hosting or Phase.Viewing)) || (s.Streaming && s.Clipboard))
+            SetClipboardSession(s,false);
         s.Life.Cancel();
+        s.StreamViewer?.Dismiss();
         s.StreamProcess?.Dispose();
         s.StreamHost?.Dispose();
-        s.StreamDisplayPower?.Dispose();
         s.Video.Dispose();
         s.Input?.Release();
         if (s.Hotkey && s.Source is { IsDisposed:false } source) UnregisterHotKey(source.Handle,StopHotkey);
         if (send) TrySend(s.Peer,s.Id,decline ? DesktopMessage.Decline : DesktopMessage.End);
         if (close) s.Window?.Close();
         s.Life.Dispose();
-        if (!s.App && s.Viewer is not null && !disposed && Application.Current is not App { Quitting:true })
+        if (returnToWorkspace && !disposed && Application.Current is not App { Quitting:true })
             DesktopActivation.Show(main);
         if (!disposed && notice is not null) notify(notice);
     }

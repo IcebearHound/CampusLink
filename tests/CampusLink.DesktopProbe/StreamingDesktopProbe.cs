@@ -3,11 +3,13 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using CampusLink.App;
@@ -28,11 +30,7 @@ internal static class StreamingDesktopProbe
         CheckBlocker(true,true,true,"192.168.4.6","通道已断开",closed:true);
         Check(ManagedDesktopHost.DecodePin("0012"u8)=="0012" && ManagedDesktopHost.DecodePin("1 22"u8) is null &&
             ManagedDesktopHost.DecodePin("12345"u8) is null,"Pairing PIN wire parser");
-        var command=new ProcessStartInfo(Environment.ProcessPath!) {UseShellExecute=false,CreateNoWindow=true};
-        if (Path.GetFileNameWithoutExtension(command.FileName).Equals("dotnet",StringComparison.OrdinalIgnoreCase))
-            command.ArgumentList.Add(typeof(StreamingDesktopProbe).Assembly.Location);
-        command.ArgumentList.Add("--managed-stream-child");
-        using (var owned=ManagedDesktopProcess.Start(command))
+        using (var owned=StartFixture("--managed-stream-child"))
         using (var observer=Process.GetProcessById(owned.Process.Id))
         {
             var exited=observer.WaitForExitAsync(token);
@@ -40,6 +38,7 @@ internal static class StreamingDesktopProbe
             owned.Dispose();
             await exited.WaitAsync(TimeSpan.FromSeconds(5),token);
         }
+        await CheckStreamHudAsync(token);
         var root=Directory.CreateTempSubdirectory("campuslink-stream-probe-");
         var main=new Window {Width=360,Height=175};
         try
@@ -50,7 +49,10 @@ internal static class StreamingDesktopProbe
             Check(grants.StreamGrants.Count==0,"Native view-only trust automatically granted streaming control");
             grants.TrustStream(new("device","设备"));
             grants=new(root.FullName);
-            Check(grants.StreamGrants.Count==1 && grants.Grants.Single().Control==false,"The two scopes did not persist independently");
+            Check(grants.StreamGrants.Count==1 && !grants.StreamGrants[0].Clipboard && grants.Grants.Single().Control==false,
+                "An older streaming grant should not automatically acquire clipboard permission");
+            grants.TrustStream(new("device","设备",Clipboard:true));
+            Check(new DesktopTrustedDevices(root.FullName).StreamGrants.Single().Clipboard,"Streaming clipboard permission did not persist");
             grants.RevokeStream("device");
             Check(grants.StreamGrants.Count==0 && grants.Find("device") is not null,"Revoking streaming also removed native trust");
 
@@ -65,7 +67,7 @@ internal static class StreamingDesktopProbe
             using var remote=new RemoteDesktop(main,message=>notice.TrySetResult(message),grants);
             var tracked=remote.Track(localFiles.Desktop,"流式测试电脑")!;
             var wire=peerFiles.Desktop!;
-            Check(BrowserWorkspace.StreamingBlocker(localFiles,tracked) is null,
+            Check(BrowserWorkspace.StreamingBlocker(localFiles,tracked) is null && tracked.Wire.SupportsStreamingClipboard,
                 "The peer did not negotiate the new capability on the existing link.");
             var address=RemoteDesktop.StreamAddress(tracked.Wire.SelectedAddresses().Remote);
             Check(address is not null,"The established peer has no usable direct endpoint.");
@@ -99,7 +101,8 @@ internal static class StreamingDesktopProbe
             while (!Elements<TextBlock>(window).Any(text=>text.Text.Contains("对方已允许",StringComparison.Ordinal)))
                 await Task.Delay(10,token);
             DesktopProtocol.Send(wire,DesktopMessage.StreamReady,Guid.NewGuid(),[0]);
-            window.Close();
+            Elements<Button>(window).Single(button=>Equals(button.Content,"⋯")).ContextMenu.Items.OfType<MenuItem>()
+                .Single(item=>Equals(item.Header,"取消请求")).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
             Check(await inbox.MoveNextAsync() &&
                 DesktopProtocol.TryRead(inbox.Current,out var stop,out var stoppedId) &&
                 stop==DesktopMessage.End && stoppedId==id && localFiles.Peer is not null,
@@ -126,6 +129,92 @@ internal static class StreamingDesktopProbe
                 root.Delete(true);
         }
     }
+
+    private static ManagedDesktopProcess StartFixture(string argument)
+    {
+        var command=new ProcessStartInfo(Environment.ProcessPath!) {UseShellExecute=false,CreateNoWindow=true};
+        if (Path.GetFileNameWithoutExtension(command.FileName).Equals("dotnet",StringComparison.OrdinalIgnoreCase))
+            command.ArgumentList.Add(typeof(StreamingDesktopProbe).Assembly.Location);
+        command.ArgumentList.Add(argument);
+        return ManagedDesktopProcess.Start(command);
+    }
+
+    private static async Task CheckStreamHudAsync(CancellationToken token)
+    {
+        using var fixture=StartFixture("--managed-stream-window");
+        nint hwnd;
+        while ((hwnd=fixture.Process.MainWindowHandle)==0)
+        {
+            Check(!fixture.Process.HasExited,"The native stream window fixture exited early.");
+            await Task.Delay(30,token);
+            fixture.Process.Refresh();
+        }
+        bool? sync=null;
+        bool stopped=false;
+        var viewer=new MoonlightViewer(hwnd,"新版远程桌面",true,enabled=>sync=enabled,_=>{},()=>stopped=true,()=>{});
+        try
+        {
+            await WaitForOverlayAsync();
+            var stats=MoonlightViewer.VideoDescription("00:00:01 - SDL Info (0): Video stream is 1920x1080x120 (format 0x100)");
+            Check(stats=="1920 × 1080  ·  目标 120 FPS","The negotiated mode must not be labelled as measured FPS.");
+            viewer.SetVideo(stats!);
+            viewer.UpdateLink(new(3,80,6,0,4,0,0));
+            var hud=Elements<DesktopHud>(viewer).Single();
+            Check(Elements<TextBlock>(hud).Any(text=>text.Text==stats) &&
+                Elements<StackPanel>(hud).Any(panel=>panel.ToolTip is TextBlock tip && tip.Text.Contains("CampusLink 控制通道")),
+                "The stream HUD does not display the shared stats and identify the measured channel.");
+            Press("暂停剪贴板同步");
+            Check(sync==false,"The stream HUD did not pause the clipboard.");
+            Press("恢复剪贴板同步");
+            Check(sync==true,"The stream HUD did not resume the clipboard.");
+            Press("隐藏监控数据");
+            Check(hud.More.IsVisible && !Elements<TextBlock>(hud).Single(text=>text.Text==stats).IsVisible,
+                "The stream HUD must keep its menu after hiding metrics.");
+            Press("显示监控数据");
+            Check(GetWindowRect(hwnd,out var original),"Could not query the native stream bounds.");
+            var screen=System.Windows.Forms.Screen.FromHandle(hwnd).Bounds;
+            Press("全屏");
+            Check(GetWindowRect(hwnd,out var full) && full==new Rect(screen.Left,screen.Top,screen.Right,screen.Bottom),
+                "Managed stream fullscreen did not fill its monitor.");
+            await WaitForOverlayAsync();
+            Press("退出全屏");
+            Check(GetWindowRect(hwnd,out var restored) && restored==original,"Managed stream did not restore the previous window geometry.");
+            Press("最小化");
+            Check(IsIconic(hwnd),"Minimize must target the actual stream window.");
+            viewer.ActivateStream();
+            Check(!IsIconic(hwnd),"The stream could not be restored.");
+            Press("结束会话");
+            Check(stopped,"The HUD stop action must belong to the CampusLink session.");
+
+            void Press(string name) => hud.Menu.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,name))
+                .RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        }
+        finally { viewer.Dismiss(); }
+        Console.WriteLine("PASS shared streaming HUD, clipboard commands, and cross-process window geometry");
+
+        async Task WaitForOverlayAsync()
+        {
+            var overlay=new WindowInteropHelper(viewer).Handle;
+            var started=Stopwatch.GetTimestamp();
+            do
+            {
+                await Task.Delay(30,token);
+                var origin=new NativePoint();
+                if (GetClientRect(hwnd,out var client) && ClientToScreen(hwnd,ref origin) && GetWindowRect(overlay,out var outer) &&
+                    outer==new Rect(origin.X,origin.Y,origin.X+client.Right,origin.Y+client.Bottom)) return;
+            } while (Stopwatch.GetElapsedTime(started)<TimeSpan.FromSeconds(2));
+            throw new IOException("The HUD did not track the external video window's client area.");
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private readonly record struct Rect(int Left,int Top,int Right,int Bottom);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativePoint { public int X,Y; }
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(nint hwnd,out Rect rect);
+    [DllImport("user32.dll")] private static extern bool GetClientRect(nint hwnd,out Rect rect);
+    [DllImport("user32.dll")] private static extern bool ClientToScreen(nint hwnd,ref NativePoint point);
+    [DllImport("user32.dll")] private static extern bool IsIconic(nint hwnd);
 
     private static void CheckBlocker(bool local,bool remote,bool trust,string address,string expected,bool closed=false)
     {
@@ -170,7 +259,8 @@ internal static class StreamingDesktopProbe
             config.Contains("refresh_rate_change = no_operation") &&
             config.Contains("hdr_prep = no_operation"),
             "The managed Foundation host must leave the physical display mode alone when Moonlight connects.");
-        Console.WriteLine("PASS Sunshine desktop app catalog, existing pairings, and unchanged host display mode");
+        Check(config.Contains("clipboard_sync = disabled"),"Sunshine must leave managed clipboard permissions to CampusLink.");
+        Console.WriteLine("PASS Sunshine desktop app catalog, existing pairings, unchanged host display mode and CampusLink clipboard policy");
     }
 
     private static void Check(bool condition,string message)
