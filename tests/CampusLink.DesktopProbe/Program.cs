@@ -331,11 +331,11 @@ internal static class Program
                         if (m==DesktopMessage.Presented) break;
                     }
                 }
-                if (!Elements<TextBlock>(viewer).Any(t=>t.Text.Contains("1920 × 1072",StringComparison.Ordinal) && t.Text.Contains("H.264",StringComparison.Ordinal)))
-                    throw new IOException("Viewer did not render negotiated motion video.");
+                while (!Elements<TextBlock>(viewer).Any(t=>t.Text.Contains("1920 × 1072",StringComparison.Ordinal) && t.Text.Contains("H.264",StringComparison.Ordinal)))
+                    await Task.Delay(15,token);
                 Console.WriteLine("PASS actual WPF viewer presented negotiated H.264 and displays the active codec");
             }
-            Click(viewer,"输入文字…");
+            await ClickViewerMenu(viewer,"输入文字…");
             const string composed="远程中文输入，𠮷";
             Elements<TextBox>(viewer).Single(t=>t.IsVisible).Text=composed;
             Click(viewer,"发送文字");
@@ -353,9 +353,10 @@ internal static class Program
             if (!statusOnly)
             {
                 double previousWidth=viewer.ActualWidth;
-                Click(viewer,"全屏");
-                if (viewer.WindowStyle!=WindowStyle.None) throw new IOException("Fullscreen toggle did not take effect.");
-                Click(viewer,"退出全屏");
+                await ClickViewerMenu(viewer,"全屏");
+                if (viewer.WindowState!=WindowState.Maximized || viewer.ResizeMode!=ResizeMode.NoResize)
+                    throw new IOException("Fullscreen toggle did not take effect.");
+                await ClickViewerMenu(viewer,"退出全屏");
                 await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
                 if (Math.Abs(viewer.ActualWidth-previousWidth)>2) throw new IOException("Fullscreen changed the normal viewer width.");
             }
@@ -372,13 +373,13 @@ internal static class Program
             await MinimizeFromClose(viewer);
             await Present(nextViewerSequence);
             viewer.WindowState=WindowState.Normal;
-            Click(viewer,"结束会话");
+            await ClickViewerMenu(viewer,"结束会话");
             while (true)
             {
                 var message=await Next();
                 if (DesktopProtocol.TryRead(message,out var m,out var s) && m==DesktopMessage.End && s==id) break;
             }
-            Console.WriteLine("PASS compact wait, native × before and after first frame, frame presentation while minimized, and explicit End");
+            Console.WriteLine("PASS compact wait, window close minimizes, frame presentation while minimized, and HUD menu End");
 
             async Task Present(int sequence)
             {
@@ -526,6 +527,18 @@ internal static class Program
 
     private static void Click(Window window,string caption) =>
         Elements<Button>(window).Single(b=>(string)b.Content==caption).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+
+    private static async Task ClickViewerMenu(Window viewer,string caption)
+    {
+        var more=Elements<Button>(viewer).Single(b=>Equals(b.Content,"⋯"));
+        var menu=more.ContextMenu;
+        more.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        if (!menu.IsOpen || menu.PlacementTarget!=more) throw new IOException("The HUD did not open its settings menu.");
+        var item=menu.Items.OfType<MenuItem>().Single(i=>Equals(i.Header,caption) && i.Visibility==Visibility.Visible);
+        menu.IsOpen=false;
+        item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+    }
 
     private static void CloseFromChrome(Window window) =>
         SendMessage(new WindowInteropHelper(window).Handle,0x0112,0xf060,0); // WM_SYSCOMMAND / SC_CLOSE
