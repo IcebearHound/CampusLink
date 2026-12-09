@@ -26,49 +26,41 @@ internal sealed partial class BrowserWorkspace
     private FrameworkElement BuildPairingPanel()
     {
         var root = new StackPanel();
-        var pair = Card(root,"");
-        pair.Children.Clear();
-        var header = new DockPanel { Margin = new(0,0,0,20) };
-        var route = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new(15,0,0,0) };
-        route.Children.Add(IconTile("monitor",40));
-        route.Children.Add(new Border { Width = 16 });
-        route.Children.Add(IconTile("link",31,true));
-        route.Children.Add(new Border { Width = 16 });
-        route.Children.Add(IconTile("phone",40));
-        DockPanel.SetDock(route,Dock.Right);
-        header.Children.Add(route);
-        var title = new StackPanel();
-        header.Children.Add(title);
-        title.Children.Add(new TextBlock { Text="配对设备", FontWeight=FontWeights.SemiBold, FontSize=24 });
-        Caption(title,"选择配对方式，设备加入后自动建立直连。");
-        pair.Children.Add(header);
-        pair.Children.Add(choices);
+        var groups = Card(root, "设备组", "devices");
+        AddRoomDetails(groups);
+        groups.Children.Add(currentPair);
 
-        (createPairButton,createPairCaption)=PairChoice("qr","创建配对","分享在线邀请码、二维码或链接",
-            async () => await StartOnline(),true);
-        PairChoice("enter","加入配对","输入对方的配对码，或粘贴链接",()=>OpenJoin());
-        PairChoice("radar","附近配对","同时发现并显示附近的 Windows 电脑",()=>_ = OpenNearby());
-        PairChoice("link","离线配对","不依赖配对服务，直接交换邀请链接",async ()=>await ManualOffer());
-        var footer = new DockPanel { Margin = new(0,9,0,0), LastChildFill=false };
-        choices.Children.Add(footer);
-        var identity = new StackPanel { Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Center };
-        DockPanel.SetDock(identity,Dock.Right);
-        footer.Children.Add(identity);
-        var label = new TextBlock { Text="本机名称", VerticalAlignment=VerticalAlignment.Center, Margin=new(0,0,8,0) };
-        label.SetResourceReference(FrameworkElement.StyleProperty,"Low");
+        var pair = Card(root, "配对设备", "link");
+        Caption(pair, "在线配对适合跨网络；附近和离线配对不依赖在线配对服务。");
+        pair.Children.Add(choices);
+        var onlineChoices = PairChoices("在线配对");
+        (createPairButton, createPairCaption) = PairChoice(onlineChoices, "qr", "创建配对", "分享在线邀请码、二维码或链接",
+            async () => await StartOnline(), true);
+        PairChoice(onlineChoices, "enter", "加入配对", "输入配对码或粘贴邀请链接", OpenJoin);
+        var directChoices = PairChoices("直接配对");
+        PairChoice(directChoices, "radar", "附近配对", "搜索附近的 Windows 电脑", () => _ = OpenNearby());
+        PairChoice(directChoices, "link", "离线配对", "手动交换邀请和应答链接", async () => await ManualOffer());
+
+        var identity = new DockPanel { LastChildFill = false, Margin = new(0, 6, 0, 0) };
+        choices.Children.Add(identity);
+        var symbol = Icon("monitor", 16);
+        symbol.Margin = new(0, 0, 7, 0);
+        identity.Children.Add(symbol);
+        var label = new TextBlock { Text = "本机名称", VerticalAlignment = VerticalAlignment.Center, Margin = new(0, 0, 9, 0) };
+        label.SetResourceReference(FrameworkElement.StyleProperty, "Low");
         identity.Children.Add(label);
         device.Text = BrowserInvitation.NameFor(Environment.MachineName);
-        AutomationProperties.SetName(device,"本机名称");
+        AutomationProperties.SetName(device, "本机名称");
         identity.Children.Add(device);
 
-        AddRoomDetails(pair);
-        pair.Children.Add(currentPair);
+        currentPair.Margin = new(0, 10, 0, 0);
         var online = new DockPanel { LastChildFill = true };
         currentPair.Children.Add(online);
         var tile = IconTile("check",42);
         tile.Margin = new(0,0,12,0);
         online.Children.Add(tile);
-        LabelButton(disconnectButton,"断开连接","link");
+        LabelButton(disconnectButton,"断开连接","close");
+        disconnectButton.SetResourceReference(FrameworkElement.StyleProperty, "Caution");
         disconnectButton.VerticalAlignment=VerticalAlignment.Center;
         disconnectButton.Click += (_,_) => OpenDisconnect();
         DockPanel.SetDock(disconnectButton,Dock.Right);
@@ -85,30 +77,41 @@ internal sealed partial class BrowserWorkspace
         return root;
     }
 
-    private (Button Button,TextBlock Caption) PairChoice(string icon,string title,string detail,Action action,bool featured=false)
+    private Panel PairChoices(string title)
+    {
+        var heading = new TextBlock { Text = title, FontWeight = FontWeights.SemiBold, Margin = new(0, 10, 0, 6) };
+        heading.SetResourceReference(FrameworkElement.StyleProperty, "Low");
+        AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level3);
+        choices.Children.Add(heading);
+        var pair = new System.Windows.Controls.Primitives.UniformGrid { Columns = 2, Margin = new(0, 0, -8, 3) };
+        choices.Children.Add(pair);
+        return pair;
+    }
+
+    private (Button Button, TextBlock Caption) PairChoice(Panel parent, string icon,string title,string detail,Action action,bool featured=false)
     {
         var row = new DockPanel { LastChildFill=true };
-        var tile = IconTile(icon,43,featured);
-        tile.Margin=new(0,0,12,0);
+        var tile = IconTile(icon,34,featured);
+        tile.Margin=new(0,0,9,0);
         row.Children.Add(tile);
-        var arrow=Icon("arrow",19);
-        arrow.Margin=new(12,0,0,0);
+        var arrow=Icon("arrow",15);
+        arrow.Margin=new(6,0,0,0);
         arrow.SetResourceReference(Control.ForegroundProperty,"Accent");
         DockPanel.SetDock(arrow,Dock.Right);
         row.Children.Add(arrow);
         var body=new StackPanel { VerticalAlignment=VerticalAlignment.Center };
-        body.Children.Add(new TextBlock { Text=title,FontSize=16,FontWeight=FontWeights.SemiBold });
+        body.Children.Add(new TextBlock { Text=title,FontSize=14,FontWeight=FontWeights.SemiBold });
         var caption=new TextBlock { Text=detail,Margin=new(0,3,0,0),TextWrapping=TextWrapping.Wrap };
         caption.SetResourceReference(FrameworkElement.StyleProperty,"Low");
         body.Children.Add(caption);
         row.Children.Add(body);
-        var button=new Button { Content=row,HorizontalContentAlignment=HorizontalAlignment.Stretch, Padding=new(13,11,13,11),Margin=new(0,0,0,8) };
+        var button=new Button { Content=row,HorizontalContentAlignment=HorizontalAlignment.Stretch, Padding=new(9,9,9,9),Margin=new(0,0,8,0) };
         var background=featured?"Tint":"Inset";
         button.SetResourceReference(Control.BackgroundProperty,background);
         AutomationProperties.SetName(button,title);
         button.Click+=(_,_)=>action();
-        choices.Children.Add(button);
-        return (button,caption);
+        parent.Children.Add(button);
+        return (button, caption);
     }
 
     private StackPanel Present(string scene,string title,string detail,string icon,bool compact=false)
@@ -161,7 +164,7 @@ internal sealed partial class BrowserWorkspace
         {
             var row=Actions(frame);
             row.HorizontalAlignment=HorizontalAlignment.Right;
-            DialogButton(row,"取消配对","",CloseDialog).SetResourceReference(FrameworkElement.StyleProperty,"Quiet");
+            DialogButton(row,"取消配对","close",CloseDialog).SetResourceReference(FrameworkElement.StyleProperty,"Quiet");
         }
         Focus(heading);
         return body;
@@ -295,7 +298,7 @@ internal sealed partial class BrowserWorkspace
         var fallback=CopyField(body);
         var link=invite.Link();
         DialogButton(copyRow,"复制"+kind,"copy",()=>CopyInvite(link,kind,fallback),!host);
-        DialogButton(copyRow,"复制兼容链接","",()=>CopyInvite(invite.Link(compatible:true),"兼容链接",fallback))
+        DialogButton(copyRow,"复制兼容链接","link",()=>CopyInvite(invite.Link(compatible:true),"兼容链接",fallback))
             .ToolTip="对方用旧版 CampusLink 读不了短链接时使用。";
         if(host)
         {
@@ -315,8 +318,8 @@ internal sealed partial class BrowserWorkspace
         var body=Present("disconnect","断开连接？","正在进行的传输会暂停，这次断开不会自动重连。保留双方工作台，重新连接后可继续。","link");
         var actions=Actions(body);
         actions.HorizontalAlignment=HorizontalAlignment.Right;
-        DialogButton(actions,"保持连接","",DismissDialog);
-        DialogButton(actions,"断开连接","",()=>{ DismissDialog(); Stop(); },true);
+        DialogButton(actions,"保持连接","check",DismissDialog);
+        DialogButton(actions,"断开连接","close",()=>{ DismissDialog(); Stop(); }).SetResourceReference(FrameworkElement.StyleProperty, "Caution");
     }
 
     private void ShowFailure(string message,string previousScene)
@@ -324,7 +327,7 @@ internal sealed partial class BrowserWorkspace
         var body=Present("failure","配对未完成",message,"alert");
         var actions=Actions(body);
         actions.HorizontalAlignment=HorizontalAlignment.Right;
-        DialogButton(actions,"返回","",DismissDialog);
+        DialogButton(actions,"返回","rollback",DismissDialog);
         if(previousScene!="offline") DialogButton(actions,"离线配对","link",async()=>await ManualOffer(),true);
     }
 

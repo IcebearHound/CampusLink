@@ -127,6 +127,7 @@ public partial class MainWindow : Window
         ConnectionDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, active ? "Success" : "Soft");
         ConnectionStatus.SetResourceReference(TextBlock.ForegroundProperty, active ? "Success" : "Soft");
         ConnectionAction.Content = active || browser.Pairing ? "连接详情" : "配对设备";
+        Glyph.SetIcon(ConnectionAction, active || browser.Pairing ? "arrow" : "link");
         DesktopAction.Visibility = browser.DesktopAvailable ? Visibility.Visible : Visibility.Collapsed;
         StreamDesktopAction.Visibility = BundledStreaming.Present ? Visibility.Visible : Visibility.Collapsed;
         ConnectionPeer.Text = DeviceDisplayName;
@@ -386,85 +387,10 @@ public partial class MainWindow : Window
         return page;
     }
 
-    private FrameworkElement OptionsPage()
-    {
-        var tabs = new TabControl { BorderThickness = new(0), Padding = new(0, 12, 0, 0) };
-        tabs.SetResourceReference(Control.BackgroundProperty, "Panel");
-        tabs.SetResourceReference(Control.ForegroundProperty, "Ink");
-        AutomationProperties.SetName(tabs, "设置分类");
-
-        StackPanel Category(string name, string icon)
-        {
-            var glyph = new Glyph { Kind = icon, Width = 18, Height = 18, Margin = new(0, 0, 6, 0) };
-            var header = new StackPanel { Orientation = Orientation.Horizontal, Margin = new(3, 6, 3, 6) };
-            header.Children.Add(glyph);
-            header.Children.Add(new TextBlock { Text = name, VerticalAlignment = VerticalAlignment.Center });
-            var panel = new StackPanel { Margin = new(0, 12, 0, 0) };
-            var tab = new TabItem { Header = header, Content = panel };
-            tab.SetResourceReference(StyleProperty, "SettingsTab");
-            AutomationProperties.SetName(tab, name);
-            tabs.Items.Add(tab);
-            return panel;
-        }
-
-        var general = Category("常规", "sun");
-        var widgets = Category("小组件", "widget");
-        var storage = Category("文件与数据", "folder");
-        var connection = Category("网络", "devices");
-        var updates = Category("软件更新", "download");
-        tabs.SelectionChanged += (_, e) => { if (e.Source == tabs) PageScroll.ScrollToTop(); };
-
-        var network = Card(connection, "网络自检与修复", null, "devices");
-        network.Children.Add(new NetworkCheckPanel(diagnostics, () => MaintenanceBusy));
-        var guide = Actions(network);
-        Action(guide, "重看使用导览", ShowGuide, icon: "arrow");
-        var appearance = Card(general, "外观", "选择浅色或深色，或随 Windows 应用模式切换。主窗口和小组件同步更新。", "sun");
-        var picker = new AppearancePicker { Width = 140, Margin = new(0, 7, 0, 0), HorizontalAlignment = HorizontalAlignment.Left };
-        Bind(picker, Selector.SelectedValueProperty, nameof(state.Appearance), true);
-        appearance.Children.Add(picker);
-        var receive = Card(storage, "共享工作区", "校验成功的文件存入工作区，超过 100 MB 需先确认接收。同名保留两份。", "folder");
-        Label(receive, SharedFiles.Root);
-        var shellEntry = new CheckBox { Content = "在「此电脑」中显示共享文件夹", IsChecked = state.Options.ShowWorkspaceInThisPc };
-        shellEntry.Click += (_, _) => { state.Options.ShowWorkspaceInThisPc = shellEntry.IsChecked == true; state.Save(); ConfigureWorkspace(); };
-        receive.Children.Add(shellEntry);
-        var share = new CheckBox { Content = "连接期间自动共享从文件夹写入的文件", IsChecked = state.Options.ShareFolderWrites };
-        share.Click += (_, _) => { state.Options.ShareFolderWrites = share.IsChecked == true; state.Save(); RefreshConnectionView(); };
-        receive.Children.Add(share);
-        var workspaceActions = Actions(receive);
-        Action(workspaceActions, "打开共享文件夹", () => OpenDir(SharedFiles.Root), icon: "external");
-        Action(workspaceActions, "已移除文件", OpenRemovedWorkspaceFolder, icon: "folder");
-        Action(workspaceActions, "打开旧接收目录", () => OpenDir(state.ReceiveDirectory), icon: "external");
-        Action(workspaceActions, "更改另存为位置", () =>
-        {
-            var dialog = new OpenFolderDialog { Title = "选择另存为的初始文件夹", InitialDirectory = state.ReceiveDirectory };
-            if (dialog.ShowDialog(this) == true)
-            {
-                if (cache.Contains(dialog.FolderName)) state.Say("另存为的位置不能设在缓存区内。");
-                else state.SetReceiveDirectory(dialog.FolderName);
-            }
-        }, icon: "folder");
-        var desktop = Card(general, "启动与托盘", null, "monitor");
-        Toggle(desktop, "关闭窗口时保留托盘", nameof(state.TrayOnClose));
-        Toggle(desktop, "登录 Windows 时启动", nameof(state.Startup));
-        var popups = Card(widgets, "位置与弹出", "弹出时不抢焦点；关闭主窗口后，托盘模式下也可使用。", "widget");
-        Toggle(popups, "小组件保持置顶", nameof(state.WidgetPinned));
-        Toggle(popups, "从文件资源管理器或桌面拖文件时弹出", nameof(state.WidgetOnDrag));
-        Toggle(popups, "文件接收完成时弹出", nameof(state.WidgetOnReceive));
-        WidgetShortcutSettings(widgets);
-        CacheSettings(storage);
-        var local = Card(storage, "本地数据", "接收记录只保存文件路径、大小和时间。清除记录不会删除文件。", "history");
-        var localActions = Actions(local);
-        Action(localActions, "打开配置目录", () => OpenDir(state.DataDirectory));
-        Action(localActions, "清除接收记录", () =>
-        { if (Prompt("清除接收记录？", "保留已经收到的文件。", [("取消", 0), ("清除记录", 1)]) == 1) state.ClearReceived(); });
-        UpdateSettings(updates);
-        return tabs;
-    }
-
     private Window NewUtilityWindow(string title, double width) => new PopupWindow(title, width, this)
     { Content = new StackPanel { Margin = new(24,8,24,24) } };
 
-    internal int Prompt(string title, string detail, (string Text, int Code)[] choices, CancellationToken ct = default, Window? owner = null)
+    internal int Prompt(string title, string detail, (string Text, int Code)[] choices, CancellationToken ct = default, Window? owner = null, string? confirmIcon = null)
     {
         if (ct.IsCancellationRequested || Program.Quitting) return 0;
         owner ??= Program.PromptOwner();
@@ -475,7 +401,8 @@ public partial class MainWindow : Window
         int result = 0;
         foreach (var (text, code) in choices)
         {
-            var button = Action(actions, text, () => { result = code; window.Close(); }, code == 1);
+            var button = Action(actions, text, () => { result = code; window.Close(); }, code == 1,
+                confirmIcon is null ? null : code == 0 ? "close" : confirmIcon);
             button.IsCancel = code == 0;
         }
         using var registration = ct.Register(() => Dispatcher.BeginInvoke(() => { if (window.IsVisible) window.Close(); }));
@@ -483,12 +410,9 @@ public partial class MainWindow : Window
         return result;
     }
 
-    private static UniformGrid TwoColumns(Panel panel)
-    { var grid = new UniformGrid { Columns = 2 }; panel.Children.Add(grid); return grid; }
-
     private StackPanel Card(Panel outer, string title, string? detail, string? icon = null)
     {
-        var border = new Border { Style = (Style)FindResource("Card"), Margin = outer is UniformGrid ? new(0, 0, 8, 14) : new(0, 0, 0, 14) };
+        var border = new Border { Style = (Style)FindResource("Card"), Margin = new(0, 0, 0, 14) };
         var stack = new StackPanel(); border.Child = stack; outer.Children.Add(border);
         stack.Children.Add(CardHeading(title, icon));
         if (detail is not null) Label(stack, detail, 0);

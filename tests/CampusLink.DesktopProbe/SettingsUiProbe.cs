@@ -1,0 +1,157 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
+using System.Windows.Controls;
+using System.Windows.Threading;
+using CampusLink.App;
+using CampusLink.UI;
+
+internal static partial class Program
+{
+    private sealed class SettingsUiApp(string? output) : App
+    {
+        protected override async void OnStartup(StartupEventArgs e)
+        {
+            try { await VerifySettingsUi(output); Shutdown(0); }
+            catch (Exception ex) { Console.Error.WriteLine(ex); Shutdown(1); }
+        }
+    }
+
+    private static int RunSettingsUi(string? output)
+    {
+        var app = new SettingsUiApp(output) { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+        app.Resources.MergedDictionaries.Add(SettingsResource("Palettes/Light.xaml"));
+        app.Resources.MergedDictionaries.Add(SettingsResource("Theme.xaml"));
+        return app.Run();
+    }
+
+    private static ResourceDictionary SettingsResource(string path) =>
+        new() { Source = new($"pack://application:,,,/CampusLink;component/{path}") };
+
+    private static async Task VerifySettingsUi(string? output)
+    {
+        var sandbox = Directory.CreateTempSubdirectory("campuslink-settings-");
+        var profile = new Profile(sandbox.FullName);
+        profile.Settings.FirstRunGuideCompleted = true;
+        profile.Settings.ShowWorkspaceInThisPc = false;
+        profile.Settings.AutoCheckUpdates = false;
+        profile.Save();
+        var state = new RelayState(profile);
+        var window = new MainWindow(state) { Width = 850, Height = 650 };
+        Application.Current.MainWindow = window;
+        try
+        {
+            window.Show();
+            Navigate("Workspace");
+            Require(new[] { "选择文件", "选择文件夹", "打开共享文件夹", "刷新" }.All(HasButtonIcon),
+                "Workspace actions must retain their labels and glyphs.");
+            await Capture("workspace");
+            Navigate("Connect");
+            Require(new[] { "新建设备组", "编辑设备组", "创建配对", "加入配对", "附近配对", "离线配对" }.All(HasButtonIcon),
+                "Device group and pairing actions must be distinct and have glyphs.");
+            Require(!FindButton(window,"编辑设备组")!.IsEnabled, "There is no group to edit initially.");
+            await Capture("devices");
+            Press(window, "新建设备组");
+            Layout();
+            Require(FindButton(window,"在线组邀请")!.IsEnabled && !FindButton(window,"发送文件…")!.IsEnabled,
+                "An empty device group must invite before it can send.");
+            Require(FindButton(window,"编辑设备组")!.IsEnabled, "A new group must be editable.");
+            Navigate("Clipboard");
+            await Capture("clipboard");
+            Press(window, "前往设备");
+            Require(state.Page == "Connect", "Unconnected clipboard should take the user to Devices.");
+
+            Navigate("Settings");
+            var tabs = Elements<TabControl>(window).Single(t => AutomationProperties.GetName(t) == "设置分类");
+            Require(tabs.Items.Cast<TabItem>().Select(t => (string)t.Header).SequenceEqual(new[] { "常规", "小组件", "文件与数据", "网络", "软件更新" }),
+                "All five categories must be visible in order.");
+            Require(tabs.Items.Cast<TabItem>().All(t => t.IsVisible && t.ActualWidth > 105 && Glyph.GetIcon(t).Length > 0),
+                "Categories must fit at minimum width and each needs a glyph.");
+            await Capture("general-light");
+
+            var appearance = Elements<AppearancePicker>(tabs).Single();
+            appearance.SelectedValue = AppearanceMode.Dark;
+            Require(state.Appearance == AppearanceMode.Dark && new Profile(sandbox.FullName).Settings.Appearance == AppearanceMode.Dark,
+                "The theme selector must persist the existing theme preference.");
+            Require(appearance.Items.Cast<AppearancePicker.Choice>().Single(c => c.Mode == AppearanceMode.Dark).Icon == "moon",
+                "Dark still uses the crescent artwork.");
+            Application.Current.Resources.MergedDictionaries[0] = SettingsResource("Palettes/Dark.xaml");
+            await Capture("general-dark");
+
+            Select(1);
+            var pin = Toggle("小组件保持置顶");
+            Flip(pin);
+            Require(!new Profile(sandbox.FullName).Settings.WidgetPinned, "The pin switch did not save.");
+            await Capture("widget");
+
+            Select(2);
+            Require(HasButtonIcon("更改另存为位置") && HasButtonIcon("一键清理缓存") && HasButtonIcon("清除接收记录"),
+                "Save As, cache cleanup and history actions need separate glyphs.");
+            window.Width = 1070;
+            window.Height = 735;
+            await Capture("storage");
+            window.Width = 850;
+            window.Height = 650;
+
+            Select(3);
+            Require(HasButtonIcon("开始检测") && HasButtonIcon("Windows 网络设置"), "Network paths need glyphs.");
+            await Capture("network");
+
+            Select(4);
+            var automatic = Toggle("每日自动检查");
+            var prompts = Toggle("发现新版本时弹出提示");
+            Require(!prompts.IsEnabled && prompts.IsChecked == true && HasButtonIcon("检查更新"),
+                "Automatic prompts should pause when automatic checking is off, without disabling manual checking.");
+            Flip(automatic);
+            Require(prompts.IsEnabled && prompts.IsChecked == true, "Turning checks on must restore the prior prompt choice.");
+            Flip(prompts);
+            var saved = new Profile(sandbox.FullName).Settings;
+            Require(saved.AutoCheckUpdates && !saved.UpdatePrompts, "Both update switches must persist.");
+            Require(HasButtonIcon("回撤上一版本") && !FindButton(window, "回撤上一版本")!.IsEnabled,
+                "Rollback needs a glyph and must be disabled without a backup.");
+            await Capture("updates");
+            Console.WriteLine("PASS settings categories, responsive headers, dark appearance, persistent switches and icon-led actions across the desktop");
+            Application.Current.MainWindow = null;
+        }
+        finally
+        {
+            window.Hide();
+            sandbox.Delete(recursive: true);
+        }
+
+        void Select(int index)
+        {
+            Elements<TabControl>(window).Single(t => AutomationProperties.GetName(t) == "设置分类").SelectedIndex = index;
+            Layout();
+        }
+        void Navigate(string key)
+        {
+            Elements<RadioButton>(window).Single(b => Equals(b.Tag,key)).RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
+            Layout();
+        }
+        void Layout() => window.UpdateLayout();
+        CheckBox Toggle(string label) => Elements<CheckBox>(window).Single(b => b.IsVisible && AutomationProperties.GetName(b) == label &&
+            Glyph.GetIcon(b).Length > 0);
+        bool HasButtonIcon(string label) => FindButton(window,label) is { } b &&
+            (!string.IsNullOrEmpty(Glyph.GetIcon(b)) || Elements<Glyph>(b).Any(g => g.IsVisible && g.Kind is not null));
+        async Task Capture(string name)
+        {
+            if (output is null) return;
+            Directory.CreateDirectory(output);
+            await SaveWindow(window, Path.Combine(output,name + ".png"));
+        }
+    }
+
+    private static void Flip(CheckBox toggle) =>
+        ((IToggleProvider)new CheckBoxAutomationPeer(toggle).GetPattern(PatternInterface.Toggle)).Toggle();
+
+    private static void Require(bool current, string problem)
+    {
+        if (!current) throw new IOException(problem);
+    }
+}

@@ -94,7 +94,7 @@ internal sealed partial class BrowserWorkspace
         content.Children.Add(choices);
         var picker=new PopupWindow(title,380,main) { Content=content };
         var actions=Actions(content);
-        Button(actions,"取消",()=>picker.DialogResult=false).IsCancel=true;
+        Button(actions,"取消",()=>picker.DialogResult=false,"close").IsCancel=true;
         Button(actions,action,()=>picker.DialogResult=true,"monitor").IsDefault=true;
         return picker.ShowDialog()==true ? choices.SelectedIndex : -1;
     }

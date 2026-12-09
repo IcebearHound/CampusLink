@@ -1,5 +1,6 @@
 using System.Net.Http;
 using System.Security.Cryptography;
+using CampusLink.UI;
 
 namespace CampusLink.App;
 
@@ -61,15 +62,26 @@ internal sealed partial class BrowserWorkspace
 
         foreach (var item in items)
         {
-            var line=new StackPanel {Margin=new(0,8,0,0)};
-            var block=new Border {Child=line};
+            var line=new StackPanel();
+            var block=new Border { Child=line, Margin=new(0,7,0,0) };
             block.SetResourceReference(FrameworkElement.StyleProperty,"WorkspaceState");
             card.Children.Add(block);
-            line.Children.Add(new TextBlock {Text=item.Device.Name,FontWeight=FontWeights.SemiBold,TextWrapping=TextWrapping.Wrap});
-            var row=Actions(line);
+            var identity=new DockPanel();
+            line.Children.Add(identity);
+            var row=new WrapPanel { VerticalAlignment=VerticalAlignment.Center };
+            DockPanel.SetDock(row,Dock.Right);
+            identity.Children.Add(row);
             var connect=Button(row,"连接",()=>Reconnect(item),"enter");
             knownConnectButtons.Add(connect);
-            Button(row,"忘记",()=>ForgetKnown(item),"close");
+            var forget=Button(row,"忘记",()=>ForgetKnown(item),"trash");
+            forget.SetResourceReference(FrameworkElement.StyleProperty,"Caution");
+            System.Windows.Automation.AutomationProperties.SetHelpText(forget,"忘记后需要重新配对。");
+
+            var icon=Icon("monitor",18);
+            icon.Margin=new(0,0,8,0);
+            identity.Children.Add(icon);
+            identity.Children.Add(new TextBlock { Text=item.Device.Name,FontWeight=FontWeights.SemiBold,TextWrapping=TextWrapping.Wrap,
+                VerticalAlignment=VerticalAlignment.Center,Margin=new(0,0,8,0) });
             if (rememberedLink is not { } link || link.Peer.Mailbox!=item.Device.Mailbox)
                 TrustToggle(line,item);
         }
@@ -85,8 +97,9 @@ internal sealed partial class BrowserWorkspace
 
     private void TrustToggle(Panel root,RememberedDevice item)
     {
-        var toggle=new CheckBox {Content="信任此设备并自动重连",IsChecked=item.AutoConnect,Margin=new(0,7,0,2)};
+        var toggle=new CheckBox {IsChecked=item.AutoConnect,Margin=new(0,7,0,2)};
         System.Windows.Automation.AutomationProperties.SetName(toggle,$"信任 {item.Device.Name} 并自动重连");
+        toggle.Content = PreferenceLabel("lock", "信任此设备并自动重连");
         toggle.Click+=(_,_) =>
         {
             try
@@ -107,9 +120,10 @@ internal sealed partial class BrowserWorkspace
         };
         root.Children.Add(toggle);
 
-        var remote=new CheckBox {Content="同时自动同意远程桌面（仅观看主屏幕）",IsChecked=item.AutoConnect && item.AutoDesktop,
+        var remote=new CheckBox {IsChecked=item.AutoConnect && item.AutoDesktop,
             IsEnabled=item.AutoConnect,Margin=new(22,3,0,4)};
         System.Windows.Automation.AutomationProperties.SetName(remote,$"自动同意 {item.Device.Name} 的远程桌面请求（仅观看主屏幕）");
+        remote.Content = PreferenceLabel("monitor", "同时自动同意远程桌面（仅观看主屏幕）");
         remote.Click+=(_,_) =>
         {
             try
@@ -131,6 +145,16 @@ internal sealed partial class BrowserWorkspace
             Caption(root,"要在这次配对后启用远程免确认，请断开，再从下方的设备记录连接。");
     }
 
+    private static DockPanel PreferenceLabel(string icon,string label)
+    {
+        var row = new DockPanel();
+        var symbol = Icon(icon, 15);
+        symbol.Margin = new(0,0,6,0);
+        row.Children.Add(symbol);
+        row.Children.Add(new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap });
+        return row;
+    }
+
     private void CancelIncoming(string mailbox)
     {
         if (attempt is { KnownIncoming:true, SavedDevice: { } active } current && active.Mailbox==mailbox)
@@ -142,7 +166,7 @@ internal sealed partial class BrowserWorkspace
 
     private void ForgetKnown(RememberedDevice item)
     {
-        if (!PopupWindow.Confirm(main, "忘记设备", $"忘记「{item.Device.Name}」后，需要重新配对才能连接。", "忘记设备")) return;
+        if (!PopupWindow.Confirm(main, "忘记设备", $"忘记「{item.Device.Name}」后，需要重新配对才能连接。", "忘记设备", "trash")) return;
         try
         {
             known.Forget(item.Device.Mailbox);

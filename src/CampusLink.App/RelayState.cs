@@ -25,7 +25,7 @@ public sealed class RelayState(Profile profile) : INotifyPropertyChanged
     {
         "Connect" => "共享配对邀请，或用蓝牙、局域网查找附近的电脑。",
         "Clipboard" => "在已连接的设备之间共享剪贴板。",
-        "Settings" => "自定义外观、共享工作区和桌面行为。",
+        "Settings" => "管理这台电脑的外观、文件、连接和软件更新。",
         _ => "浏览共享文件，或查看当前会话的传输进度。"
     };
     public string ReceiveDirectory => Options.ReceiveDirectory;

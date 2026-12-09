@@ -19,20 +19,29 @@ public partial class MainWindow
 
     private void AddClipboardBinding(Panel page)
     {
-        var card = Card(page,"绑定剪贴板","一方请求，对方同意后，新复制的文本和图片会双向同步。远程桌面会话期间自动绑定。超过 100 MB 仍需确认接收。","clipboard");
-        bindingToggle = Action(Actions(card),"请求绑定",ToggleClipboardBinding,true,"link");
-        bindingStatus.Margin = new(0,5,0,1);
-        bindingStatus.SetResourceReference(TextBlock.ForegroundProperty,"Soft");
-        card.Children.Add(bindingStatus);
+        var sharing = SettingsSection(page, "同步");
+        var binding = SettingsRow(sharing, "clipboard", "绑定剪贴板",
+            "双方同意后同步新复制的文本和图片；远程桌面会话期间自动绑定。超过 100 MB 仍需确认。");
+        bindingToggle = SettingsAction(binding.Controls, "请求绑定", "link", () =>
+        {
+            if (!browser.Connected && browser.ClipboardBinding is null) Switch("Connect");
+            else ToggleClipboardBinding();
+        }, primary: true);
+        bindingStatus.Margin = new(0, 5, 0, 1);
+        bindingStatus.SetResourceReference(TextBlock.ForegroundProperty, "Accent");
+        AutomationProperties.SetLiveSetting(bindingStatus, AutomationLiveSetting.Polite);
+        binding.Copy.Children.Add(bindingStatus);
 
-        var history = Card(page,"剪贴板记录","最多保留最近 30 条 · 仅保存在这台电脑。","history");
-        clearClips = Action(Actions(history),"清空记录",() =>
+        var history = SettingsSection(page, "剪贴板记录");
+        var records = SettingsRow(history, "history", "本机记录", "最多保留最近 30 条，仅保存在这台电脑。");
+        clearClips = SettingsAction(records.Controls, "清空记录", "trash", () =>
         {
             if (Prompt("清空剪贴板记录？","本机记录将被删除，当前系统剪贴板和对方记录不受影响。",
-                [("取消",0),("清空记录",1)]) == 1)
+                [("取消",0),("清空记录",1)], confirmIcon: "trash") == 1)
                 CleanClipboardHistory(null, showFailures:true);
-        }, icon: "trash");
+        }, warning: true);
         history.Children.Add(clipRows);
+        clipRows.Margin = new(15, 0, 15, 10);
         ChangeHistory(() => { });
     }
 
@@ -51,9 +60,11 @@ public partial class MainWindow
         var live = browser.ClipboardBinding;
         bool enabled = live?.Enabled == true, active = live?.Active == true;
         if (!active) clipboardProblem = null;
-        bindingToggle.Content = enabled ? (active ? "解除绑定" : "取消请求") : "请求绑定";
-        Glyph.SetIcon(bindingToggle, enabled ? "close" : "link");
-        bindingToggle.IsEnabled = live is not null && (enabled || live.ManualAvailable);
+        bool needsPeer = live is null && !browser.Connected;
+        bindingToggle.Content = needsPeer ? "前往设备" : enabled ? (active ? "解除绑定" : "取消请求") : "请求绑定";
+        Glyph.SetIcon(bindingToggle, needsPeer ? "devices" : enabled ? "close" : "link");
+        bindingToggle.SetResourceReference(StyleProperty, enabled ? "Control" : "Primary");
+        bindingToggle.IsEnabled = needsPeer || live is not null && (enabled || live.ManualAvailable);
         bindingStatus.Text = clipboardProblem ?? (live is null
             ? browser.InRoom ? "房间内只与当前远程桌面的设备自动绑定。"
                 : browser.Connected ? "对方版本不支持绑定，请更新两端。" : "先配对设备，再请求绑定。"
@@ -174,9 +185,9 @@ public partial class MainWindow
             row.Child = layout;
             var actions = new WrapPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new(12,0,0,0) };
             DockPanel.SetDock(actions,Dock.Right); layout.Children.Add(actions);
-            Action(actions,"复制",() => RestoreClipboard(item), icon: "copy");
-            if (item.Kind == "text") Action(actions,"查看",() => ShowClipboardText(item));
-            Action(actions,"删除",() => ChangeHistory(() => History.Remove(item)), icon: "trash");
+            SettingsAction(actions,"复制","copy",() => RestoreClipboard(item));
+            if (item.Kind == "text") SettingsAction(actions,"查看","scan",() => ShowClipboardText(item));
+            SettingsAction(actions,"删除","trash",() => ChangeHistory(() => History.Remove(item)), warning: true);
             var info = new StackPanel(); layout.Children.Add(info);
             Label(info,$"{item.Source}  ·  {item.At.ToLocalTime():yyyy-MM-dd HH:mm:ss}",0);
             if (item.Kind == "text")

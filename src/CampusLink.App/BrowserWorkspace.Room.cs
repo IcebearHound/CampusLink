@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http;
 using Microsoft.Win32;
 using System.Windows.Automation;
+using CampusLink.UI;
 
 namespace CampusLink.App;
 
@@ -11,8 +12,9 @@ internal sealed partial class BrowserWorkspace
     private readonly StackPanel roomPanel = new(), roomMembers = new(), roomInvite = new();
     private readonly TextBlock roomNotice = new() { TextWrapping=TextWrapping.Wrap };
     private readonly TextBlock roomHeading = new() { FontWeight=FontWeights.SemiBold,FontSize=17 };
-    private readonly ComboBox groupSelect = new() { MinWidth=200,Margin=new(0,4,0,8),HorizontalAlignment=HorizontalAlignment.Left };
-    private Button inviteButton = null!, roomSend = null!;
+    private readonly ComboBox groupSelect = new() { MinWidth=126,MaxWidth=188,Margin=new(0,4,0,8),HorizontalAlignment=HorizontalAlignment.Left };
+    private Button inviteButton = null!, roomSend = null!, editGroupsButton = null!;
+    private Border groupSurface = null!;
     private readonly Dictionary<BrowserIncoming,(BrowserTransfers Engine,string Name)> roomOffers = [];
     private readonly List<Room> rooms = [];
     private Room? room;
@@ -69,24 +71,39 @@ internal sealed partial class BrowserWorkspace
 
     private void AddRoomDetails(Panel pairCard)
     {
-        var groupActions=Actions(pairCard);
-        Button(groupActions,"新建设备组",()=>NewGroup(),"plus");
-        Button(groupActions,"编辑设备组",EditGroups,"settings");
+        var title = (FrameworkElement)pairCard.Children[0];
+        pairCard.Children.RemoveAt(0);
+        var header = new DockPanel();
+        pairCard.Children.Add(header);
+        var groupActions = new WrapPanel { Margin = new(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+        DockPanel.SetDock(groupActions,Dock.Right);
+        header.Children.Add(groupActions);
+        title.Margin = new(0);
+        header.Children.Add(title);
         AutomationProperties.SetName(groupSelect,"当前连接");
-        pairCard.Children.Add(groupSelect);
+        groupSelect.Margin = new(0, 0, 8, 4);
+        groupActions.Children.Add(groupSelect);
+        Button(groupActions,"新建设备组",()=>NewGroup(),"plus");
+        editGroupsButton = Button(groupActions,"编辑设备组",EditGroups,"settings");
         groupSelect.SelectionChanged+=(_,_)=>{
             if (updatingGroups || groupSelect.SelectedItem is not ComboBoxItem item) return;
             room=item.Tag as Room;
             Refresh();
         };
-        pairCard.Children.Add(roomPanel);
+        groupSurface = new Border { Child = roomPanel, Margin = new(0, 8, 0, 0) };
+        groupSurface.SetResourceReference(FrameworkElement.StyleProperty, "WorkspaceState");
+        pairCard.Children.Add(groupSurface);
         roomPanel.Children.Add(roomHeading);
         roomPanel.Children.Add(roomNotice);
         var buttons=Actions(roomPanel);
         inviteButton=Button(buttons,"在线组邀请",InviteOnline,"qr");
         roomSend=Button(buttons,"发送文件…",PickRoomFiles,"file");
-        Button(buttons,"重命名",()=>{ if (room is { } current) RenameGroup(current,main); },"edit");
-        Button(buttons,"离开设备组",()=>{ if (room is { } current) DeleteGroups([current],main); },"close");
+        var manage = new WrapPanel { Margin = new(3, 0, 0, 0) };
+        buttons.Children.Add(manage);
+        Button(manage,"重命名",()=>{ if (room is { } current) RenameGroup(current,main); },"edit")
+            .SetResourceReference(FrameworkElement.StyleProperty, "Quiet");
+        Button(manage,"离开设备组",()=>{ if (room is { } current) DeleteGroups([current],main); },"close")
+            .SetResourceReference(FrameworkElement.StyleProperty, "Caution");
         roomPanel.Children.Add(roomInvite);
         roomPanel.Children.Add(roomMembers);
     }
@@ -214,6 +231,7 @@ internal sealed partial class BrowserWorkspace
         if (room is null) room=rooms.LastOrDefault();
         var options=rooms.Select(r=>(Room:r,Label:r.Name+(r.Pending.Length>0 ? $" · {r.Pending.Length} 个加入请求" : ""))).ToArray();
         Show(groupSelect,options.Length>1);
+        editGroupsButton.IsEnabled = options.Length > 0;
         updatingGroups=true;
         try
         {
@@ -226,12 +244,14 @@ internal sealed partial class BrowserWorkspace
             groupSelect.SelectedIndex=Array.FindIndex(options,o=>o.Room==room);
         }
         finally { updatingGroups=false; }
-        Show(roomPanel,room is not null);
+        Show(groupSurface,room is not null);
         if (room is not { } current) return;
         roomHeading.Text=current.Name;
         roomNotice.Text=current.Ticket is null && !current.Starting && RoomConnected
             ? "已连接 "+ReadyRoomPeers.Count()+" 台设备" : current.Notice;
         roomSend.IsEnabled=RoomConnected;
+        roomSend.SetResourceReference(FrameworkElement.StyleProperty, RoomConnected ? "Primary" : "Control");
+        inviteButton.SetResourceReference(FrameworkElement.StyleProperty, RoomConnected ? "Control" : "Primary");
         Show(inviteButton,current.Ticket is null || current.Ticket.Owner && current.Active && !current.SignalingEnded);
         inviteButton.IsEnabled=!current.Renewing && !current.Starting && attempt is null;
         var expanded=current.Inviting && current.InviteExpanded && current.Ticket?.Owner==true;
@@ -529,7 +549,7 @@ internal sealed partial class BrowserWorkspace
         var picker=new PopupWindow("发送文件",420,owner ?? main) { Content=body };
         var actions=Actions(body);
         actions.HorizontalAlignment=HorizontalAlignment.Right;
-        Button(actions,"取消",()=>picker.DialogResult=false).IsCancel=true;
+        Button(actions,"取消",()=>picker.DialogResult=false,"close").IsCancel=true;
         DialogButton(actions,"全选","check",recipients.SelectAll);
         var send=DialogButton(actions,"发送","transfer",()=>picker.DialogResult=true,true);
         send.IsDefault=true;
@@ -582,7 +602,7 @@ internal sealed partial class BrowserWorkspace
         if (upload.Cancel is not null)
         {
             if (stage=="checking") return;
-            Button(upload.Actions,"暂停发送",()=>upload.Pause?.Cancel());
+            Button(upload.Actions,"暂停发送",()=>upload.Pause?.Cancel(),"pause");
             Button(upload.Actions,"取消发送",()=>upload.Cancel?.Cancel(),"close");
         }
         else if (stage is "paused" or "interrupted" or "canceled")
@@ -597,7 +617,7 @@ internal sealed partial class BrowserWorkspace
                 CancelRoomUpload(peer,upload);
                 peer.Upload=null;
                 PaintRoomUpload(peer,upload,"abandoned","已放弃发送");
-            });
+            },"trash").SetResourceReference(FrameworkElement.StyleProperty,"Caution");
         }
     }
 

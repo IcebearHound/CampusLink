@@ -84,7 +84,7 @@
           <WrapPanel>
            <Button x:Name="ChooseFilesButton" Style="{StaticResource Primary}" ui:Glyph.Icon="file" Content="选择文件" Click="PickFiles" Margin="0,0,8,4" ToolTip="选择文件 · Ctrl+O"/>
            <Button x:Name="ChooseFolderButton" ui:Glyph.Icon="folder" Content="选择文件夹" Click="PickFolder" BorderBrush="{DynamicResource HeroLine}" Margin="0,0,8,4"/>
-           <Button ui:Glyph.Icon="folder" Content="打开共享文件夹" Click="OpenWorkspaceFolder" BorderBrush="{DynamicResource HeroLine}" Margin="0,0,0,4"/>
+           <Button ui:Glyph.Icon="external" Style="{StaticResource Quiet}" Content="打开共享文件夹" Click="OpenWorkspaceFolder" Margin="0,0,0,4"/>
           </WrapPanel>
           <Border x:Name="ImportFeedback" Style="{StaticResource WorkspaceState}" Margin="0,9,0,0" Visibility="Collapsed">
            <DockPanel>
@@ -100,23 +100,23 @@
         </Grid>
        </Border>
        <Border Grid.Column="2" Style="{StaticResource Card}">
-        <DockPanel>
-         <WrapPanel DockPanel.Dock="Bottom" Margin="0,11,0,0">
-          <Button ui:Glyph.Icon="monitor" Click="OpenDesktop" x:Name="DesktopAction" Content="远程桌面…" Visibility="Collapsed" Margin="0,0,6,4"/>
-          <Button ui:Glyph.Icon="monitor" Click="OpenStreamDesktop" x:Name="StreamDesktopAction" Content="新版远程桌面…" Visibility="Collapsed" Margin="0,0,6,4"/>
-          <Button ui:Glyph.Icon="monitor" Click="OpenRemoteAccess" Content="远程访问…" Margin="0,0,6,4"/>
-          <Button ui:Glyph.Icon="arrow" Click="GoConnect" x:Name="ConnectionAction" Margin="0,0,0,4"/>
-         </WrapPanel>
-         <StackPanel>
-          <StackPanel Orientation="Horizontal">
-           <ui:Glyph Kind="devices" Width="17" Height="17" Foreground="{DynamicResource Accent}" Margin="0,0,7,0"/>
-           <TextBlock Text="连接设备" Style="{StaticResource Low}" VerticalAlignment="Center" FontWeight="SemiBold"/>
-          </StackPanel>
-          <TextBlock x:Name="ConnectionPeer" Style="{StaticResource Heading}" TextWrapping="Wrap" MaxHeight="54" Margin="0,10,0,7"/>
-          <TextBlock x:Name="ConnectionChannel" FontSize="12" Foreground="{DynamicResource Accent}"/>
-          <TextBlock x:Name="ConnectionDetail" Style="{StaticResource Low}" TextWrapping="Wrap" MaxHeight="42" Margin="0,9,0,0"/>
+        <StackPanel>
+         <StackPanel Orientation="Horizontal">
+          <ui:Glyph Kind="devices" Width="17" Height="17" Foreground="{DynamicResource Accent}" Margin="0,0,7,0"/>
+          <TextBlock Text="连接设备" Style="{StaticResource Low}" VerticalAlignment="Center" FontWeight="SemiBold"/>
          </StackPanel>
-        </DockPanel>
+         <TextBlock x:Name="ConnectionPeer" Style="{StaticResource Heading}" TextWrapping="Wrap" MaxHeight="54" Margin="0,10,0,5"/>
+         <TextBlock x:Name="ConnectionChannel" FontSize="12" Foreground="{DynamicResource Accent}"/>
+         <TextBlock x:Name="ConnectionDetail" Style="{StaticResource Low}" TextWrapping="Wrap" MaxHeight="42" Margin="0,5,0,0"/>
+         <Button ui:Glyph.Icon="arrow" Click="GoConnect" x:Name="ConnectionAction" HorizontalAlignment="Left" Margin="0,10,0,0"/>
+         <Border Height="1" Background="{DynamicResource Line}" Margin="0,11,0,9"/>
+         <WrapPanel>
+          <Button ui:Glyph.Icon="monitor" Style="{StaticResource Primary}" Click="OpenStreamDesktop" x:Name="StreamDesktopAction"
+           Content="新版远程桌面…" Visibility="Collapsed" Margin="0,0,6,4"/>
+          <Button ui:Glyph.Icon="monitor" Click="OpenDesktop" x:Name="DesktopAction" Content="远程桌面…" Visibility="Collapsed" Margin="0,0,6,4"/>
+          <Button ui:Glyph.Icon="settings" Style="{StaticResource Quiet}" Click="OpenRemoteAccess" Content="远程访问…" Margin="0,0,0,4"/>
+         </WrapPanel>
+        </StackPanel>
        </Border>
       </Grid>
       <StackPanel Orientation="Horizontal" Margin="0,15,0,8">
@@ -128,21 +128,21 @@
       <Border x:Name="FileBrowser" Style="{StaticResource Card}">
        <StackPanel>
         <DockPanel Margin="0,0,0,12">
-         <Button DockPanel.Dock="Right" Style="{StaticResource Quiet}" Content="刷新" Click="RefreshWorkspaceFiles"/>
+         <Button DockPanel.Dock="Right" Style="{StaticResource Quiet}" ui:Glyph.Icon="refresh" Content="刷新" Click="RefreshWorkspaceFiles"/>
          <StackPanel>
           <TextBlock Text="共享工作区文件" Style="{StaticResource Heading}"/>
           <TextBlock Text="浏览已存入这台设备的文件，无需配对。" Style="{StaticResource Low}" Margin="0,4,0,0"/>
          </StackPanel>
         </DockPanel>
         <DockPanel Margin="0,0,0,9">
-         <Button x:Name="FileParent" DockPanel.Dock="Left" Content="上一级" Click="BrowseParent" Margin="0,0,8,0" Visibility="Collapsed"/>
+         <Button x:Name="FileParent" DockPanel.Dock="Left" ui:Glyph.Icon="rollback" Content="上一级" Click="BrowseParent" Margin="0,0,8,0" Visibility="Collapsed"/>
          <TextBlock x:Name="FileLocation" Text="根目录" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Focusable="True"/>
         </DockPanel>
         <Border x:Name="FileBrowserState" Style="{StaticResource WorkspaceState}">
          <TextBlock x:Name="FileBrowserMessage" Text="正在读取工作区…" Style="{StaticResource Low}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
         </Border>
         <StackPanel x:Name="FileRows"/>
-        <Button x:Name="FileMore" Style="{StaticResource Quiet}" Content="显示更多" Click="BrowseMore"
+        <Button x:Name="FileMore" Style="{StaticResource Quiet}" ui:Glyph.Icon="chevron" Content="显示更多" Click="BrowseMore"
          HorizontalAlignment="Left" Visibility="Collapsed" Margin="0,8,0,0"/>
        </StackPanel>
       </Border>
