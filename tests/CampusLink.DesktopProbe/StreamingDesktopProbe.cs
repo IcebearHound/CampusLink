@@ -234,8 +234,10 @@ internal static class StreamingDesktopProbe
         string folder=Directory.CreateDirectory(Path.Combine(root,"existing-stream-host")).FullName;
         string catalog=Path.Combine(folder,"apps.json");
         string clients=Path.Combine(folder,"clients.json");
+        string configPath=Path.Combine(folder,"sunshine.conf");
         await File.WriteAllTextAsync(catalog,"""{"apps":[{"name":"Desktop"}]}""",token);
         await File.WriteAllTextAsync(clients,"existing pairings",token);
+        await File.WriteAllTextAsync(configPath,"dd_configuration_option = disabled\nresolution_change = automatic\n",token);
         await ManagedDesktopHost.WriteConfigurationAsync(folder,token);
 
         using var document=JsonDocument.Parse(await File.ReadAllTextAsync(catalog,token));
@@ -251,13 +253,14 @@ internal static class StreamingDesktopProbe
             "The managed host must expose only the desktop Moonlight requests, without a launch command.");
         Check(await File.ReadAllTextAsync(clients,token)=="existing pairings",
             "Repairing the catalog must not replace existing pairings.");
-        var config=await File.ReadAllLinesAsync(Path.Combine(folder,"sunshine.conf"),token);
+        var config=await File.ReadAllLinesAsync(configPath,token);
         Check(config.Contains("file_apps = "+catalog.Replace('\\','/')),
             "Sunshine must load the repaired catalog.");
         Check(config.Contains("display_device_prep = no_operation") &&
             config.Contains("resolution_change = no_operation") &&
             config.Contains("refresh_rate_change = no_operation") &&
-            config.Contains("hdr_prep = no_operation"),
+            config.Contains("hdr_prep = no_operation") &&
+            !config.Contains("resolution_change = automatic") && !config.Contains("dd_configuration_option = disabled"),
             "The managed Foundation host must leave the physical display mode alone when Moonlight connects.");
         Check(config.Contains("clipboard_sync = disabled"),"Sunshine must leave managed clipboard permissions to CampusLink.");
         Console.WriteLine("PASS Sunshine desktop app catalog, existing pairings, unchanged host display mode and CampusLink clipboard policy");

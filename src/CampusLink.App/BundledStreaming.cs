@@ -11,6 +11,7 @@ internal sealed class BundledStreaming(string profileRoot,string? appRoot=null)
 {
     internal static readonly StreamComponent Client=new("Moonlight-VPlus-Portable-x64-6.5.11.zip","Moonlight.exe");
     internal static readonly StreamComponent Host=new("Sunshine.v2026.1202.Portable-x64.zip",Path.Combine("Sunshine","sunshine.exe"));
+    private const string ClientPreferences=@"Moonlight Game Streaming Project\Moonlight.ini";
     internal static bool Present => File.Exists(Path.Combine(AppContext.BaseDirectory,"StreamComponents",Client.Archive)) &&
         File.Exists(Path.Combine(AppContext.BaseDirectory,"StreamComponents",Host.Archive));
     private static readonly SemaphoreSlim installGate=new(1);
@@ -28,7 +29,12 @@ internal sealed class BundledStreaming(string profileRoot,string? appRoot=null)
         await installGate.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            if (File.Exists(executable)) return executable;
+            if (File.Exists(executable))
+            {
+                if (managedClient)
+                    await Task.Run(()=>KeepHostDisplayMode(Path.Combine(install,ClientPreferences)),token).ConfigureAwait(false);
+                return executable;
+            }
             if (!Available(component)) throw new IOException("安装包缺少串流组件。请用完整的 CampusLink 安装包更新。");
             if (Directory.Exists(install)) throw new IOException("串流组件不完整。请先备份该版本的串流配置，再移走损坏的组件目录后重试。");
             return await Task.Run(() =>
@@ -44,17 +50,16 @@ internal sealed class BundledStreaming(string profileRoot,string? appRoot=null)
                     if (component==Client)
                     {
                         if (!File.Exists(Path.Combine(folder,"portable.dat"))) throw new InvalidDataException("内置 Moonlight 缺少便携配置。");
-                        const string organization="Moonlight Game Streaming Project";
-                        string config=Path.Combine(folder,organization);
-                        Directory.CreateDirectory(config);
-                        string preferences=Path.Combine(config,"Moonlight.ini");
+                        string preferences=Path.Combine(folder,ClientPreferences);
+                        Directory.CreateDirectory(Path.GetDirectoryName(preferences)!);
                         File.WriteAllText(preferences,"[General]\nsunshineabr=true\n");
                         if (managedClient)
                         {
                             // The managed session uses the CampusLink clipboard, even with an older Sunshine host.
                             File.Delete(Path.Combine(folder,"moonlight-clipboard-helper.exe"));
-                            string existing=Path.Combine(standalone,organization,"Moonlight.ini");
+                            string existing=Path.Combine(standalone,ClientPreferences);
                             if (File.Exists(existing)) File.Copy(existing,preferences,overwrite:true);
+                            KeepHostDisplayMode(preferences);
                         }
                     }
                     else
@@ -77,6 +82,37 @@ internal sealed class BundledStreaming(string profileRoot,string? appRoot=null)
         finally { installGate.Release(); }
     }
 
+    private static void KeepHostDisplayMode(string preferences)
+    {
+        // V+ can override Sunshine's no-operation topology with a saved screen combination.
+        // Follow the managed host explicitly, including when a legacy preference is present.
+        const string key="screencombinationmode";
+        const string followHost=key+"=-1";
+        var lines=File.Exists(preferences) ? File.ReadAllLines(preferences).ToList() : [];
+        int general=lines.FindIndex(line=>line.Trim().Equals("[General]",StringComparison.OrdinalIgnoreCase));
+        if (general<0)
+            lines.InsertRange(0,["[General]",followHost,""]);
+        else
+        {
+            int end=lines.FindIndex(general+1,line=>line.TrimStart().StartsWith('['));
+            if (end<0) end=lines.Count;
+            int setting=lines.FindIndex(general+1,end-general-1,line=>
+                line.Split('=',2)[0].Trim().Equals(key,StringComparison.OrdinalIgnoreCase));
+            if (setting<0) lines.Insert(general+1,followHost);
+            else if (lines[setting]==followHost) return;
+            else lines[setting]=followHost;
+        }
+
+        Directory.CreateDirectory(Path.GetDirectoryName(preferences)!);
+        string stage=preferences+"."+Guid.NewGuid().ToString("N")+".tmp";
+        try
+        {
+            File.WriteAllLines(stage,lines);
+            File.Move(stage,preferences,overwrite:true);
+        }
+        finally { File.Delete(stage); }
+    }
+
     private const string HostDefaults="""
         address_family = both
         upnp = disabled
@@ -91,16 +127,25 @@ internal sealed class BundledStreaming(string profileRoot,string? appRoot=null)
 internal static class BundledStreamHost
 {
     private static Process? process;
+    internal static SemaphoreSlim StartupGate { get; }=new(1);
     internal const int ManagementPort=47990;
     internal static bool Running => process is { HasExited:false };
 
     internal static async Task StartAsync(string path,CancellationToken token)
+    {
+        await StartupGate.WaitAsync(token);
+        try { await StartExclusiveAsync(path,token); }
+        finally { StartupGate.Release(); }
+    }
+
+    private static async Task StartExclusiveAsync(string path,CancellationToken token)
     {
         if (Running) return;
         foreach (int port in new[] { SunshineTarget.DefaultPort,ManagementPort })
             if (await ListeningAsync(port,token))
                 throw new InvalidOperationException($"本机 TCP {port} 已被使用。请先停止已有 Sunshine，或继续使用已有主机。");
         token.ThrowIfCancellationRequested();
+        PrepareDisplayRecovery(path,managed:false);
         process?.Dispose();
         process=Process.Start(new ProcessStartInfo(path)
         { UseShellExecute=false,WorkingDirectory=Path.GetDirectoryName(path)!,CreateNoWindow=true })
@@ -120,6 +165,20 @@ internal static class BundledStreamHost
             Stop();
             throw;
         }
+    }
+
+    internal static void PrepareDisplayRecovery(string executable,bool managed)
+    {
+        // Foundation reads its recovery state beside the executable, even with a separate
+        // session config. Keep the shared executable path so existing firewall rules still work.
+        string snapshot=Path.Combine(Path.GetDirectoryName(executable)!,"config","original_display_settings.json");
+        string held=snapshot+".campuslink-backup";
+        if (File.Exists(snapshot) && File.Exists(held))
+            File.Move(held,held+"."+Guid.NewGuid().ToString("N"));
+        if (managed && File.Exists(snapshot))
+            File.Move(snapshot,held);
+        else if (!managed && File.Exists(held))
+            File.Move(held,snapshot);
     }
 
     internal static void Stop()

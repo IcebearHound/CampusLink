@@ -22,6 +22,13 @@ internal sealed class ManagedDesktopHost : IDisposable
 
     internal static async Task<ManagedDesktopHost> StartAsync(string root,string executable,string verifiedKey,CancellationToken token)
     {
+        await BundledStreamHost.StartupGate.WaitAsync(token);
+        try { return await StartExclusiveAsync(root,executable,verifiedKey,token); }
+        finally { BundledStreamHost.StartupGate.Release(); }
+    }
+
+    private static async Task<ManagedDesktopHost> StartExclusiveAsync(string root,string executable,string verifiedKey,CancellationToken token)
+    {
         if (await BundledStreamHost.ListeningAsync(SunshineTarget.DefaultPort,token) ||
             await BundledStreamHost.ListeningAsync(BundledStreamHost.ManagementPort,token))
             throw new IOException("已有 Sunshine 正在使用串流端口。请先停止它，再开启新版远程桌面。");
@@ -33,6 +40,7 @@ internal sealed class ManagedDesktopHost : IDisposable
         string auth=Path.Combine(folder,"local-auth.token");
         await WriteConfigurationAsync(folder,token);
         token.ThrowIfCancellationRequested();
+        BundledStreamHost.PrepareDisplayRecovery(executable,managed:true);
         var command=MoonlightStream.OpenClient(executable);
         command.CreateNoWindow=true;
         command.ArgumentList.Add(config);
@@ -89,8 +97,8 @@ internal sealed class ManagedDesktopHost : IDisposable
     private static string Configuration(string folder)
     {
         string FileIn(string name)=>Path.Combine(folder,name).Replace('\\','/');
-        // Foundation controls topology, resolution, refresh rate and HDR separately.
-        // Capture the existing desktop mode so connecting doesn't disrupt hardware encoder probing.
+        // Foundation manages display modes independently of video encoding and does not
+        // recognize dd_configuration_option. Keep the current desktop mode at any stream size.
         return $"""
             address_family = both
             port = 47989

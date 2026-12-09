@@ -53,6 +53,26 @@ internal static class MoonlightProbe
             Check(host==await bundle.PrepareAsync(BundledStreaming.Host,token) &&
                 File.ReadAllText(conf).Contains("sunshine_name = Preserved",StringComparison.Ordinal),
                 "The component discarded an edited host configuration.");
+            string snapshot=Path.Combine(Path.GetDirectoryName(conf)!,"original_display_settings.json");
+            File.WriteAllText(snapshot,"previous display mode");
+            BundledStreamHost.PrepareDisplayRecovery(host,managed:true);
+            BundledStreamHost.PrepareDisplayRecovery(host,managed:true);
+            Check(!File.Exists(snapshot),"An upgraded managed host would restore the old display mode on startup.");
+            BundledStreamHost.PrepareDisplayRecovery(host,managed:false);
+            Check(File.ReadAllText(snapshot)=="previous display mode","A managed connection lost standalone display recovery.");
+            const string savedPreferences="[General]\nwidth=2560\nheight=1440\nscreencombinationmode=3\n[hosts]\n1\\hostname=测试电脑\n";
+            File.WriteAllText(ini,savedPreferences);
+            string managed=await bundle.PrepareAsync(BundledStreaming.Client,token,managedClient:true);
+            string managedIni=Path.Combine(Path.GetDirectoryName(managed)!,"Moonlight Game Streaming Project","Moonlight.ini");
+            var expected=File.ReadAllLines(ini);
+            expected[3]="screencombinationmode=-1";
+            Check(File.ReadAllLines(managedIni).SequenceEqual(expected) && File.ReadAllText(ini)==savedPreferences,
+                "The managed client must ignore a copied layout override and preserve stream size and pairings.");
+            File.WriteAllText(managedIni,savedPreferences.Replace("screencombinationmode=3","customscreenmode=3",StringComparison.Ordinal));
+            await bundle.PrepareAsync(BundledStreaming.Client,token,managedClient:true);
+            Check(File.ReadAllLines(managedIni).SequenceEqual(new[] { "[General]", "screencombinationmode=-1",
+                "width=2560", "height=1440", "customscreenmode=3", "[hosts]", "1\\hostname=测试电脑" }),
+                "The managed client must also ignore a layout override in an existing profile.");
             var window=new MoonlightWindow(null,profile,app).Window;
             var content=(ScrollViewer)window.Content;
             content.Measure(new Size(525,525));
