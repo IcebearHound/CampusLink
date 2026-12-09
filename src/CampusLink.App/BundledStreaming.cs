@@ -11,6 +11,8 @@ internal sealed class BundledStreaming(string profileRoot,string? appRoot=null)
 {
     internal static readonly StreamComponent Client=new("Moonlight-VPlus-Portable-x64-6.5.11.zip","Moonlight.exe");
     internal static readonly StreamComponent Host=new("Sunshine.v2026.1202.Portable-x64.zip",Path.Combine("Sunshine","sunshine.exe"));
+    internal static bool Present => File.Exists(Path.Combine(AppContext.BaseDirectory,"StreamComponents",Client.Archive)) &&
+        File.Exists(Path.Combine(AppContext.BaseDirectory,"StreamComponents",Host.Archive));
     private static readonly SemaphoreSlim installGate=new(1);
     private readonly string root=Path.GetFullPath(Path.Combine(profileRoot,"stream-components"));
     private readonly string packages=Path.Combine(appRoot ?? AppContext.BaseDirectory,"StreamComponents");
@@ -126,7 +128,7 @@ internal static class BundledStreamHost
         process=null;
     }
 
-    private static async Task<bool> ListeningAsync(int port,CancellationToken token)
+    internal static async Task<bool> ListeningAsync(int port,CancellationToken token)
     {
         foreach (IPAddress loopback in new[] { IPAddress.IPv6Loopback,IPAddress.Loopback })
         {

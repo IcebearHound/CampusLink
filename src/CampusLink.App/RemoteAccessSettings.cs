@@ -42,8 +42,8 @@ internal sealed class RemoteAccessSettings
         AddHistory(body,window);
         var streaming=new StackPanel { Margin=new(0,15,0,0) };
         body.Children.Add(streaming);
-        streaming.Children.Add(MainWindow.CardHeading("高画质串流","monitor"));
-        Note(streaming,"用 Moonlight 经 IPv6 连接已配置的 Sunshine 主机，适合高帧率画面。");
+        streaming.Children.Add(MainWindow.CardHeading("手动串流设置","monitor"));
+        Note(streaming,"已配对设备优先用工作台的「新版远程桌面」。自备 Sunshine 主机可在这里手动填写地址。");
         var streamActions=new WrapPanel { Margin=new(0,7,0,0) };
         streaming.Children.Add(streamActions);
         Add(streamActions,"IPv6 串流…",()=>new MoonlightWindow(window,profileRoot).Window.ShowDialog());
@@ -149,7 +149,8 @@ internal sealed class RemoteAccessSettings
         try
         {
             var list=desktop.Trusted?.Grants ?? [];
-            if (list.Count==0) { Note(trusted,"还没有保存指定屏幕的授权。"); return; }
+            var streaming=desktop.Trusted?.StreamGrants ?? [];
+            if (list.Count==0 && streaming.Count==0) { Note(trusted,"还没有保存远程桌面授权。"); return; }
             foreach (var grant in list)
             {
                 var row=new DockPanel { Margin=new(0,6,0,0) };
@@ -162,6 +163,20 @@ internal sealed class RemoteAccessSettings
                     catch (IOException ex) { status.Text=ex.Message; }
                 };
                 Note(row,grant.Name+(grant.Control ? " · 可操作" : " · 仅观看"));
+                trusted.Children.Add(row);
+            }
+            foreach (var grant in streaming)
+            {
+                var row=new DockPanel { Margin=new(0,6,0,0) };
+                var button=new Button { Content="取消信任" };
+                AutomationProperties.SetName(button,"取消新版远程桌面信任 "+grant.Name);
+                DockPanel.SetDock(button,Dock.Right);
+                row.Children.Add(button);
+                button.Click+=(_,_)=> {
+                    try { desktop.RevokeStreamTrust(grant.Key); ShowTrust(); }
+                    catch (IOException ex) { Note(trusted,ex.Message); }
+                };
+                Note(row,grant.Name+" · 新版远程桌面（可操作）");
                 trusted.Children.Add(row);
             }
         }

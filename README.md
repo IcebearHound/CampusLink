@@ -49,7 +49,7 @@
 
 **免确认接管与唤醒：**两端升级到 v1.1.0，在第一次共享时可勾选信任。下次已建立 CampusLink 直连时，同一显示器和授权范围内无需再次同意；可在 **工作台 → 远程访问…** 取消信任。这个入口会自动列出已配对电脑，可发送局域网唤醒，或用 Windows 原生远程桌面登录支持 RDP 的锁屏电脑，无需手填地址或 MAC。详见[远程访问指南](docs/REMOTE_ACCESS.md)。
 
-**高画质串流：**Windows 安装版和便携版均内置 Foundation Sunshine 与 Moonlight V+。在 **工作台 → 远程访问… → IPv6 串流…** 启动主机或连接另一台电脑，首次通过 PIN 配对，码率随后按网络状况自动调整。详见 [IPv6 串流配置](docs/IPV6_STREAMING.md)。
+**新版远程桌面：**Windows 安装版和便携版均内置 Foundation Sunshine 与 Moonlight V+。在 **工作台 → 新版远程桌面…** 选择已配对设备，复用原连接发起授权并自动交接串流，无需手填 IP。仅观看仍可用原生远程协助。详见 [新版远程桌面](docs/IPV6_STREAMING.md)。
 
 ## 更新与回撤
 

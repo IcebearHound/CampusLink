@@ -4,10 +4,11 @@ using System.Text.Json;
 namespace CampusLink.App;
 
 internal sealed record DesktopGrant(string Key,string Name,string Display,bool Control,bool Clipboard=true,bool Workspace=false,bool WakeLogin=false);
+internal sealed record StreamGrant(string Key,string Name);
 
 internal sealed class DesktopTrustedDevices(string root)
 {
-    private sealed record Stored(byte[] Key,List<DesktopGrant> Grants);
+    private sealed record Stored(byte[] Key,List<DesktopGrant> Grants,List<StreamGrant>? Streaming=null);
     private readonly string path=Path.Combine(root,"remote-identity.dat");
     private static readonly byte[] Entropy="CampusLink.Windows.DesktopIdentity.v1"u8.ToArray();
     private Stored? state;
@@ -23,7 +24,7 @@ internal sealed class DesktopTrustedDevices(string root)
                 byte[] plain=ProtectedData.Unprotect(File.ReadAllBytes(path),Entropy,DataProtectionScope.CurrentUser);
                 try { state=JsonSerializer.Deserialize<Stored>(plain) ?? throw new IOException("远程设备信任记录为空。"); }
                 finally { CryptographicOperations.ZeroMemory(plain); }
-                if (state.Key is not { Length: > 0 and <= 512 } || state.Grants is not { Count: <= 32 })
+                if (state.Key is not { Length: > 0 and <= 512 } || state.Grants is not { Count: <= 32 } || state.Streaming?.Count>32)
                     throw new IOException("远程设备信任记录无效。");
             }
             loaded=true;
@@ -33,14 +34,15 @@ internal sealed class DesktopTrustedDevices(string root)
         { throw new IOException("无法读取本机的远程信任设备设置。",ex); }
     }
     public IReadOnlyList<DesktopGrant> Grants => Read()?.Grants ?? (IReadOnlyList<DesktopGrant>)Array.Empty<DesktopGrant>();
+    internal IReadOnlyList<StreamGrant> StreamGrants => Read()?.Streaming ?? (IReadOnlyList<StreamGrant>)[];
 
-    internal byte[]? Proof(DesktopTransport wire,Guid request)
+    internal byte[]? Proof(DesktopTransport wire,Guid request,bool streaming=false)
     {
         if (!wire.SupportsTrust) return null;
         var stored=Ensure();
         using var key=ECDsa.Create();
         key.ImportPkcs8PrivateKey(stored.Key,out _);
-        return wire.CreateTrustProof(request,key);
+        return wire.CreateTrustProof(request,key,streaming);
     }
 
     internal DesktopGrant? Find(string? key) => key is null ? null : Grants.FirstOrDefault(g=>g.Key==key);
@@ -58,6 +60,21 @@ internal sealed class DesktopTrustedDevices(string root)
     {
         if (Read() is { } stored && stored.Grants.Any(g=>g.Key==key))
             Save(stored with { Grants=stored.Grants.Where(g=>g.Key!=key).ToList() });
+    }
+
+    internal void TrustStream(StreamGrant grant)
+    {
+        var stored=Ensure();
+        var list=StreamGrants.Where(x=>x.Key!=grant.Key).ToList();
+        if (list.Count>=32) throw new IOException("新版远程桌面最多信任 32 台设备。");
+        list.Add(grant);
+        Save(stored with { Streaming=list });
+    }
+
+    internal void RevokeStream(string key)
+    {
+        if (Read() is { } stored && StreamGrants.Any(g=>g.Key==key))
+            Save(stored with { Streaming=StreamGrants.Where(g=>g.Key!=key).ToList() });
     }
 
     private Stored Ensure()

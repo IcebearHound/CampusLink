@@ -115,6 +115,7 @@ public partial class MainWindow : Window
     { if (sender is FrameworkElement { Tag: string name }) Switch(name); }
     private void GoConnect(object sender, RoutedEventArgs e) => Switch("Connect");
     private void OpenDesktop(object sender, RoutedEventArgs e) => browser.OpenDesktop();
+    private void OpenStreamDesktop(object sender, RoutedEventArgs e) => browser.OpenDesktop(streaming:true);
     private void OpenRemoteAccess(object sender, RoutedEventArgs e) => browser.OpenRemoteAccessSettings();
 
     internal void RefreshConnectionView()
@@ -127,6 +128,7 @@ public partial class MainWindow : Window
         ConnectionStatus.SetResourceReference(TextBlock.ForegroundProperty, active ? "Success" : "Soft");
         ConnectionAction.Content = active || browser.Pairing ? "连接详情" : "配对设备";
         DesktopAction.Visibility = browser.DesktopAvailable ? Visibility.Visible : Visibility.Collapsed;
+        StreamDesktopAction.Visibility = BundledStreaming.Present ? Visibility.Visible : Visibility.Collapsed;
         ConnectionPeer.Text = DeviceDisplayName;
         ConnectionChannel.Text = active ? browser.Channel : "";
         ConnectionDetail.Text = browser.Detail;

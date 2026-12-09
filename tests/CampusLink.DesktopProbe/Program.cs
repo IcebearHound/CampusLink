@@ -25,6 +25,7 @@ internal static partial class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        if (args is ["--managed-stream-child"]) { Thread.Sleep(TimeSpan.FromSeconds(30)); return 0; }
         if (args is ["--send-activation", var pipe]) return DesktopActivation.RequestAsync(pipe).GetAwaiter().GetResult() ? 0 : 1;
         if (args.FirstOrDefault()=="--video-codec") { DesktopVideoProbe.Run(args.ElementAtOrDefault(1)); return 0; }
         if (args.FirstOrDefault()=="--codec-switch") { DesktopVideoProbe.VerifySwitching(); return 0; }
@@ -47,6 +48,7 @@ internal static partial class Program
                 else if (args.FirstOrDefault()=="--viewer-preview") ViewerPreview(args.ElementAtOrDefault(1));
                 else if (args.FirstOrDefault()=="--viewer-window-layout") await ViewerWindowLayout(args.ElementAtOrDefault(1));
                 else if (args.FirstOrDefault()=="--moonlight") await MoonlightProbe.RunAsync(args.ElementAtOrDefault(1),limit.Token);
+                else if (args.FirstOrDefault()=="--streaming-desktop") await StreamingDesktopProbe.RunAsync(args.ElementAtOrDefault(1),limit.Token);
                 else if (args.FirstOrDefault()=="--bundled-components") await MoonlightProbe.CheckBundleAsync(args[1],args.ElementAtOrDefault(2),limit.Token);
                 else if (args.FirstOrDefault()=="--desktop-timeout-retry") await DesktopTimeoutRetry(limit.Token);
                 else if (args.FirstOrDefault()=="--desktop-display-resume") await DesktopDisplayResume(limit.Token);

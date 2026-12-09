@@ -51,33 +51,57 @@ internal sealed partial class BrowserWorkspace
         ? ReadyRoomPeers.Any(p=>p.Engine.Desktop is not null)
         : transfers.Peer is not null && transfers.Desktop is not null;
 
-    internal void OpenDesktop()
+    internal void OpenDesktop(bool streaming=false)
     {
-        var peers=DesktopPeers.ToArray();
+        var peers=DesktopPeers.Where(peer=>!streaming || RemoteDesktop.StreamCapable(peer)).ToArray();
         if (peers.Length==0)
         {
+            if (streaming && room is null && !Connected && !PairBusy && known.Devices is { Count:>0 } remembered)
+            {
+                var selected=PickRemoteDevice("新版远程桌面","选择已配对电脑。CampusLink 会先重连，再发起远程桌面。",
+                    remembered.Select(device=>device.Device.Name).ToArray(),"连接并发起");
+                if (selected>=0) _=ReconnectForStreaming(remembered[selected]);
+                return;
+            }
             main.ToastMessage(!Connected ? "请先连接对方设备，再发起远程协助。"
+                : streaming ? "对方未开启新版远程桌面能力。请更新两端，或继续使用原生远程桌面。"
                 : DesktopAvailable ? "远程桌面通道已断开。请重新连接对方设备，再发起远程协助。"
                 : "当前连接不支持远程桌面。请确认两端都使用支持远程桌面的 Windows 版 CampusLink。");
             return;
         }
-        if (peers.Length==1) { desktop.Request(peers[0]); return; }
+        if (peers.Length==1) { desktop.Request(peers[0],streaming); return; }
+        int choice=PickRemoteDevice(streaming ? "新版远程桌面" : "远程桌面",
+            streaming ? "选择要串流的 Windows 设备。新设备需由对方同意键鼠控制。" : "选择要查看的 Windows 设备。对方同意后才会共享。",
+            peers.Select(peer=>peer.Name).ToArray(),"请求协助");
+        if (choice>=0)
+        {
+            var selected=peers[choice];
+            if (DesktopPeers.Contains(selected)) desktop.Request(selected,streaming);
+            else main.ToastMessage("此设备的远程桌面通道已断开。请重新连接后再试。");
+        }
+    }
+
+    private int PickRemoteDevice(string title,string help,string[] names,string action)
+    {
         var content=new StackPanel { Margin=new(20,8,20,20) };
-        Caption(content,"选择要查看的 Windows 设备。对方同意后才会共享。");
-        var choices=new ComboBox { Margin=new(0,8,0,6),MinWidth=250 };
+        Caption(content,help);
+        var choices=new ComboBox { Margin=new(0,8,0,6),MinWidth=250,ItemsSource=names,SelectedIndex=0 };
         AutomationProperties.SetName(choices,"远程桌面设备");
-        foreach (var peer in peers) choices.Items.Add(peer.Name);
-        choices.SelectedIndex=0;
         content.Children.Add(choices);
-        var picker=new PopupWindow("远程桌面",380,main) { Content=content };
+        var picker=new PopupWindow(title,380,main) { Content=content };
         var actions=Actions(content);
         Button(actions,"取消",()=>picker.DialogResult=false).IsCancel=true;
-        Button(actions,"请求协助",()=>picker.DialogResult=true,"monitor").IsDefault=true;
-        if (picker.ShowDialog()==true && choices.SelectedIndex>=0)
+        Button(actions,action,()=>picker.DialogResult=true,"monitor").IsDefault=true;
+        return picker.ShowDialog()==true ? choices.SelectedIndex : -1;
+    }
+
+    private async Task ReconnectForStreaming(RememberedDevice target)
+    {
+        await Reconnect(target);
+        if (!closed && room is null && desktopPeer is { } peer && peer.AutomaticIdentity?.Mailbox==target.Device.Mailbox)
         {
-            var selected=peers[choices.SelectedIndex];
-            if (DesktopPeers.Contains(selected)) desktop.Request(selected);
-            else main.ToastMessage("此设备的远程桌面通道已断开。请重新连接后再试。");
+            if (RemoteDesktop.StreamCapable(peer)) desktop.Request(peer,streaming:true);
+            else main.ToastMessage("已连接。对方不支持新版远程桌面，可继续用原生远程桌面。");
         }
     }
 }

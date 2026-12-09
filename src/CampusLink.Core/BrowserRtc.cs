@@ -28,10 +28,11 @@ public sealed partial class BrowserRtc : IWorkspaceTransport
     public CancellationToken Closed { get; }
 
     public BrowserRtc(bool host, bool useStun = true, bool desktopEnabled = false, DesktopVideoFormats desktopVideo = DesktopVideoFormats.None,
-        bool desktopScroll = false)
+        bool desktopScroll = false,bool desktopStreaming = false)
     {
         offerer=host;
-        if (desktopEnabled) desktopTransport=new(Native.rtcGetBufferedAmount,SendDesktop) {LocalVideo=desktopVideo,LocalScroll=desktopScroll};
+        if (desktopEnabled) desktopTransport=new(Native.rtcGetBufferedAmount,SendDesktop,route:SelectedAddresses)
+            {LocalVideo=desktopVideo,LocalScroll=desktopScroll,LocalStreaming=desktopStreaming};
         Closed=closed.Token;
         state=(_,value,_) => { if(value is 3 or 4 or 5) SignalClose(); };
         gathering=(_,value,_) => { if(value==2) gathered.TrySetResult(); };

@@ -1,0 +1,212 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Net.Http;
+using System.Net.Http.Json;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text.Json;
+using Microsoft.Win32.SafeHandles;
+
+namespace CampusLink.App;
+
+/// <summary>Runs a single, separately paired Sunshine host only for a CampusLink desktop session.</summary>
+internal sealed class ManagedDesktopHost : IDisposable
+{
+    private readonly ManagedDesktopProcess process;
+    private readonly HttpClient http;
+    private ManagedDesktopHost(ManagedDesktopProcess process,HttpClient http)
+    { this.process=process; this.http=http; }
+
+    internal bool Running => !process.Process.HasExited;
+
+    internal static async Task<ManagedDesktopHost> StartAsync(string root,string executable,string verifiedKey,CancellationToken token)
+    {
+        if (await BundledStreamHost.ListeningAsync(SunshineTarget.DefaultPort,token) ||
+            await BundledStreamHost.ListeningAsync(BundledStreamHost.ManagementPort,token))
+            throw new IOException("已有 Sunshine 正在使用串流端口。请先停止它，再开启新版远程桌面。");
+        string id=Convert.ToHexString(SHA256.HashData(Convert.FromBase64String(verifiedKey)));
+        string folder=Path.GetFullPath(Path.Combine(root,"remote-stream-hosts",id));
+        Directory.CreateDirectory(folder);
+        string config=Path.Combine(folder,"sunshine.conf");
+        string cert=Path.Combine(folder,"host.pem");
+        string auth=Path.Combine(folder,"local-auth.token");
+        string apps=Path.Combine(folder,"apps.json");
+        await File.WriteAllTextAsync(apps,"{\"apps\":[{\"name\":\"Desktop\"}]}",token);
+        await File.WriteAllTextAsync(config,Configuration(folder),token);
+        token.ThrowIfCancellationRequested();
+        var command=MoonlightStream.OpenClient(executable);
+        command.CreateNoWindow=true;
+        command.ArgumentList.Add(config);
+        var process=ManagedDesktopProcess.Start(command);
+        try
+        {
+            using var startup=CancellationTokenSource.CreateLinkedTokenSource(token);
+            startup.CancelAfter(TimeSpan.FromSeconds(12));
+            while (!process.Process.HasExited)
+            {
+                if (File.Exists(cert) && File.Exists(auth))
+                {
+                    byte[] publicCert;
+                    using (var x509=X509Certificate2.CreateFromPem(await File.ReadAllTextAsync(cert,startup.Token)))
+                        publicCert=x509.RawData;
+                    string localToken=(await File.ReadAllTextAsync(auth,startup.Token)).Trim();
+                    if (localToken.Length==64 && localToken.All(Uri.IsHexDigit))
+                    {
+                        var handler=new HttpClientHandler {UseProxy=false,AllowAutoRedirect=false,
+                            ServerCertificateCustomValidationCallback=(_,remote,_,_) => remote is not null &&
+                                remote.RawData.AsSpan().SequenceEqual(publicCert)};
+                        var http=new HttpClient(handler)
+                        {
+                            BaseAddress=new("https://localhost:47990/"),
+                            Timeout=TimeSpan.FromSeconds(2),
+                            MaxResponseContentBufferSize=64*1024
+                        };
+                        http.DefaultRequestHeaders.Add("X-Sunshine-Local-Token",localToken);
+                        var host=new ManagedDesktopHost(process,http);
+                        try { _=await host.ClientCountAsync(startup.Token); return host; }
+                        catch (Exception ex) when ((ex is HttpRequestException or OperationCanceledException) &&
+                            !startup.IsCancellationRequested) { http.Dispose(); }
+                        catch { http.Dispose(); throw; }
+                    }
+                }
+                await Task.Delay(250,startup.Token);
+            }
+            throw new IOException("内置 Sunshine 已退出。请检查显示器和显卡，再试一次。");
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        { process.Dispose(); throw new IOException("内置 Sunshine 未能在期限内准备好。"); }
+        catch { process.Dispose(); throw; }
+    }
+
+    internal static string Configuration(string folder)
+    {
+        string FileIn(string name)=>Path.Combine(folder,name).Replace('\\','/');
+        return $"""
+            address_family = both
+            port = 47989
+            upnp = disabled
+            origin_web_ui_allowed = pc
+            lan_encryption_mode = 2
+            wan_encryption_mode = 2
+            install_steam_audio_drivers = disabled
+            system_tray = disabled
+            telemetry_consent = off
+            telemetry_errors = off
+            dd_configuration_option = disabled
+            file_apps = {FileIn("apps.json")}
+            file_state = {FileIn("clients.json")}
+            credentials_file = {FileIn("clients.json")}
+            pkey = {FileIn("host-key.pem")}
+            cert = {FileIn("host.pem")}
+            log_path = {FileIn("sunshine.log")}
+            """;
+    }
+
+    internal async Task<int> ClientCountAsync(CancellationToken token)
+    {
+        var body=await ReadAsync("api/clients/list",token);
+        if (!body.TryGetProperty("named_certs",out var clients) || clients.ValueKind!=JsonValueKind.Array)
+            throw new IOException("Sunshine 没有返回配对状态。");
+        return clients.GetArrayLength();
+    }
+
+    internal static string? DecodePin(ReadOnlySpan<byte> bytes) =>
+        bytes.Length==4 && bytes.IndexOfAnyExceptInRange((byte)'0',(byte)'9')<0 ? System.Text.Encoding.ASCII.GetString(bytes) : null;
+
+    internal async Task<bool> ConfirmPinAsync(string pin,string name,CancellationToken token)
+    {
+        // Wait for Moonlight to reach the host; never submit to a second or ambiguous pending request.
+        for (int attempt=0;attempt<36;attempt++)
+        {
+            var body=await ReadAsync("api/pairing/pending",token);
+            if (!body.TryGetProperty("requests",out var queue) || queue.ValueKind!=JsonValueKind.Array) return false;
+            if (queue.GetArrayLength()==0) {await Task.Delay(250,token); continue;}
+            if (queue.GetArrayLength()!=1 || queue[0].ValueKind!=JsonValueKind.Object ||
+                !queue[0].TryGetProperty("id",out var request) || request.ValueKind!=JsonValueKind.String) return false;
+            string? id=request.GetString();
+            if (id is not { Length:>0 and <=64 } || id.Any(c=>!char.IsAsciiLetterOrDigit(c) && c is not '-' and not '_')) return false;
+            using var response=await http.PostAsJsonAsync("api/pairing/pin",new { id,pin,name },token);
+            response.EnsureSuccessStatusCode();
+            var result=await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken:token);
+            return result.TryGetProperty("status",out var status) &&
+                (status.ValueKind==JsonValueKind.True || status.ValueKind==JsonValueKind.String && status.GetString()=="true");
+        }
+        return false;
+    }
+
+    private async Task<JsonElement> ReadAsync(string path,CancellationToken token) =>
+        await http.GetFromJsonAsync<JsonElement>(path,token);
+
+    public void Dispose()
+    {
+        http.Dispose();
+        process.Dispose();
+    }
+}
+
+/// <summary>Closing CampusLink, including an unexpected exit, terminates its own streaming children.</summary>
+internal sealed class ManagedDesktopProcess : IDisposable
+{
+    private readonly SafeFileHandle job;
+    internal Process Process { get; }
+    private ManagedDesktopProcess(SafeFileHandle job,Process process) { this.job=job; Process=process; }
+
+    internal static ManagedDesktopProcess Start(ProcessStartInfo command)
+    {
+        SafeFileHandle handle=CreateJobObject(IntPtr.Zero,null);
+        Process? process=null;
+        try
+        {
+            if (handle.IsInvalid) throw new Win32Exception();
+            var limits=new ExtendedLimits {Basic=new() {Flags=0x2000}}; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            if (!SetInformationJobObject(handle,9,ref limits,(uint)Marshal.SizeOf<ExtendedLimits>())) throw new Win32Exception();
+            process=Process.Start(command) ?? throw new IOException("无法启动内置串流程序。");
+            if (!AssignProcessToJobObject(handle,process.SafeHandle)) throw new Win32Exception();
+            return new(handle,process);
+        }
+        catch
+        {
+            handle.Dispose();
+            if (process is not null)
+            {
+                try { if (!process.HasExited) process.Kill(); }
+                catch (InvalidOperationException) when (process.HasExited) { }
+                finally { process.Dispose(); }
+            }
+            throw;
+        }
+    }
+
+    public void Dispose()
+    {
+        job.Dispose();
+        Process.Dispose();
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BasicLimits
+    {
+        public long ProcessTime,JobTime;
+        public uint Flags;
+        public nuint MinimumWorkingSet,MaximumWorkingSet;
+        public uint ProcessLimit;
+        public nuint Affinity;
+        public uint Priority,Scheduling;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ExtendedLimits
+    {
+        public BasicLimits Basic;
+        public ulong ReadOps,WriteOps,OtherOps,ReadBytes,WriteBytes,OtherBytes;
+        public nuint ProcessMemory,JobMemory,PeakProcessMemory,PeakJobMemory;
+    }
+
+    [DllImport("kernel32",CharSet=CharSet.Unicode,SetLastError=true)]
+    private static extern SafeFileHandle CreateJobObject(IntPtr attributes,string? name);
+    [DllImport("kernel32",SetLastError=true)]
+    private static extern bool SetInformationJobObject(SafeFileHandle handle,int info,ref ExtendedLimits limits,uint size);
+    [DllImport("kernel32",SetLastError=true)]
+    private static extern bool AssignProcessToJobObject(SafeFileHandle job,SafeProcessHandle process);
+}
