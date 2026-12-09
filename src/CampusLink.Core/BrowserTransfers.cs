@@ -56,14 +56,14 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
     public BrowserClipboard? Clipboard => current?.Clipboard;
     public DesktopTransport? Desktop => current?.Desktop;
     public object? Connection => current is { Peer: var p } link && p != Guid.Empty ? link : null;
-    public CancellationToken ConnectionClosed => current?.Rtc.Closed ?? new CancellationToken(true);
+    public CancellationToken ConnectionClosed => current?.Transport.Closed ?? new CancellationToken(true);
     public bool SupportsPaths => current?.Paths == true;
     public bool SupportsKnownDevices => current?.KnownDevices==true;
 
     public async Task<KnownDevice?> ExchangeDeviceAsync(KnownDevice local,CancellationToken token)
     {
         if (current is not {KnownDevices:true} link || !local.IsValid()) return null;
-        using var linked=CancellationTokenSource.CreateLinkedTokenSource(token,link.Rtc.Closed);
+        using var linked=CancellationTokenSource.CreateLinkedTokenSource(token,link.Transport.Closed);
         Send(link,new {type="known-device",device=local});
         return await link.Device.Task.WaitAsync(TimeSpan.FromSeconds(5),linked.Token).ConfigureAwait(false);
     }
@@ -91,16 +91,16 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
             try
             {
                 Send(link,new {type="known-goodbye"});
-                await link.Goodbye.Task.WaitAsync(TimeSpan.FromSeconds(1),link.Rtc.Closed).ConfigureAwait(false);
+                await link.Goodbye.Task.WaitAsync(TimeSpan.FromSeconds(1),link.Transport.Closed).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is TimeoutException or IOException or OperationCanceledException or ObjectDisposedException) { }
         }
-        link.Rtc.Dispose();
+        link.Transport.Dispose();
     }
 
-    private sealed class Link(BrowserRtc rtc)
+    private sealed class Link(IWorkspaceTransport transport)
     {
-        public BrowserRtc Rtc { get; } = rtc;
+        public IWorkspaceTransport Transport { get; } = transport;
         public Guid Peer;
         public BrowserClipboard? Clipboard;
         public DesktopTransport? Desktop;
@@ -120,19 +120,22 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
         public volatile IOException? Error;
     }
 
-    public async Task AttachAsync(BrowserRtc rtc,CancellationToken token,TimeSpan? timeout=null)
+    public Task AttachAsync(BrowserRtc rtc,CancellationToken token,TimeSpan? timeout=null) =>
+        AttachAsync((IWorkspaceTransport)rtc,token,timeout);
+
+    internal async Task AttachAsync(IWorkspaceTransport transport,CancellationToken token,TimeSpan? timeout=null)
     {
-        await rtc.WaitOpenAsync(token,timeout).ConfigureAwait(false);
+        await transport.WaitOpenAsync(token,timeout).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
-        var link = new Link(rtc);
+        var link = new Link(transport);
         if (Interlocked.CompareExchange(ref current,link,null) is not null) throw new InvalidOperationException("已有跨平台连接。");
         _ = ReceiveAsync(link);
         try
         {
-            Send(link,new {type="hello",version=1,session,clipboard=clipboardEnabled ? 1 : 0,desktopClipboard=rtc.Desktop is not null && (clipboardEnabled || desktopClipboardOnly) ? 1 : 0,paths=workspace is not null,transferControl=1,desktop=rtc.Desktop is null ? 0 : 1,desktopText=rtc.Desktop is not null,desktopVideo=(byte)(rtc.Desktop?.LocalVideo ?? DesktopVideoFormats.None),desktopChallenge=rtc.Desktop?.LocalChallenge,knownDevices=rememberDevices?1:0,knownReconnect=rememberDevices?1:0});
+            Send(link,new {type="hello",version=1,session,clipboard=clipboardEnabled ? 1 : 0,desktopClipboard=transport.Desktop is not null && (clipboardEnabled || desktopClipboardOnly) ? 1 : 0,paths=workspace is not null,transferControl=1,desktop=transport.Desktop is null ? 0 : 1,desktopText=transport.Desktop is not null,desktopVideo=(byte)(transport.Desktop?.LocalVideo ?? DesktopVideoFormats.None),desktopChallenge=transport.Desktop?.LocalChallenge,knownDevices=rememberDevices?1:0,knownReconnect=rememberDevices?1:0});
             await link.Hello.Task.WaitAsync(TimeSpan.FromSeconds(8),token).ConfigureAwait(false);
         }
-        catch { rtc.Dispose(); throw; }
+        catch { transport.Dispose(); throw; }
     }
 
     public static bool IsLargeClipboard(string kind) => kind is "clipboard-text" or "clipboard-image";
@@ -172,7 +175,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
         if (link is null || link.Peer != item.Peer) throw new IOException("请用原工作台重新配对，再继续传输。");
         if (NeedsConsent(item.Size,item.Group) && (!link.Controls || item.Group is not null && !link.Paths))
             throw new IOException("对方版本不支持大内容接收确认，请先更新。");
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(token,pause,link.Rtc.Closed);
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(token,pause,link.Transport.Closed);
         var ct = cts.Token;
         var sending = new Sending(item.Id);
         if (Interlocked.CompareExchange(ref link.Sending,sending,null) is not null) throw new IOException("请等待上一项完成。");
@@ -199,7 +202,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
                     int count = (int)Math.Min(Chunk,checkpoint-offset);
                     await input.ReadExactlyAsync(buffer.AsMemory(0,count),ct).ConfigureAwait(false);
                     Check();
-                    link.Rtc.Send(buffer.AsSpan(0,count));
+                    link.Transport.Send(buffer.AsSpan(0,count));
                     offset += count;
                 }
                 if (await Step("ack",new {type="checkpoint",item.Id,count=offset}).ConfigureAwait(false) != offset)
@@ -209,12 +212,12 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
             SentStage?.Invoke(item,"checking");
             await Step("done",new {type="finish",item.Id}).ConfigureAwait(false);
         }
-        catch (Exception) when (token.IsCancellationRequested && !link.Rtc.Closed.IsCancellationRequested)
+        catch (Exception) when (token.IsCancellationRequested && !link.Transport.Closed.IsCancellationRequested)
         {
             if (offered || retry) TrySend(link,new {type="cancel",item.Id});
             throw new BrowserTransferStopped("canceled","已取消发送。");
         }
-        catch (Exception) when (pause.IsCancellationRequested && !link.Rtc.Closed.IsCancellationRequested)
+        catch (Exception) when (pause.IsCancellationRequested && !link.Transport.Closed.IsCancellationRequested)
         {
             if (offered || retry) TrySend(link,new {type=link.Controls ? "pause" : "interrupt",item.Id});
             throw new BrowserTransferStopped("paused","已暂停发送。");
@@ -314,7 +317,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
     {
         try
         {
-            await foreach (var frame in link.Rtc.ReadAsync(CancellationToken.None).ConfigureAwait(false))
+            await foreach (var frame in link.Transport.ReadAsync(CancellationToken.None).ConfigureAwait(false))
             {
                 await gate.WaitAsync().ConfigureAwait(false);
                 try
@@ -355,7 +358,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
             {
                 gate.Release();
                 link.Hello.TrySetException(new IOException("跨平台连接已断开。"));
-                link.Rtc.Dispose();
+                link.Transport.Dispose();
             }
         }
     }
@@ -371,13 +374,13 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
             if (type != "hello" || Number(obj,"version") != 1 || !Guid.TryParseExact(Value(obj,"session"),"D",out var other) ||
                 other == Guid.Empty || other == session) throw new IOException("对方协议不兼容。");
             link.Paths = obj.TryGetProperty("paths",out var paths) && paths.ValueKind == JsonValueKind.True;
-            if (Number(obj,"desktop") == 1 && link.Rtc.Desktop is { } desktop)
+            if (Number(obj,"desktop") == 1 && link.Transport.Desktop is { } desktop)
             {
                 desktop.RemoteVideo=(DesktopVideoFormats)(Number(obj,"desktopVideo")&3);
                 desktop.SupportsTextInput = obj.TryGetProperty("desktopText",out var textInput) && textInput.ValueKind==JsonValueKind.True;
                 if (Guid.TryParseExact(Value(obj,"desktopChallenge"),"D",out var challenge)) desktop.RemoteChallenge=challenge;
                 link.Desktop = desktop;
-                link.Rtc.StartDesktop();
+                link.Transport.StartDesktop();
             }
             link.KnownDevices=rememberDevices && Number(obj,"knownDevices")==1;
             link.KnownReconnect=link.KnownDevices && Number(obj,"knownReconnect")==1;
@@ -388,7 +391,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
                 Number(obj,"desktopClipboard") == 1;
             if (manualClipboard || desktopClipboard)
             {
-                link.Clipboard = new(session, other, message => Send(link,message), bytes => link.Rtc.Send(bytes),
+                link.Clipboard = new(session, other, message => Send(link,message), bytes => link.Transport.Send(bytes),
                     manualClipboard, desktopClipboard);
                 link.Clipboard.Changed += () => _ = InvalidateClipboardAsync(link);
             }
@@ -672,9 +675,9 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
     private static string? Value(JsonElement o,string field) => o.TryGetProperty(field,out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
     private static long Number(JsonElement o,string field) => o.TryGetProperty(field,out var p) && p.ValueKind == JsonValueKind.Number &&
         p.TryGetInt64(out var n) ? n : -1L;
-    private static void Send(Link link,object data) => link.Rtc.Send(JsonSerializer.Serialize(data,Json));
+    private static void Send(Link link,object data) => link.Transport.Send(JsonSerializer.Serialize(data,Json));
     private static void TrySend(Link link,object data) { try { Send(link,data); } catch (Exception e) when (e is IOException or InvalidOperationException) { } }
-    public void Disconnect() => current?.Rtc.Dispose();
+    public void Disconnect() => current?.Transport.Dispose();
 
     public void Dispose()
     {

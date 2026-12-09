@@ -43,7 +43,7 @@ public partial class FirstRunGuide : UserControl
         StepTitle.Text = StepsLabel[step];
         StepIntro.Text = step switch
         {
-            0 => "检测公网直连和在线配对服务。同一 Wi-Fi 或热点下的附近配对不需要公网。",
+            0 => "检测公网直连和在线配对服务。用蓝牙或局域网进行附近配对不需要公网。",
             1 => "在手机或另一台电脑上打开 CampusLink，选择一端发起。",
             2 => "把文件拖到工作台或小组件。拖入后先保存在本机，连接时自动共享。",
             _ => "现在就选好；之后可在设置中更改。"
@@ -106,7 +106,7 @@ public partial class FirstRunGuide : UserControl
         lead.Child = body;
         body.Children.Add(Copy(route ? "扫码或输入配对码" : "在同一网络下离线配对", 17, "Accent", true));
         var explanation = Copy(route ? "发起方出示二维码或分享 8 位配对码，另一端扫码或粘贴。发起方核对名称后允许连接。" :
-            "两台 Windows 电脑可在同一 Wi-Fi 或热点上使用「附近配对」。手机网页仍可通过离线链接交换邀请和应答。",
+            "两台 Windows 电脑可通过蓝牙或局域网使用「附近配对」。手机网页仍可通过离线链接交换邀请和应答。",
             13, "Ink");
         explanation.Margin = new(0, 5, 0, 0);
         body.Children.Add(explanation);

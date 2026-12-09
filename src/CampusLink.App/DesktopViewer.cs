@@ -25,7 +25,7 @@ internal sealed class DesktopViewer : Window
     private readonly StackPanel signal = new() { Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Center,Background=Brushes.Transparent };
     private readonly Border[] signalBars = new Border[4];
     private readonly Border fileDock;
-    private readonly Button exitFullscreen;
+    private readonly Border fullscreenChrome;
     private readonly Button fileUp, takeFile;
     private readonly ListBox targetFiles = new() { BorderThickness=new(0) };
     private readonly Action<string> listFiles, getFile;
@@ -209,21 +209,24 @@ internal sealed class DesktopViewer : Window
         viewport.Children.Add(hud);
         root.Children.Add(viewport);
         RenderHud();
-        exitFullscreen=new Button
-        {
-            Content="退出全屏",Padding=new(10,0,10,0),Foreground=Brushes.WhiteSmoke,Background=hud.Background,
-            BorderBrush=Brushes.Transparent,ToolTip="退出全屏（Esc）",Margin=new(12),
-            HorizontalAlignment=HorizontalAlignment.Right,VerticalAlignment=VerticalAlignment.Top,
-            Visibility=Visibility.Collapsed
-        };
-        Glyph.SetIcon(exitFullscreen,"restore");
+        var minimizeFullscreen=FullscreenButton("minimize","最小化");
+        minimizeFullscreen.Command=SystemCommands.MinimizeWindowCommand;
+        var exitFullscreen=FullscreenButton("maximize","退出全屏","退出全屏（Esc）");
         exitFullscreen.Click+=(_,_) =>
         {
             ToggleFullscreen();
             more.Focus();
         };
-        viewport.Children.Add(exitFullscreen);
-        Content = root;
+        var closeFullscreen=FullscreenButton("close","关闭远程桌面");
+        closeFullscreen.Command=SystemCommands.CloseWindowCommand;
+        fullscreenChrome=new Border
+        {
+            Child=new StackPanel { Orientation=Orientation.Horizontal,Children={minimizeFullscreen,exitFullscreen,closeFullscreen} },
+            Background=hud.Background,CornerRadius=hud.CornerRadius,Padding=new(2),Margin=new(10),
+            HorizontalAlignment=HorizontalAlignment.Right,VerticalAlignment=VerticalAlignment.Top,
+            Visibility=Visibility.Collapsed
+        };
+        Content = new Grid { Children={root,fullscreenChrome} };
         AutomationProperties.SetName(stage,"远程屏幕");
         RenderOptions.SetBitmapScalingMode(image,BitmapScalingMode.HighQuality);
 
@@ -363,6 +366,18 @@ internal sealed class DesktopViewer : Window
         item.Click+=(_,_)=>action();
         menu.Items.Add(item);
         return item;
+    }
+
+    private static Button FullscreenButton(string icon,string name,string? tooltip=null)
+    {
+        var button=new Button
+        {
+            Content=new Glyph { Kind=icon,Width=14,Height=14 },Width=34,Height=30,MinHeight=0,Padding=new(0),
+            HorizontalContentAlignment=HorizontalAlignment.Center,Foreground=Brushes.WhiteSmoke,
+            Background=Brushes.Transparent,BorderBrush=Brushes.Transparent,ToolTip=tooltip ?? name
+        };
+        AutomationProperties.SetName(button,name);
+        return button;
     }
 
     private void UpdateFrameRate(double? fps)
@@ -601,7 +616,9 @@ internal sealed class DesktopViewer : Window
             WindowState=prior;
         }
         fullscreen=!fullscreen;
-        exitFullscreen.Visibility=fullscreen ? Visibility.Visible : Visibility.Collapsed;
+        fullscreenChrome.Visibility=fullscreen ? Visibility.Visible : Visibility.Collapsed;
+        // Leave room for the overlaid controls even when the file pane is open.
+        fileDock.Padding=fullscreen ? new(0,36,0,0) : new(0);
         full.Header=fullscreen ? "退出全屏" : "全屏";
         if (control) stage.Focus();
     }

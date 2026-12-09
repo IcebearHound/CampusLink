@@ -186,6 +186,10 @@ internal static partial class Program
                 throw new IOException("Approved view-only desktop session did not auto-bind the clipboard.");
             var sharing=await WaitWindow("正在共享 · CampusLink",token);
             await CheckCompact(sharing,preview is null ? null : Path.ChangeExtension(preview,".sharing.png"));
+            if (!Elements<TextBlock>(sharing).Where(t=>t.IsVisible).Select(t=>t.Text).SequenceEqual(new[] { "实验室电脑" }))
+                throw new IOException("The sharing strip must show just the remote device name alongside its icons.");
+            foreach (var name in new[] { "最小化到任务栏","收起为小图标","结束共享" })
+                CheckSharingHit(sharing,FindNamedButton(sharing,name));
             double right=sharing.Left+sharing.ActualWidth, top=sharing.Top, fullWidth=sharing.ActualWidth;
             var sharingHandle=new WindowInteropHelper(sharing).Handle;
             if (Math.Abs(right-(SystemParameters.WorkArea.Right-16))>1 || Math.Abs(top-(SystemParameters.WorkArea.Top+40))>1)
@@ -197,10 +201,7 @@ internal static partial class Program
                 sharing.WindowState!=WindowState.Normal || !sharing.ShowInTaskbar || !sharing.Topmost ||
                 new WindowInteropHelper(sharing).Handle!=sharingHandle)
                 throw new IOException($"The sharing icon did not stay visible in place: {sharing.ActualWidth} × {sharing.ActualHeight}, at {sharing.Left}, {sharing.Top} (desired width {sharing.Width}).");
-            var iconCenter=sharing.PointToScreen(new Point(sharing.ActualWidth/2,sharing.ActualHeight/2));
-            var screenPoint=(nint)((ushort)(int)iconCenter.X | (ushort)(int)iconCenter.Y << 16);
-            if (SendMessage(sharingHandle,0x84,0,screenPoint)!=1) // WM_NCHITTEST / HTCLIENT
-                throw new IOException("Window chrome intercepted clicks on the sharing icon.");
+            CheckSharingHit(sharing,FindNamedButton(sharing,"正在共享屏幕，展开共享提示"));
             if (preview is not null) await SaveWindow(sharing,Path.ChangeExtension(preview,".sharing-icon.png"));
             var animation=((Grid)fixture.Content).Children.OfType<Border>().Last();
             int samples=0;
@@ -264,8 +265,13 @@ internal static partial class Program
             InvokeButton(sharing,"正在共享屏幕，展开共享提示");
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             if (Math.Abs(sharing.ActualWidth-fullWidth)>1 || Math.Abs(sharing.Left+sharing.ActualWidth-right)>1 ||
-                Math.Abs(sharing.Top-top)>1 || !Elements<Button>(sharing).Any(b=>b.IsVisible && Equals(b.Content,"结束共享")))
+                Math.Abs(sharing.Top-top)>1)
                 throw new IOException($"The sharing panel did not restore its position and stop action: {sharing.ActualWidth} × {sharing.ActualHeight} at {sharing.Left}, {sharing.Top}, expected {fullWidth} wide and right edge {right}.");
+            InvokeButton(sharing,"最小化到任务栏");
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            if (sharing.WindowState!=WindowState.Minimized)
+                throw new IOException("The sharing strip's taskbar button did not minimize the window.");
+            sharing.WindowState=WindowState.Normal;
             await MinimizeFromClose(sharing);
             bool receivedPulse=false;
             while (!receivedPulse || !confirmedLatencyProbe)
@@ -280,7 +286,7 @@ internal static partial class Program
             if (!localClipboard.Active || !peerClipboard.Active)
                 throw new IOException("Minimizing the sharing status broke clipboard binding.");
             sharing.WindowState=WindowState.Normal;
-            Click(sharing,"结束共享");
+            InvokeButton(sharing,"结束共享");
             while (peerClipboard.Active) await Task.Delay(15,token);
             if (localClipboard.Active) throw new IOException("Clipboard remained active after ending desktop sharing.");
             peerClipboard.SetDesktopSession(null);
@@ -289,7 +295,7 @@ internal static partial class Program
                 var message=await Next();
                 if (DesktopProtocol.TryRead(message,out var m,out var s) && m==DesktopMessage.End && s==id) break;
             }
-            Console.WriteLine("PASS sharing panel inset, collapse to icon, live capture, expand, minimize and stop");
+            Console.WriteLine("PASS one-line sharing strip, icon hit testing, collapse with live capture, expand, minimize and stop");
 
             if (statusOnly)
             {
@@ -490,7 +496,7 @@ internal static partial class Program
                     await Task.Delay(15,token);
                 if (!input.Text.EndsWith(composed,StringComparison.Ordinal))
                     throw new IOException("Authorized Unicode text did not reach the host's focused test window.");
-                Click(await WaitWindow("正在共享 · CampusLink",token),"结束共享");
+                InvokeButton(await WaitWindow("正在共享 · CampusLink",token),"结束共享");
                 Console.WriteLine("PASS explicit consent, actual Windows keyboard and Chinese Unicode input (including a supplementary character)");
                 while (true)
                 {
@@ -586,7 +592,7 @@ internal static partial class Program
     }
 
     private static void Click(Window window,string caption) =>
-        Elements<Button>(window).Single(b=>(string)b.Content==caption).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Elements<Button>(window).Single(b=>Equals(b.Content,caption)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
 
     private static async Task ClickViewerMenu(Window viewer,string caption)
     {
@@ -608,8 +614,20 @@ internal static partial class Program
 
     private static void InvokeButton(Window window,string name)
     {
-        var button=Elements<Button>(window).Single(b=>b.IsVisible && AutomationProperties.GetName(b)==name);
+        var button=FindNamedButton(window,name);
         ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)).Invoke();
+    }
+
+    private static Button FindNamedButton(Window window,string name) =>
+        Elements<Button>(window).Single(b=>b.IsVisible && AutomationProperties.GetName(b)==name);
+
+    private static void CheckSharingHit(Window window,Button button)
+    {
+        var center=button.PointToScreen(new Point(button.ActualWidth/2,button.ActualHeight/2));
+        var screenPoint=(nint)((ushort)(int)center.X | (ushort)(int)center.Y << 16);
+        var hit=SendMessage(new WindowInteropHelper(window).Handle,0x84,0,screenPoint); // WM_NCHITTEST / HTCLIENT
+        if (hit!=1)
+            throw new IOException($"Window chrome intercepted clicks on {AutomationProperties.GetName(button)} at {center} (hit {hit}).");
     }
 
     private static async Task MinimizeFromClose(Window window)
@@ -623,9 +641,9 @@ internal static partial class Program
     private static async Task CheckCompact(Window window,string? preview)
     {
         await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
-        // The viewer has the shared popup title bar; the hosting status is intentionally smaller.
-        int maxHeight=window is DesktopViewer ? 160 : 120;
-        if (window.ActualWidth>370 || window.ActualHeight>maxHeight)
+        // The viewer has a title bar; the sharing strip must stay one row.
+        var (maxWidth,maxHeight)=window is DesktopViewer ? (370,160) : (234,45);
+        if (window.ActualWidth>maxWidth || window.ActualHeight>maxHeight)
             throw new IOException($"Remote status is too large: {window.ActualWidth} × {window.ActualHeight}.");
         if (preview is not null) await SaveWindow(window,preview);
     }

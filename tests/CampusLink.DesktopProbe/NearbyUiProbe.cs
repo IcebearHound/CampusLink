@@ -40,6 +40,11 @@ internal static class NearbyUiProbe
     private static async Task Exercise(string? output,CancellationToken token)
     {
         var root=Directory.CreateTempSubdirectory("campuslink-nearby-ui-");
+        var route=new NearbyBluetooth.Route(0xdeadbeef1122,987654);
+        var packet=NearbyBluetooth.Encode(route);
+        Check(packet.Length==26 && NearbyBluetooth.Decode(packet)==route && NearbyBluetooth.Decode(packet[..^1]) is null &&
+            NearbyBluetooth.Decode(NearbyBluetooth.Encode(route with {Address=0})) is null,
+            "Bluetooth advert carries a Classic route and invitation tag within the legacy BLE payload limit");
         var profile=new Profile(root.FullName);
         profile.Settings.ShowWorkspaceInThisPc=false;
         var main=new MainWindow(new RelayState(profile),new Uri("http://127.0.0.1:1/"));
@@ -68,12 +73,15 @@ internal static class NearbyUiProbe
             Click(main,"附近配对");
             var options=await Dialog("让对方找到我");
             if (!Buttons(options).Any(b=>Name(b)=="改用离线链接")) throw new IOException("Missing offline-link fallback.");
+            Check(Find<TextBlock>(options).Any(t=>t.Text.Contains("不要求两台电脑连接同一 Wi-Fi")),
+                "nearby entry explains independent Bluetooth pairing");
             await Capture(options,"nearby-options.png");
 
             Click(options,"让对方找到我");
             var advertise=await ByText("等待附近的电脑");
             await Task.Delay(1250,token);
-            var radioStatus=await WaitForText(advertise,t=>t.StartsWith("局域网和蓝牙发现") || t.StartsWith("正在局域网广播"));
+            var radioStatus=await WaitForText(advertise,t=>t.StartsWith("局域网和蓝牙发现") ||
+                t.StartsWith("正在局域网广播") || t.StartsWith("正在通过蓝牙等待连接"));
             Check(Find<TextBlock>(advertise).Any(t=>t.Text.Length==6 && t.Text.All(char.IsAsciiDigit)),
                 "advertising UI displays a temporary device number");
             await Capture(advertise,"nearby-visible.png");
@@ -94,6 +102,27 @@ internal static class NearbyUiProbe
             try { await NearbyDiscovery.ScanAsync(NearbySubnet.Available(),_=>{},check.Token); }
             catch(OperationCanceledException) when(check.IsCancellationRequested) { }
             Check(!main.DeviceConnected,"offline onboarding, nearby entry, broadcast and scan cancellation, and link fallback");
+
+            using var pending=CancellationTokenSource.CreateLinkedTokenSource(token);
+            Window? verification=null;
+            bool? preferLan=null;
+            var confirm=BrowserWorkspace.ShowNearbyVerification(main.Requests,"0123 4567",true,
+                value=>preferLan=value,pending.Token,window=>verification=window);
+            var popup=verification ?? throw new IOException("Bluetooth verification dialog did not open.");
+            await Capture(popup,"nearby-confirm-bluetooth.png");
+            var preference=Find<CheckBox>(popup).Single();
+            Check(popup.ShowInTaskbar && main.Requests.Contains(popup) && preference.IsChecked==true,
+                "Bluetooth verification opens an independent request with LAN preference enabled");
+            preference.IsChecked=false;
+            Click(popup,"一致，允许连接");
+            Check(await confirm && preferLan==false && !preference.IsEnabled,
+                "Bluetooth-only preference is captured when approving the code");
+            popup.Close();
+            Check(popup.WindowState==WindowState.Minimized && main.Requests.Contains(popup),
+                "an approved code remains accessible while the other device decides");
+            pending.Cancel();
+            popup.Close();
+            Check(!main.Requests.Contains(popup),"the request is removed after the pairing handshake");
         }
         finally
         {

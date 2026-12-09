@@ -409,8 +409,9 @@ internal sealed partial class RemoteDesktop : IDisposable
         if (session!=s || s.Phase!=Phase.Approval) return;
         if (!DesktopInputTarget.IsInteractiveDesktop()) { End(s,"当前桌面不可共享。",decline:true); return; }
         var approval=s.Window;
-        const double panelWidth=334;
+        const double panelWidth=232, iconSize=44;
         var window=s.Window=NewHostWindow("正在共享 · CampusLink",panelWidth);
+        window.SetResourceReference(FrameworkElement.StyleProperty,"SharingStatusWindow");
         window.WindowStartupLocation=WindowStartupLocation.Manual;
         window.ShowActivated=false;
         window.ShowInTaskbar=true;
@@ -440,34 +441,41 @@ internal sealed partial class RemoteDesktop : IDisposable
             });
             s.Input=new DesktopInputTarget(monitor.Bounds);
         }
-        var body=new DockPanel();
-        var collapse=new Button { Width=34,Padding=new(0),Margin=new(8,0,0,0),VerticalAlignment=VerticalAlignment.Center,
-            ToolTip="收起为小图标" };
-        Glyph.SetIcon(collapse,"widget");
-        AutomationProperties.SetName(collapse,"收起为小图标");
-        DockPanel.SetDock(collapse,Dock.Right);
-        body.Children.Add(collapse);
-        var stop=ActionButton(body,"结束共享",()=>End(s),primary:true);
-        DockPanel.SetDock(stop,Dock.Right);
-        stop.VerticalAlignment=VerticalAlignment.Center;
-        var info=new StackPanel { VerticalAlignment=VerticalAlignment.Center };
-        info.Children.Add(new TextBlock { Text=(allow ? "键鼠已授权" : "仅观看")+" · "+s.Peer.Name,
-            FontWeight=FontWeights.SemiBold,TextTrimming=TextTrimming.CharacterEllipsis,ToolTip=s.Peer.Name });
-        if (shortcut is not null)
-        {
-            var hint=new TextBlock { Text=shortcut+" 停止共享" };
-            hint.SetResourceReference(FrameworkElement.StyleProperty,"Low");
-            info.Children.Add(hint);
-        }
+        string status="正在共享屏幕 · "+(allow ? "键鼠已授权" : "仅观看");
+        string details=status+"\n对方："+s.Peer.Name;
         if (clipboard && s.Peer.Clipboard is not null && s.AutomaticMailbox is null)
-        {
-            var hint=new TextBlock { Text="剪贴板默认随会话同步",ToolTip="可在工作台的「剪贴板」中解除绑定。" };
-            hint.SetResourceReference(FrameworkElement.StyleProperty,"Low");
-            info.Children.Add(hint);
-        }
+            details+="\n剪贴板默认随会话同步";
+        var tile=new Border { Width=28,Height=28,Margin=new(0,0,8,0),VerticalAlignment=VerticalAlignment.Center,
+            Child=new Glyph { Kind="monitor",Width=16,Height=16 },ToolTip=details };
+        tile.SetResourceReference(FrameworkElement.StyleProperty,"IconTile");
+        var info=new TextBlock { Text=s.Peer.Name,FontSize=13,FontWeight=FontWeights.SemiBold,TextTrimming=TextTrimming.CharacterEllipsis,
+            VerticalAlignment=VerticalAlignment.Center,Margin=new(0,0,6,0),Background=Brushes.Transparent,ToolTip=details };
+        AutomationProperties.SetName(info,status+"，对方："+s.Peer.Name);
+        info.MouseLeftButtonDown+=(_,e)=> { e.Handled=true; window.DragMove(); };
+        var minimize=StatusButton("最小化到任务栏","minimize");
+        minimize.Click+=(_,_)=>window.WindowState=WindowState.Minimized;
+        var collapse=StatusButton("收起为小图标","widget");
+        var stop=StatusButton("结束共享");
+        var stopMark=new Border { Width=10,Height=10,CornerRadius=new(2),IsHitTestVisible=false };
+        stopMark.SetResourceReference(Border.BackgroundProperty,"Warn");
+        stop.Content=stopMark;
+        stop.SetResourceReference(Control.BackgroundProperty,"WarnFill");
+        if (shortcut is not null) stop.ToolTip="结束共享 · "+shortcut;
+        stop.Click+=(_,_)=>End(s);
+
+        var actions=new StackPanel { Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Center };
+        actions.Children.Add(minimize);
+        actions.Children.Add(collapse);
+        actions.Children.Add(stop);
+        DockPanel.SetDock(actions,Dock.Right);
+        var body=new DockPanel();
+        body.Children.Add(actions);
+        body.Children.Add(tile);
         body.Children.Add(info);
-        var panel=new Border { Width=panelWidth-2,Padding=new(18,4,14,12),Child=body }; // Excludes the popup's border.
-        const double iconSize=44;
+        var panel=new Border { Width=panelWidth,Height=iconSize,Padding=new(7,0,6,0),CornerRadius=new(8),
+            BorderThickness=new(1),Child=body };
+        panel.SetResourceReference(Border.BackgroundProperty,"Panel");
+        panel.SetResourceReference(Border.BorderBrushProperty,"Line");
         var icon=new Button { Width=iconSize,Height=iconSize,Padding=new(0),ToolTip="正在共享屏幕 · 点击展开" };
         icon.SetResourceReference(FrameworkElement.StyleProperty,"Primary");
         Glyph.SetIcon(icon,"monitor");
@@ -479,11 +487,12 @@ internal sealed partial class RemoteDesktop : IDisposable
         {
             double width=compact ? iconSize : panelWidth;
             double right=window.Left+(compact ? panelWidth : iconSize);
-            window.SetResourceReference(FrameworkElement.StyleProperty,compact ? "SharingIconWindow" : "PopupWindow");
+            window.SetResourceReference(Control.BackgroundProperty,compact ? "Accent" : "Line");
             window.Content=compact ? icon : panel;
             window.Left=right-width;
             (compact ? icon : collapse).Focus();
         }
+        window.SetResourceReference(Control.BackgroundProperty,"Line");
         window.ClearValue(FrameworkElement.WidthProperty);
         window.SizeToContent=SizeToContent.WidthAndHeight;
         window.Content=panel;
@@ -514,6 +523,15 @@ internal sealed partial class RemoteDesktop : IDisposable
         }
         var area=monitor.Bounds;
         _=CaptureAsync(s,area,ct);
+    }
+
+    private static Button StatusButton(string label,string? glyph=null)
+    {
+        var button=new Button { Width=29,Height=30,MinHeight=0,Padding=new(0),Margin=new(2,0,0,0),ToolTip=label };
+        button.SetResourceReference(FrameworkElement.StyleProperty,"Chrome");
+        if (glyph is not null) Glyph.SetIcon(button,glyph);
+        AutomationProperties.SetName(button,label);
+        return button;
     }
 
     private async Task CaptureAsync(Session s,System.Drawing.Rectangle area,CancellationToken ct)

@@ -1,4 +1,5 @@
 using System;
+using System.ComponentModel;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -12,6 +13,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using CampusLink.App;
 using CampusLink.Core;
+using CampusLink.UI;
 using Forms = System.Windows.Forms;
 
 internal static partial class Program
@@ -40,11 +42,13 @@ internal static partial class Program
             var display=Forms.Screen.FromHandle(hwnd);
             var stage=Elements<Border>(viewer).Single(b=>AutomationProperties.GetName(b)=="远程屏幕");
             var more=Elements<Button>(viewer).Single(b=>Equals(b.Content,"⋯"));
-            var exit=Elements<Button>(viewer).Single(b=>Equals(b.Content,"退出全屏"));
+            string[] buttonNames=["最小化","退出全屏","关闭远程桌面"];
+            var controls=buttonNames.Select(name=>Elements<Button>(viewer).Single(b=>AutomationProperties.GetName(b)==name)).ToArray();
             var initial=Bounds();
             var caption=stage.PointToScreen(new(stage.ActualWidth/2,-12));
             if (viewer.WindowStyle!=WindowStyle.SingleBorderWindow || viewer.ResizeMode!=ResizeMode.CanResize ||
-                Hit((int)caption.X,(int)caption.Y)!=2 || Hit(initial.Right-2,(initial.Top+initial.Bottom)/2)!=11 || exit.IsVisible)
+                Hit((int)caption.X,(int)caption.Y)!=2 || Hit(initial.Right-2,(initial.Top+initial.Bottom)/2)!=11 ||
+                controls.Any(button=>button.IsVisible))
                 throw new IOException("The active viewer must have a draggable native caption and resizable frame.");
 
             var area=display.WorkingArea;
@@ -62,33 +66,62 @@ internal static partial class Program
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             var screen=display.Bounds;
             var full=Bounds();
+            var fileHeading=Elements<TextBlock>(viewer).Single(t=>t.Text=="目标共享文件");
+            var closeCorner=controls[2].TranslatePoint(new(controls[2].ActualWidth,controls[2].ActualHeight),viewer);
+            var controlPositions=controls.Select(b=>b.TranslatePoint(new(0,0),viewer).X).ToArray();
             if (viewer.WindowState!=WindowState.Maximized || viewer.WindowStyle!=WindowStyle.None ||
-                viewer.ResizeMode!=ResizeMode.NoResize || !exit.IsVisible ||
-                exit.TranslatePoint(new Point(exit.ActualWidth,0),stage).X>stage.ActualWidth ||
+                viewer.ResizeMode!=ResizeMode.NoResize || controls.Any(button=>!button.IsVisible ||
+                    button.Content is not Glyph glyph || glyph.ActualWidth>=16 || glyph.ActualHeight>=16) ||
                 full.Left!=screen.Left || full.Top!=screen.Top || full.Right!=screen.Right || full.Bottom!=screen.Bottom)
-                throw new IOException($"Fullscreen must cover the monitor and offer an exit; got {full}, expected {screen}.");
+                throw new IOException($"Fullscreen must cover the monitor and show compact window controls; got {full}, expected {screen}.");
+            if (viewer.ActualWidth-closeCorner.X is <0 or >24 ||
+                closeCorner.Y>fileHeading.TranslatePoint(new(0,0),viewer).Y ||
+                !(controlPositions[0]<controlPositions[1] && controlPositions[1]<controlPositions[2]))
+                throw new IOException("The window controls must be ordered −, □, × in the top right, clear of the files pane.");
             if (preview is not null) await SaveWindow(viewer,Path.ChangeExtension(preview,".full.png"));
 
-            exit.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            InvokeButton(viewer,"最小化");
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            if (viewer.WindowState!=WindowState.Minimized || !viewer.ShowInTaskbar)
+                throw new IOException("The fullscreen minimize button did not keep a restorable window.");
+            SendMessage(hwnd,0x0112,0xf120,0); // WM_SYSCOMMAND / SC_RESTORE
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            if (viewer.WindowState!=WindowState.Maximized || Bounds()!=full || controls.Any(b=>!b.IsVisible))
+                throw new IOException("Restoring from the taskbar must resume fullscreen.");
+
+            InvokeButton(viewer,"退出全屏");
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             if (viewer.WindowState!=WindowState.Normal || viewer.ResizeMode!=ResizeMode.CanResize ||
-                exit.IsVisible || Bounds()!=half)
+                controls.Any(b=>b.IsVisible) || Bounds()!=half)
                 throw new IOException($"Leaving fullscreen did not restore the half-screen bounds; got {Bounds()}, expected {half}.");
 
             SendMessage(hwnd,0x0112,0xf030,0); // WM_SYSCOMMAND / SC_MAXIMIZE
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
-            if (viewer.WindowState!=WindowState.Maximized || viewer.WindowStyle!=WindowStyle.SingleBorderWindow || exit.IsVisible)
+            if (viewer.WindowState!=WindowState.Maximized || viewer.WindowStyle!=WindowStyle.SingleBorderWindow || controls.Any(b=>b.IsVisible))
                 throw new IOException("Native maximize must keep the title bar and stay distinct from fullscreen.");
             await ClickViewerMenu(viewer,"全屏");
             await ClickViewerMenu(viewer,"退出全屏");
-            if (viewer.WindowState!=WindowState.Maximized || viewer.WindowStyle!=WindowStyle.SingleBorderWindow || exit.IsVisible)
+            if (viewer.WindowState!=WindowState.Maximized || viewer.WindowStyle!=WindowStyle.SingleBorderWindow || controls.Any(b=>b.IsVisible))
                 throw new IOException("Leaving fullscreen must also restore a previously maximized window.");
             SendMessage(hwnd,0x0112,0xf120,0); // WM_SYSCOMMAND / SC_RESTORE
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             if (viewer.WindowState!=WindowState.Normal || Bounds()!=half)
                 throw new IOException("Native Restore lost the viewer's previous normal bounds.");
 
-            Console.WriteLine("PASS native caption and resize hit testing, half-screen size, fullscreen exit and maximized restore");
+            await ClickViewerMenu(viewer,"全屏");
+            bool closing=false;
+            CancelEventHandler cancel=(_,e)=>closing=e.Cancel=true;
+            viewer.Closing+=cancel;
+            try
+            {
+                InvokeButton(viewer,"关闭远程桌面");
+                await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                if (!closing || !viewer.IsVisible || Bounds()!=full)
+                    throw new IOException("The fullscreen close button must use the cancellable window close path.");
+            }
+            finally { viewer.Closing-=cancel; }
+
+            Console.WriteLine("PASS fullscreen minimize, restore and close controls, native resize and half-screen bounds");
 
             nint Hit(int x,int y) => SendMessage(hwnd,0x0084,0,(nint)((y<<16)|(x&0xffff))); // WM_NCHITTEST
             (int Left,int Top,int Right,int Bottom) Bounds()
