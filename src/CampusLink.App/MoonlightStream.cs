@@ -2,6 +2,9 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32;
 
 namespace CampusLink.App;
 
@@ -80,10 +83,13 @@ internal readonly record struct SunshineTarget(string Host,int Port)
         (IPAddress.IsLoopback(ip) || ip.GetAddressBytes().AsSpan(0,12).IndexOfAnyExcept((byte)0)>=0);
 }
 
-internal enum MoonlightQuality { Stable, Sharp, Smooth, ClientSettings }
+internal enum MoonlightQuality { Stable, Sharp, Smooth, ClientSettings, Adaptive }
 
 internal static class MoonlightStream
 {
+    private const string SettingsOrganization="Moonlight Game Streaming Project";
+    private const string AbrSetting="sunshineabr";
+
     internal static string? FindInstalled() =>
         new[] { Environment.SpecialFolder.ProgramFiles,Environment.SpecialFolder.ProgramFilesX86 }
             .Select(folder=>Environment.GetFolderPath(folder))
@@ -91,9 +97,48 @@ internal static class MoonlightStream
             .Select(folder=>Path.Combine(folder,"Moonlight Game Streaming","Moonlight.exe"))
             .FirstOrDefault(File.Exists);
 
+    internal static bool IsAdaptiveClient(string executable)
+    {
+        try { return FileVersionInfo.GetVersionInfo(executable).ProductName=="Moonlight V+ for PC"; }
+        catch (FileNotFoundException) { return false; }
+        catch (System.ComponentModel.Win32Exception) { return false; }
+    }
+
+    // V+ 6.5.11 negotiates ABR with the host, but has no per-launch CLI switch for it.
+    // Read just the opt-in; leave the user's Moonlight settings and pairing state alone.
+    internal static bool AdaptiveEnabled(string executable)
+    {
+        string folder=Path.GetDirectoryName(executable)!;
+        if (File.Exists(Path.Combine(folder,"portable.dat")))
+        {
+            return Enabled(ReadPortable(Path.Combine(folder,SettingsOrganization,"Moonlight.ini")) ??
+                ReadPortable(Path.Combine(folder,SettingsOrganization+".ini")));
+        }
+        using var app=Registry.CurrentUser.OpenSubKey(@"Software\"+SettingsOrganization+@"\Moonlight");
+        using var organization=Registry.CurrentUser.OpenSubKey(@"Software\"+SettingsOrganization);
+        return Enabled(app?.GetValue(AbrSetting) ?? organization?.GetValue(AbrSetting));
+    }
+
+    private static bool Enabled(object? value) => value is 1 ||
+        value is string text && (text=="1" || text.Equals("true",StringComparison.OrdinalIgnoreCase));
+
+    private static string? ReadPortable(string path)
+    {
+        if (!File.Exists(path)) return null;
+        var value=new StringBuilder(16);
+        return GetPrivateProfileString("General",AbrSetting,null,value,(uint)value.Capacity,path)>0 ? value.ToString() : null;
+    }
+
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode)]
+    private static extern uint GetPrivateProfileString(string section,string key,string? fallback,
+        StringBuilder value,uint capacity,string path);
+
+    internal static ProcessStartInfo OpenClient(string executable) =>
+        new(executable) { UseShellExecute=false,WorkingDirectory=Path.GetDirectoryName(executable)! };
+
     internal static ProcessStartInfo Command(string executable,string address,bool pair,MoonlightQuality quality,bool statistics)
     {
-        var start=new ProcessStartInfo(executable) { UseShellExecute=false,WorkingDirectory=Path.GetDirectoryName(executable)! };
+        var start=OpenClient(executable);
         start.ArgumentList.Add(pair ? "pair" : "stream");
         if (!pair)
         {

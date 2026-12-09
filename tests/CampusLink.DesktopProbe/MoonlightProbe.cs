@@ -63,12 +63,18 @@ internal static class MoonlightProbe
         Check(MoonlightStream.Command(path,target,false,MoonlightQuality.ClientSettings,false).ArgumentList.SequenceEqual(
             new[] { "stream","--absolute-mouse","--no-quit-after","--no-performance-overlay",target,"Desktop" }),
             "Custom mode overrode Moonlight's video settings.");
+        Check(MoonlightStream.Command(path,target,false,MoonlightQuality.Adaptive,true).ArgumentList.SequenceEqual(
+            new[] { "stream","--absolute-mouse","--no-quit-after","--performance-overlay",target,"Desktop" }),
+            "Adaptive mode must preserve the V+ client limits and not invent an ABR launch flag.");
+        CheckAdaptiveSettings();
 
         var window=new MoonlightWindow(null,Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N"))).Window;
         var root=(ScrollViewer)window.Content;
         root.Measure(new Size(525,450));
         root.Arrange(new Rect(0,0,525,450));
         root.UpdateLayout();
+        var mode=Descendants<ComboBox>(root).Single(x=>AutomationProperties.GetName(x)=="串流画质");
+        Check(Equals(mode.SelectedValue,MoonlightQuality.Adaptive),"Adaptive mode is not the default.");
         var start=Descendants<Button>(root).Single(x=>Equals(x.Content,"开始串流"));
         start.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Check(Descendants<TextBlock>(root).Any(x=>x.Text.StartsWith("请输入可路由",StringComparison.Ordinal)),
@@ -93,7 +99,39 @@ internal static class MoonlightProbe
             png.Save(file);
         }
         window.Close();
-        Console.WriteLine("PASS IPv6-only control hop, offline failure, Moonlight argument handoff and required host feedback");
+        Console.WriteLine("PASS IPv6-only control hop, Moonlight handoff, V+ ABR opt-in and default adaptive mode");
+    }
+
+    private static void CheckAdaptiveSettings()
+    {
+        string root=Directory.CreateTempSubdirectory("CampusLink-Moonlight-").FullName;
+        const string organization="Moonlight Game Streaming Project";
+        string portable=Path.Combine(root,"portable.dat");
+        string fallback=Path.Combine(root,organization+".ini");
+        string appDirectory=Path.Combine(root,organization);
+        string ini=Path.Combine(appDirectory,"Moonlight.ini");
+        string client=Path.Combine(root,"Moonlight.exe");
+        try
+        {
+            Directory.CreateDirectory(appDirectory);
+            File.WriteAllText(portable,"");
+            Check(!MoonlightStream.AdaptiveEnabled(client),"A fresh V+ profile treated ABR as enabled.");
+            File.WriteAllText(fallback,"[General]\nsunshineabr=true\n");
+            Check(MoonlightStream.AdaptiveEnabled(client),"The portable organization preference was ignored.");
+            File.WriteAllText(ini,"[General]\nsunshineabr=false\n");
+            Check(!MoonlightStream.AdaptiveEnabled(client),"An explicit ABR opt-out lost to the fallback.");
+            File.WriteAllText(ini,"[General]\nsunshineabr=true\n");
+            Check(MoonlightStream.AdaptiveEnabled(client),"An enabled V+ portable ABR preference was missed.");
+            Check(File.ReadAllText(ini)=="[General]\nsunshineabr=true\n","Detection changed the V+ preference.");
+        }
+        finally
+        {
+            File.Delete(ini);
+            File.Delete(fallback);
+            File.Delete(portable);
+            Directory.Delete(appDirectory);
+            Directory.Delete(root);
+        }
     }
 
     private static System.Collections.Generic.IEnumerable<T> Descendants<T>(DependencyObject item) where T : DependencyObject

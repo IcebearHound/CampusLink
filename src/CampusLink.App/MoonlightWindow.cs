@@ -9,7 +9,7 @@ using Microsoft.Win32;
 namespace CampusLink.App;
 
 internal sealed record MoonlightPreferences(string Address="",string? ClientPath=null,
-    MoonlightQuality Quality=MoonlightQuality.Stable,bool Statistics=true);
+    MoonlightQuality Quality=MoonlightQuality.Adaptive,bool Statistics=true);
 
 internal sealed class MoonlightWindow
 {
@@ -18,14 +18,22 @@ internal sealed class MoonlightWindow
     private readonly CancellationTokenSource lifetime=new();
     private readonly StackPanel form=new();
     private readonly TextBox address=new() { MaxLength=261 };
+    private sealed record Mode(MoonlightQuality Value,string Label);
     private readonly ComboBox quality=new()
     {
-        SelectedIndex=0,
-        ItemsSource=new[] { "稳连 · 1080p / 60 FPS / 15 Mbps","清晰 · 1440p / 60 FPS / 30 Mbps",
-            "高刷 · 1440p / 120 FPS / 50 Mbps","自定义 · 使用 Moonlight 的画质设置" }
+        DisplayMemberPath=nameof(Mode.Label),SelectedValuePath=nameof(Mode.Value),
+        ItemsSource=new Mode[]
+        {
+            new(MoonlightQuality.Adaptive,"自适应码率 · Foundation + V+"),
+            new(MoonlightQuality.Stable,"稳连 · 1080p / 60 FPS / 15 Mbps"),
+            new(MoonlightQuality.Sharp,"清晰 · 1440p / 60 FPS / 30 Mbps"),
+            new(MoonlightQuality.Smooth,"高刷 · 1440p / 120 FPS / 50 Mbps"),
+            new(MoonlightQuality.ClientSettings,"自定义 · 使用 Moonlight 的画质设置")
+        }
     };
     private readonly CheckBox statistics=new() { Content="显示串流统计",Margin=new(0,9,0,0) };
-    private readonly TextBlock client,feedback;
+    private readonly TextBlock client,feedback,modeHint;
+    private readonly Button openClient;
     private string? clientPath;
     private bool canSave=true;
 
@@ -46,6 +54,9 @@ internal sealed class MoonlightWindow
         example.Margin=new(0,4,0,6);
         form.Children.Add(example);
         Field("串流画质",quality);
+        modeHint=Label("拥堵时降码率，恢复后再升；分辨率和帧率使用客户端设置。",true);
+        modeHint.Margin=new(0,4,0,0);
+        form.Children.Add(modeHint);
         form.Children.Add(statistics);
 
         var setup=new WrapPanel { Margin=new(0,15,0,0) };
@@ -55,6 +66,7 @@ internal sealed class MoonlightWindow
         client.Margin=new(0,0,7,4);
         setup.Children.Add(client);
         Add(setup,"选择程序…",()=>ChooseClient(), "Quiet");
+        openClient=Add(setup,"打开客户端",OpenClient,"Quiet");
         Add(setup,"安装与配对指南",OpenGuide,"Quiet");
 
         feedback=Label("",true);
@@ -70,9 +82,10 @@ internal sealed class MoonlightWindow
         var settings=LoadPreferences();
         address.Text=settings.Address;
         clientPath=settings.ClientPath;
-        quality.SelectedIndex=Enum.IsDefined(settings.Quality) ? (int)settings.Quality : 0;
+        quality.SelectedValue=Enum.IsDefined(settings.Quality) ? settings.Quality : MoonlightQuality.Adaptive;
         statistics.IsChecked=settings.Statistics;
         UpdateClient();
+        quality.SelectionChanged+=(_,_)=> { feedback.Text=""; UpdateClient(); };
         address.TextChanged+=(_,_)=>feedback.Text="";
         Window.Loaded+=(_,_)=> { if (address.Text.Length==0) address.Focus(); else start.Focus(); };
         Window.Closed+=(_,_)=> { lifetime.Cancel(); lifetime.Dispose(); };
@@ -113,15 +126,32 @@ internal sealed class MoonlightWindow
         string.Equals(Path.GetFileName(clientPath),"Moonlight.exe",StringComparison.OrdinalIgnoreCase) &&
         File.Exists(clientPath) ? clientPath : null;
 
-    private void UpdateClient() => client.Text=ClientPath() is null ? "未找到 Moonlight" : "已找到 Moonlight";
+    private bool Adaptive => quality.SelectedValue is MoonlightQuality.Adaptive;
+
+    private void UpdateClient()
+    {
+        string? path=ClientPath();
+        modeHint.Visibility=Adaptive ? Visibility.Visible : Visibility.Collapsed;
+        client.Text=path is null ? (Adaptive ? "需要 Moonlight V+" : "未找到 Moonlight") :
+            MoonlightStream.IsAdaptiveClient(path) ? "已找到 Moonlight V+" : "已找到标准 Moonlight";
+        openClient.Visibility=path is not null ? Visibility.Visible : Visibility.Collapsed;
+    }
 
     private void ChooseClient()
     {
-        var picker=new OpenFileDialog { Title="选择 Moonlight 6.2 或更新版",Filter="Moonlight (Moonlight.exe)|Moonlight.exe" };
+        var picker=new OpenFileDialog { Title=Adaptive ? "选择 Moonlight V+" : "选择 Moonlight",
+            Filter="Moonlight (Moonlight.exe)|Moonlight.exe" };
         if (picker.ShowDialog(Window)!=true) return;
         clientPath=picker.FileName;
         UpdateClient();
         feedback.Text="";
+    }
+
+    private void OpenClient()
+    {
+        if (ClientPath() is not { } path) { UpdateClient(); return; }
+        try { using var process=Process.Start(MoonlightStream.OpenClient(path)); }
+        catch (Win32Exception) { feedback.Text="无法打开 Moonlight，请重新选择程序。"; }
     }
 
     private async Task LaunchAsync(bool pair)
@@ -134,13 +164,24 @@ internal sealed class MoonlightWindow
             return;
         }
         string? path=ClientPath();
+        if (Adaptive && (path is null || !MoonlightStream.IsAdaptiveClient(path)))
+        {
+            UpdateClient();
+            feedback.Text="自适应需要 Foundation Sunshine 和 Moonlight V+。请选择 V+ 的 Moonlight.exe；标准 Moonlight 可用其它档位。";
+            return;
+        }
         if (path is null)
         {
             UpdateClient();
             feedback.Text="请安装 Moonlight PC 6.2 或更新版，或选择便携版的 Moonlight.exe。";
             return;
         }
-        var preset=(MoonlightQuality)quality.SelectedIndex;
+        if (Adaptive && !pair && !MoonlightStream.AdaptiveEnabled(path))
+        {
+            feedback.Text="首次使用请打开 Moonlight V+，在「基础设置」开启「自动调节码率（ABR）」，再回来开始串流。";
+            return;
+        }
+        var preset=(MoonlightQuality)quality.SelectedValue;
         bool overlay=statistics.IsChecked==true;
         var closing=lifetime.Token;
         using var timeout=CancellationTokenSource.CreateLinkedTokenSource(closing);
@@ -159,6 +200,7 @@ internal sealed class MoonlightWindow
             if (closing.IsCancellationRequested) return;
             using var launched=Process.Start(MoonlightStream.Command(path,target.MoonlightAddress(ip),pair,preset,overlay));
             string result=pair ? "请在 Sunshine 管理页输入 Moonlight 显示的 PIN；成功后回来开始串流。" :
+                preset==MoonlightQuality.Adaptive ? "已打开 Moonlight V+，由客户端和 Foundation 主机协商自适应码率。" :
                 "已打开 Moonlight。连接进度、画质统计和错误将显示在 Moonlight 中。";
             feedback.Text=SavePreferences(input,preset,overlay) ? result : result+" 本次设置未保存。";
         }
@@ -177,7 +219,8 @@ internal sealed class MoonlightWindow
         try
         {
             using var browser=Process.Start(new ProcessStartInfo(
-                "https://github.com/moonlight-stream/moonlight-docs/wiki/Setup-Guide") { UseShellExecute=true });
+                Adaptive ? "https://github.com/AlkaidLab/foundation-sunshine/blob/master/docs/readme/README.en.md#quick-start"
+                    : "https://github.com/moonlight-stream/moonlight-docs/wiki/Setup-Guide") { UseShellExecute=true });
         }
         catch (Win32Exception) { feedback.Text="无法打开默认浏览器。请在浏览器中搜索 Moonlight Setup Guide。"; }
     }
