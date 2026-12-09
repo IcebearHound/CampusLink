@@ -45,6 +45,10 @@ internal sealed class DesktopViewer : Window
     private readonly DispatcherTimer moves,activity;
     private readonly HashSet<int> pressed = [], keys = [];
     private DesktopKeyboardCapture? keyboard;
+    private DesktopDisplayPower? displayPower;
+    internal bool? DisplayAwake { get; private set; }=true;
+    internal event Action<bool>? DisplayPowerChanged;
+    private bool CanForward=>control && DisplayAwake==true;
     private DesktopInput? move;
     private WriteableBitmap? bitmap;
     private bool control, canSendText, fullscreen, remotePointerVisible;
@@ -130,6 +134,7 @@ internal sealed class DesktopViewer : Window
         sendButton.SetResourceReference(StyleProperty,"Primary");
         sendButton.Click+=(_,_) =>
         {
+            if (!CanForward) { textHint.Text="本机显示器不可用，键鼠已暂停。"; return; }
             if (!sendText(textInput.Text)) { textHint.Text="文字未发送。请检查连接后重试。"; return; }
             textInput.Clear();
             CloseTextPanel();
@@ -245,7 +250,7 @@ internal sealed class DesktopViewer : Window
         stage.MouseMove += (_,e) =>
         {
             Pointer();
-            if (!control || !IsActive || !stage.IsKeyboardFocused || !Point(e,out ushort x,out ushort y)) return;
+            if (!CanForward || !IsActive || !stage.IsKeyboardFocused || !Point(e,out ushort x,out ushort y)) return;
             move=new(DesktopInputKind.Move,x,y);
             if (Stopwatch.GetElapsedTime(lastMove).TotalMilliseconds>=8) FlushPosition();
         };
@@ -255,7 +260,7 @@ internal sealed class DesktopViewer : Window
         stage.PreviewMouseUp += (_,e) => Button(e,false);
         stage.PreviewMouseWheel += (_,e) =>
         {
-            if (!control || !IsActive || !stage.IsKeyboardFocused || !Point(e,out ushort x,out ushort y)) return;
+            if (!CanForward || !IsActive || !stage.IsKeyboardFocused || !Point(e,out ushort x,out ushort y)) return;
             move = null;
             send(new(DesktopInputKind.Wheel,x,y,Math.Clamp(e.Delta,-1200,1200)));
             e.Handled = true;
@@ -274,7 +279,24 @@ internal sealed class DesktopViewer : Window
         PreviewKeyUp += (_,e) => KeyEvent(e,false);
         Deactivated += (_,_) => Release();
         StateChanged += (_,_) => { if (WindowState==WindowState.Normal && bitmap is not null) OpenStage(); };
-        Closed += (_,_) => { keyboard?.Dispose(); moves.Stop(); activity.Stop(); Release(); };
+        Closed += (_,_) => { displayPower?.Dispose(); keyboard?.Dispose(); moves.Stop(); activity.Stop(); Release(); };
+    }
+
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        var hwnd=new WindowInteropHelper(this).Handle;
+        displayPower=new DesktopDisplayPower(HwndSource.FromHwnd(hwnd),OnDisplayPowerChanged);
+        if (!displayPower.Registered) DisplayAwake=null;
+    }
+
+    private void OnDisplayPowerChanged(bool awake)
+    {
+        if (DisplayAwake==awake) return;
+        DisplayAwake=awake;
+        if (!awake) Release(); // End remote drags / key holds even if WPF retains focus.
+        RenderHud();
+        DisplayPowerChanged?.Invoke(awake);
     }
 
     protected override void OnClosing(CancelEventArgs e)
@@ -424,6 +446,11 @@ internal sealed class DesktopViewer : Window
         signal.ToolTip=description;
         AutomationProperties.SetName(signal,description);
         for (int i=0;i<signalBars.Length;i++) signalBars[i].Opacity=i<quality ? 1 : .25;
+        if (control && DisplayAwake is null)
+        {
+            stats.Text="无法检测本机显示状态 · 键鼠已暂停";
+            return;
+        }
         if (bitmap is null)
         {
             stats.Text=pending;
@@ -520,7 +547,7 @@ internal sealed class DesktopViewer : Window
     private void Pointer()
     {
         var bounds = DisplayBounds;
-        bool local = control && bounds.Contains(Mouse.GetPosition(stage));
+        bool local = CanForward && bounds.Contains(Mouse.GetPosition(stage));
         if (remotePointerVisible && !local && !bounds.IsEmpty)
         {
             Canvas.SetLeft(arrow,bounds.X + cursorX/65535d*bounds.Width);
@@ -543,7 +570,7 @@ internal sealed class DesktopViewer : Window
 
     private void Button(MouseButtonEventArgs e,bool down)
     {
-        if (!control || !Point(e,out ushort x,out ushort y)) return;
+        if (!CanForward || !Point(e,out ushort x,out ushort y)) return;
         int button=e.ChangedButton switch { MouseButton.Left=>1, MouseButton.Right=>2, MouseButton.Middle=>3, MouseButton.XButton1=>4, _=>5 };
         if (down)
         {
@@ -583,15 +610,16 @@ internal sealed class DesktopViewer : Window
         if (keyboard is { Installed:true } || !HasRemoteKeyboardFocus()) return;
         Key key=e.Key switch { Key.System=>e.SystemKey,Key.ImeProcessed=>e.ImeProcessedKey,_=>e.Key };
         int vk=KeyInterop.VirtualKeyFromKey(key);
-        if (vk is <=0 or >254 or 0x5b or 0x5c) return;
+        if (vk is <=0 or >254 or 0x5b or 0x5c || down && e.IsRepeat && !keys.Contains(vk)) return;
         SendKey(vk,down);
         e.Handled=true;
     }
 
-    private bool HasRemoteKeyboardFocus() => control && IsActive && stage.IsKeyboardFocused && bitmap is not null;
+    private bool HasRemoteKeyboardFocus() => CanForward && IsActive && stage.IsKeyboardFocused && bitmap is not null;
 
     private void SendKey(int vk,bool down)
     {
+        if (!CanForward) return;
         if (down) keys.Add(vk);
         else if (!keys.Remove(vk)) return;
         send(new(down ? DesktopInputKind.KeyDown : DesktopInputKind.KeyUp,Detail:vk));
@@ -601,6 +629,7 @@ internal sealed class DesktopViewer : Window
     {
         if (move is not { } position) return;
         move=null;
+        if (!CanForward) return;
         lastMove=Stopwatch.GetTimestamp();
         send(position);
     }

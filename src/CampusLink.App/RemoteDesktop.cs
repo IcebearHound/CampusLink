@@ -127,6 +127,11 @@ internal sealed partial class RemoteDesktop : IDisposable
         var viewer=new DesktopViewer(peer.Name,input=>SendInput(s,input),text=>SendText(s,text),()=>End(s),
             folder=>RequestWorkspace(s,folder),path=>RequestFile(s,path),enabled=>SetClipboard(s,enabled));
         s.Window=s.Viewer=viewer;
+        viewer.DisplayPowerChanged+=awake=>
+        {
+            if (session==s && s.Phase==Phase.Viewing)
+                Send(s,DesktopMessage.ViewerDisplay,[(byte)(awake ? 1 : 0)]);
+        };
         viewer.Activated+=(_,_)=>WorkspaceOwner?.SetRemoteViewFocus(true);
         viewer.Deactivated+=(_,_)=>WorkspaceOwner?.SetRemoteViewFocus(false);
         viewer.Closed+=(_,_)=>WorkspaceOwner?.SetRemoteViewFocus(false);
@@ -404,7 +409,7 @@ internal sealed partial class RemoteDesktop : IDisposable
     private bool CanApplyInput(Session s)
     {
         if (session!=s || s.Phase!=Phase.Hosting || !s.Control || s.Peer.Wire.Closed.IsCancellationRequested) return false;
-        if (DesktopInputTarget.IsInteractiveDesktop()) return true;
+        if (DesktopInputTarget.IsInteractiveDesktop()) return s.Stream?.ViewerAwake==true;
         End(s,"Windows 已锁定或切换到安全桌面，共享已停止。");
         return false;
     }
@@ -427,6 +432,13 @@ internal sealed partial class RemoteDesktop : IDisposable
             s.Clipboard=s.Peer.Clipboard is not null;
             if (s.Clipboard) SetClipboardSession(s,true);
             s.Viewer?.Accepted(s.Control,s.Peer.Wire.SupportsTextInput);
+            if (s.Viewer?.DisplayAwake==false) Send(s,DesktopMessage.ViewerDisplay,[0]);
+        }
+        else if (kind==DesktopMessage.ViewerDisplay && s.Phase==Phase.Hosting && body.Length==1 && body.Span[0]<=1)
+        {
+            bool awake=body.Span[0]==1;
+            s.Stream?.SetViewerAwake(awake);
+            if (!awake) s.Input?.Release();
         }
         else if (kind==DesktopMessage.Probe && s.Phase==Phase.Hosting && body.Length==8)
             TrySend(s.Peer,s.Id,DesktopMessage.ProbeReply,body.Span);
@@ -728,8 +740,9 @@ internal sealed partial class RemoteDesktop : IDisposable
 
     private void SendInput(Session s,DesktopInput input)
     {
-        if (session!=s || s.Phase!=Phase.Viewing || !s.Control) return;
-        if (s.Peer.Wire.BufferedBytes>96*1024)
+        if (session!=s || s.Phase!=Phase.Viewing || !s.Control ||
+            input.Kind!=DesktopInputKind.ReleaseAll && s.Viewer?.DisplayAwake!=true) return;
+        if (input.Kind!=DesktopInputKind.ReleaseAll && s.Peer.Wire.BufferedBytes>96*1024)
         {
             if (input.Kind==DesktopInputKind.Move) return;
             End(s,"网络积压过多，已停止键鼠协助。");
@@ -739,7 +752,7 @@ internal sealed partial class RemoteDesktop : IDisposable
     }
 
     private bool SendText(Session s,string text) =>
-        session==s && s.Phase==Phase.Viewing && s.Control && s.Peer.Wire.SupportsTextInput &&
+        session==s && s.Phase==Phase.Viewing && s.Control && s.Viewer?.DisplayAwake==true && s.Peer.Wire.SupportsTextInput &&
         s.Peer.Wire.BufferedBytes<=96*1024 && DesktopText.Encode(text) is { } payload &&
         Send(s,DesktopMessage.InputText,payload);
 

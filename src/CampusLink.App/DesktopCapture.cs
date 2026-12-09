@@ -56,6 +56,15 @@ internal sealed class DesktopCapture : IDisposable
 
     internal readonly record struct FrameCost(bool Motion,bool Initial);
 
+    internal void Refresh()
+    {
+        // The next capture must establish a new full baseline, even on an unchanged desktop.
+        first=true;
+        exactBase=default;
+        pending.Clear();
+        lastVideo=lastPreview=0;
+    }
+
     internal bool HasPending=>pending.Count!=0;
     internal DesktopFrame? TakePending()=>pending.TryDequeue(out var frame) ? frame : null;
     internal unsafe Span<byte> Pixels=>new((void*)pixels,previous.Length);

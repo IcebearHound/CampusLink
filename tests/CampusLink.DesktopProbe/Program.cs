@@ -48,6 +48,7 @@ internal static partial class Program
                 else if (args.FirstOrDefault()=="--moonlight") await MoonlightProbe.RunAsync(args.ElementAtOrDefault(1),limit.Token);
                 else if (args.FirstOrDefault()=="--bundled-components") await MoonlightProbe.CheckBundleAsync(args[1],args.ElementAtOrDefault(2),limit.Token);
                 else if (args.FirstOrDefault()=="--desktop-timeout-retry") await DesktopTimeoutRetry(limit.Token);
+                else if (args.FirstOrDefault()=="--desktop-display-resume") await DesktopDisplayResume(limit.Token);
                 else if (args.FirstOrDefault()=="--keyboard") await KeyboardProbe(limit.Token);
                 else if (args.FirstOrDefault()=="--popups") await PopupProbe.RunAsync(args.ElementAtOrDefault(1),limit.Token);
                 else if (args.FirstOrDefault()=="--request-alerts") await RequestAlertProbe.RunAsync(args.ElementAtOrDefault(1),limit.Token);

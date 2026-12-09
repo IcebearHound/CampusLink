@@ -28,6 +28,8 @@ jobs:
         run: dotnet run --project tests/CampusLink.DesktopProbe -c Release --no-build -- --codec-policy
       - name: Check that expired remote desktop sessions can be retried
         run: dotnet run --project tests/CampusLink.DesktopProbe -c Release --no-build -- --desktop-timeout-retry
+      - name: Check desktop display-off input and full-frame recovery
+        run: dotnet run --project tests/CampusLink.DesktopProbe -c Release --no-build -- --desktop-display-resume
       - name: Check native remote viewer resizing and fullscreen
         run: dotnet run --project tests/CampusLink.DesktopProbe -c Release --no-build -- --viewer-window-layout
       - name: Check desktop relaunch during an active remote session
