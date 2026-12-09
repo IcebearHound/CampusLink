@@ -171,7 +171,7 @@ public partial class App : Application
 
     internal bool RestartForUpdate(PreparedUpdate prepared)
     {
-        if (Quitting || state is null || profile is null || main?.WebSessionBusy == true) return false;
+        if (Quitting || state is null || profile is null || (prepared.Rollback && main?.WebSessionBusy == true)) return false;
         Maintenance.Start(prepared, profile.IsDefault ? null : profile.Root);
         Quitting = true;
         state.Options.LastUpdateCheck = DateTimeOffset.UtcNow;
