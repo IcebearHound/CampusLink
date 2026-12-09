@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
+using System.Windows.Controls;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -36,7 +38,15 @@ internal static partial class Program
             var clock=new DesktopTestClock();
             var notices=new List<string>();
             using var remote=new RemoteDesktop(main,notices.Add,clock:clock);
-            var tracked=remote.Track(localFiles.Desktop,"测试电脑") ?? throw new IOException("No tracked desktop peer.");
+            var tracked=remote.Track(localFiles.Desktop,"测试电脑",repair:localFiles.RepairDesktop) ?? throw new IOException("No tracked desktop peer.");
+            var replacement=new TaskCompletionSource<DesktopTransport>(TaskCreationOptions.RunContinuationsAsynchronously);
+            localFiles.DesktopReplaced+=(_,next)=>main.Dispatcher.InvokeAsync(() =>
+            {
+                var previous=tracked;
+                tracked=remote.Track(next,"测试电脑",repair:localFiles.RepairDesktop)!;
+                remote.ResumeAfterRepair(previous,tracked);
+            });
+            peerFiles.DesktopReplaced+=(_,next)=>replacement.TrySetResult(next);
             main.Show();
 
             remote.Request(tracked);
@@ -69,6 +79,10 @@ internal static partial class Program
                 throw new IOException("The timeout did not close the viewer and restore the workbench.");
             remote.Request(tracked);
             Guid waiting=await Read(DesktopMessage.Request);
+            var waitingViewer=remote.Viewer ?? throw new IOException("No viewer waiting for a receipt.");
+            if (!HasStatus(waitingViewer,"正在联系对方电脑…")) throw new IOException("The viewer falsely said the peer was responding.");
+            DesktopProtocol.Send(wire,DesktopMessage.RequestReceived,waiting);
+            while (!HasStatus(waitingViewer,"对方已收到 · 等待回应…")) await Task.Delay(15,token);
             clock.Advance(30);
             remote.Request(tracked);
             await Read(DesktopMessage.End,waiting);
@@ -86,16 +100,45 @@ internal static partial class Program
             DesktopProtocol.Send(wire,DesktopMessage.Request,offered);
             await Read(DesktopMessage.End,third);
             var consent=await WaitWindow("远程协助请求",token);
+            await Read(DesktopMessage.RequestReceived,offered);
             if (remote.Viewer is not null || !main.IsVisible)
                 throw new IOException("The expired viewer blocked an incoming request.");
             Click(consent,"拒绝");
             await Read(DesktopMessage.Decline,offered);
-            Console.WriteLine("PASS Desktop timeout and immediate retry, live-session protection, fresh session IDs, and workbench restoration.");
+            Guid badProof=Guid.NewGuid();
+            DesktopProtocol.Send(wire,DesktopMessage.Request,badProof,new byte[155]);
+            await Read(DesktopMessage.Decline,badProof);
+            if (incoming.Current.Length!=DesktopProtocol.HeaderSize+1 || incoming.Current[^1]!=1)
+                throw new IOException("An invalid stored proof was silently discarded or treated as ordinary consent.");
+            Console.WriteLine("PASS Desktop timeout and immediate retry, confirmed delivery, trust rejection and workbench restoration.");
 
-            async Task<Guid> Read(DesktopMessage expected,Guid? id=null)
+            // Leave both file links up, but swallow the whole first desktop request. A missing
+            // receipt must reopen only the desktop lane and reissue exactly one fresh request.
+            var previousFileLink=localFiles.Connection;
+            remote.Request(tracked);
+            Guid lost=await Read(DesktopMessage.Request);
+            var unanswered=remote.Viewer!;
+            clock.Advance(9);
+            var repairedWire=await replacement.Task.WaitAsync(token);
+            await repairedWire.WaitReadyAsync(token);
+            await using var repaired=repairedWire.ReadAsync(token).GetAsyncEnumerator();
+            Guid restored=await ReadUsing(repaired,DesktopMessage.Request);
+            if (restored==lost || !ReferenceEquals(localFiles.Connection,previousFileLink) || unanswered.IsVisible)
+                throw new IOException("Lost desktop delivery did not retry on a new session and the original file link.");
+            DesktopProtocol.Send(repairedWire,DesktopMessage.Accept,restored,[0]);
+            await ReadUsing(repaired,DesktopMessage.Pulse,restored);
+            if (remote.Viewer is not { } recovered || !HasStatus(recovered,"正在接收画面…"))
+                throw new IOException("The retried request did not proceed into the viewer.");
+            Console.WriteLine("PASS a missing receipt repairs the desktop lane and retries without reconnecting files.");
+
+            static bool HasStatus(DesktopViewer viewer,string value) => Elements<TextBlock>(viewer).Any(t=>t.Text==value);
+
+            Task<Guid> Read(DesktopMessage expected,Guid? id=null) => ReadUsing(incoming,expected,id);
+
+            static async Task<Guid> ReadUsing(IAsyncEnumerator<byte[]> reader,DesktopMessage expected,Guid? id=null)
             {
-                while (await incoming.MoveNextAsync())
-                    if (DesktopProtocol.TryRead(incoming.Current,out var kind,out var found) && kind==expected && (id is null || id==found))
+                while (await reader.MoveNextAsync())
+                    if (DesktopProtocol.TryRead(reader.Current,out var kind,out var found) && kind==expected && (id is null || id==found))
                         return found;
                 throw new IOException("Desktop channel closed while waiting for "+expected+".");
             }

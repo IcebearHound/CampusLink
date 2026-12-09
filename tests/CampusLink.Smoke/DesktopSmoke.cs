@@ -89,10 +89,98 @@ internal static class DesktopSmoke
         Console.WriteLine("PASS desktop frame and coded-video bounds, lossless pixels, IME input, and local Wake-on-LAN packet");
     }
 
+    internal static async Task RecoveryAsync(string root,CancellationToken outer)
+    {
+        using var limit=CancellationTokenSource.CreateLinkedTokenSource(outer);
+        limit.CancelAfter(TimeSpan.FromSeconds(25));
+        var token=limit.Token;
+        using var a=new BrowserRtc(true,useStun:false,desktopEnabled:true,desktopVideo:DesktopVideoFormats.H264);
+        using var b=new BrowserRtc(false,useStun:false,desktopEnabled:true,desktopVideo:DesktopVideoFormats.Av1);
+        using var filesA=new BrowserTransfers(Path.Combine(root,"repair-a"));
+        using var filesB=new BrowserTransfers(Path.Combine(root,"repair-b"),workspace:new(Path.Combine(root,"repair-files")));
+        b.RemoteDescription(await a.LocalDescriptionAsync(true,token),true);
+        a.RemoteDescription(await b.LocalDescriptionAsync(false,token),false);
+        await Task.WhenAll(filesA.AttachAsync(a,token),filesB.AttachAsync(b,token));
+        object leftLink=filesA.Connection!,rightLink=filesB.Connection!;
+        using var identity=ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var left=filesA.Desktop!;
+        var right=filesB.Desktop!;
+        await Task.WhenAll(left.WaitReadyAsync(token),right.WaitReadyAsync(token));
+        if (!left.SupportsRequestReceipt || !right.SupportsRequestReceipt) throw new IOException("Recovery was not negotiated.");
+
+        // Reproduce the stuck request: the far-end desktop reader is dead, but the original
+        // native channel still accepts sends and both devices' file connections remain live.
+        right.Stop();
+        DesktopProtocol.Send(left,DesktopMessage.Request,Guid.NewGuid());
+        if (left.Closed.IsCancellationRequested || !right.Closed.IsCancellationRequested ||
+            !ReferenceEquals(filesB.Connection,rightLink)) throw new IOException("The split-link fixture did not reproduce.");
+        await Repair(filesA,left);
+        await ReadReceipt(left,right);
+        await Repair(filesB,right);
+        await ReadReceipt(right,left);
+
+        var received=new TaskCompletionSource<BrowserIncoming>(TaskCreationOptions.RunContinuationsAsynchronously);
+        filesB.IncomingChanged+=item => { if (item.Status=="done") received.TrySetResult(item); };
+        string path=Path.Combine(root,"after-desktop-repair.txt");
+        await File.WriteAllTextAsync(path,"a live file link",token);
+        await filesA.SendAsync(await filesA.PrepareAsync(path,"file","after-desktop-repair.txt",token),false,token);
+        var row=await received.Task.WaitAsync(token);
+        if (await File.ReadAllTextAsync(row.Path,token)!="a live file link")
+            throw new IOException("The existing file channel did not survive desktop recovery.");
+        Console.WriteLine("PASS half-open desktop recovery from either peer, retained trust, and uninterrupted file link");
+
+        async Task Repair(BrowserTransfers requester,DesktopTransport previous)
+        {
+            var oldLeft=left;
+            var oldRight=right;
+            var readyA=new TaskCompletionSource<DesktopTransport>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var readyB=new TaskCompletionSource<DesktopTransport>(TaskCreationOptions.RunContinuationsAsynchronously);
+            void OnA(object link,DesktopTransport next) { if (ReferenceEquals(link,leftLink)) readyA.TrySetResult(next); }
+            void OnB(object link,DesktopTransport next) { if (ReferenceEquals(link,rightLink)) readyB.TrySetResult(next); }
+            filesA.DesktopReplaced+=OnA;
+            filesB.DesktopReplaced+=OnB;
+            try
+            {
+                if (!requester.RepairDesktop(previous)) throw new IOException("Repair request was not sent.");
+                left=await readyA.Task.WaitAsync(token);
+                right=await readyB.Task.WaitAsync(token);
+                await Task.WhenAll(left.WaitReadyAsync(token),right.WaitReadyAsync(token));
+                if (left.Generation!=oldLeft.Generation+1 || right.Generation!=left.Generation ||
+                    !oldLeft.Closed.IsCancellationRequested || !oldRight.Closed.IsCancellationRequested ||
+                    requester.RepairDesktop(previous) || !ReferenceEquals(filesA.Connection,leftLink) ||
+                    !ReferenceEquals(filesB.Connection,rightLink) || left.LocalVideo!=DesktopVideoFormats.H264 ||
+                    right.RemoteVideo!=DesktopVideoFormats.H264 || !right.SupportsTextInput)
+                    throw new IOException("Desktop repair replaced the file link, lost capabilities, or accepted a stale generation.");
+            }
+            finally
+            {
+                filesA.DesktopReplaced-=OnA;
+                filesB.DesktopReplaced-=OnB;
+            }
+        }
+
+        async Task ReadReceipt(DesktopTransport source,DesktopTransport target)
+        {
+            Guid request=Guid.NewGuid();
+            var proof=source.CreateTrustProof(request,identity) ?? throw new IOException("Repaired link lost the trust proof.");
+            await using var toTarget=target.ReadAsync(token).GetAsyncEnumerator();
+            await using var toSource=source.ReadAsync(token).GetAsyncEnumerator();
+            DesktopProtocol.Send(source,DesktopMessage.Request,request,proof);
+            if (!await toTarget.MoveNextAsync() || !DesktopProtocol.TryRead(toTarget.Current,out var kind,out var id) ||
+                kind!=DesktopMessage.Request || id!=request ||
+                target.VerifyTrustProof(id,toTarget.Current.AsSpan(DesktopProtocol.HeaderSize)) is null)
+                throw new IOException("Reissued desktop request did not reach the trusted receiver.");
+            DesktopProtocol.Send(target,DesktopMessage.RequestReceived,id);
+            if (!await toSource.MoveNextAsync() || !DesktopProtocol.TryRead(toSource.Current,out kind,out var receipt) ||
+                kind!=DesktopMessage.RequestReceived || receipt!=request)
+                throw new IOException("A request receipt did not return on the replacement channel.");
+        }
+    }
+
     internal static async Task NativeAsync(string root,CancellationToken token)
     {
         using var a=new BrowserRtc(true,useStun:false,desktopEnabled:true);
-        using var b=new BrowserRtc(false,useStun:false,desktopEnabled:true);
+        using var b=new BrowserRtc(false,useStun:false,desktopEnabled:true) { CanNegotiateDesktopRecovery=false };
         using var filesA=new BrowserTransfers(Path.Combine(root,"desktop-a"),clipboardEnabled:false,desktopClipboardOnly:true);
         using var filesB=new BrowserTransfers(Path.Combine(root,"desktop-b"),workspace:new(Path.Combine(root,"desktop-shared")),
             clipboardEnabled:false,desktopClipboardOnly:true);
@@ -103,6 +191,8 @@ internal static class DesktopSmoke
         var right=filesB.Desktop ?? throw new IOException("Guest did not advertise its extra channel.");
         await Task.WhenAll(left.WaitReadyAsync(token),right.WaitReadyAsync(token));
         if (!left.SupportsTextInput || !right.SupportsTextInput) throw new IOException("IME text capability was not negotiated.");
+        if (left.SupportsRequestReceipt || right.SupportsRequestReceipt || filesA.RepairDesktop(left) || filesB.RepairDesktop(right))
+            throw new IOException("A legacy peer incorrectly negotiated recovery.");
 
         var id=Guid.NewGuid();
         using var identity=ECDsa.Create(ECCurve.NamedCurves.nistP256);

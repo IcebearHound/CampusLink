@@ -30,7 +30,7 @@ internal sealed class DesktopViewer : Window
     private readonly ListBox targetFiles = new() { BorderThickness=new(0) };
     private readonly Action<string> listFiles, getFile;
     private readonly Action<bool> syncClipboard;
-    private string folder="", pending="等待对方同意…";
+    private string folder="", pending="正在联系对方电脑…";
     private double? measuredLatency, measuredFps;
     private long lastLatency;
     private bool clipboardAvailable, clipboardOn, workspaceAvailable, monitorVisible=true;
@@ -287,6 +287,12 @@ internal sealed class DesktopViewer : Window
     {
         base.OnClosing(e);
         if (!e.Cancel) DesktopViewerTaskbar.SetIdentity(new WindowInteropHelper(this).Handle,false);
+    }
+
+    internal void WaitingForPeer(bool received)
+    {
+        pending=received ? "对方已收到 · 等待回应…" : "请求已发送 · 等待回应…";
+        RenderHud();
     }
 
     internal void Accepted(bool canControl,bool textSupported)

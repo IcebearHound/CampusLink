@@ -53,6 +53,7 @@ try
     if (args.Contains("--desktop-smoke"))
     {
         await DesktopSmoke.NativeAsync(sandbox,ct);
+        await DesktopSmoke.RecoveryAsync(sandbox,ct);
         return;
     }
     await TestWorkspaceBrowsing(sandbox);
@@ -67,6 +68,7 @@ try
     {
         await BrowserSmoke.RunNativeAsync(sandbox,ct);
         await DesktopSmoke.NativeAsync(sandbox,ct);
+        await DesktopSmoke.RecoveryAsync(sandbox,ct);
         if (System.Net.Sockets.Socket.OSSupportsIPv6) await OfflineAnswerSmoke.RunAsync(ct);
     }
     TestPairingInputs();
