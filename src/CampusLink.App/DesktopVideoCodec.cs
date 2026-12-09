@@ -27,6 +27,7 @@ internal sealed class DesktopVideoCodec : IDisposable
 
     private readonly IMFTransform codec, converter;
     private readonly IMFMediaEventGenerator? hardwareEvents;
+    private readonly DesktopFrameClock? eventClock;
     internal bool Hardware=>hardwareEvents is not null;
     private readonly int width,height,rgbBytes;
     private readonly long duration;
@@ -53,6 +54,7 @@ internal sealed class DesktopVideoCodec : IDisposable
             {
                 attributes.Set(TransformAttributeKeys.TransformAsyncUnlock,1u).CheckError();
                 hardwareEvents=codec.QueryInterface<IMFMediaEventGenerator>();
+                eventClock=new(CancellationToken.None);
             }
             if (encode)
             {
@@ -206,7 +208,8 @@ internal sealed class DesktopVideoCodec : IDisposable
         {
             IntPtr raw=IntPtr.Zero;
             Result result=get(pointer,1,&raw); // IMFMediaEventGenerator::GetEvent(MF_EVENT_FLAG_NO_WAIT)
-            if (result==ResultCode.NoEventsAvailable) { Thread.Sleep(1); continue; }
+            // Thread.Sleep(1) can round up to a scheduler tick for each hardware frame.
+            if (result==ResultCode.NoEventsAvailable) { eventClock!.Wait(1); continue; }
             result.CheckError();
             using var evt=new IMFMediaEvent(raw);
             evt.Status.CheckError();
@@ -314,6 +317,7 @@ internal sealed class DesktopVideoCodec : IDisposable
 
     public void Dispose()
     {
+        eventClock?.Dispose();
         hardwareEvents?.Dispose();
         converter.Dispose();
         MFShutdownObject(codec);

@@ -42,8 +42,19 @@ internal sealed partial class BrowserWorkspace
             using var link=host ? await WaitForNearby(networks,token) : await FindNearby(networks,token);
             current.Lifetime.CancelAfter(NearbyWindow);
             bool preferLan=true;
-            if (!await link.ConfirmAsync((code,ct)=>CheckNearbyCode(code,link.Bluetooth,prefer=>preferLan=prefer,ct),token))
-                throw new IOException("连接未获双方确认。请重新查找，并先核对两台屏幕上的验证码。");
+            Window? verification = null;
+            try
+            {
+                if (!await link.ConfirmAsync((code,ct) =>
+                {
+                    ct.ThrowIfCancellationRequested();
+                    Progress("收到附近配对请求，请在请求弹窗中核对验证码。");
+                    return ShowNearbyVerification(main.Requests,code,link.Bluetooth,prefer=>preferLan=prefer,
+                        ct,window=>verification=window);
+                },token))
+                    throw new IOException("连接未获双方确认。请重新查找，并先核对两台屏幕上的验证码。");
+            }
+            finally { if (verification?.IsVisible == true) verification.Close(); }
 
             string name=BrowserInvitation.NameFor(device.Text);
             if (link.Bluetooth)
@@ -290,9 +301,12 @@ internal sealed partial class BrowserWorkspace
         throw new IOException("局域网连接未建立。请确认设备之间能互通，或重新查找并选择蓝牙。");
     }
 
-    private async Task<bool> CheckNearbyCode(string code,bool bluetooth,Action<bool> setLan,CancellationToken token)
+    internal static Task<bool> ShowNearbyVerification(DeviceRequestAlerts requests,string code,bool bluetooth,
+        Action<bool> setLan,CancellationToken token,Action<Window> opened)
     {
-        var body=Present("nearby-confirm","核对配对验证码","请直接查看另一台电脑的屏幕。只有两台电脑显示相同验证码时，才在两边确认。","lock");
+        token.ThrowIfCancellationRequested();
+        var window=requests.Create("核对配对验证码",out var body);
+        DeviceRequestAlerts.Detail(body,"请直接核对两台电脑屏幕上的验证码。只有一致时，两边才确认。");
         NearbyNumber(body,code);
         var preference=new CheckBox {Content="优先通过可互通的局域网传输",IsChecked=true,Margin=new(0,3,0,3)};
         if (bluetooth)
@@ -300,19 +314,31 @@ internal sealed partial class BrowserWorkspace
             body.Children.Add(preference);
             Caption(body,"两台都勾选且局域网直连成功时才使用局域网，否则使用蓝牙传输。");
         }
+        var hint=NearbyHint(body);
         var decision=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var actions=Actions(body);
-        DialogButton(actions,"不一致，拒绝","",()=>decision.TrySetResult(false));
-        var accept=DialogButton(actions,"一致，允许连接","check",()=>
+        var actions=DeviceRequestAlerts.Actions(body);
+        DeviceRequestAlerts.Button(actions,"不一致，拒绝",()=>decision.TrySetResult(false));
+        DeviceRequestAlerts.Button(actions,"一致，允许连接",()=>
         {
             setLan(preference.IsChecked==true);
             preference.IsEnabled=false;
             actions.IsEnabled=false;
-            Feedback("已确认，等待对方确认…");
+            hint.Text="已确认，等待对方确认…";
             decision.TrySetResult(true);
-        },true);
-        Focus(accept);
-        return await decision.Task.WaitAsync(token);
+        },primary:true);
+        window.Closing+=(_, e)=>
+        {
+            if (!token.IsCancellationRequested && decision.Task.IsCompletedSuccessfully && decision.Task.Result)
+            {
+                // Keep the code available to the other device until its decision arrives.
+                e.Cancel=true;
+                window.WindowState=WindowState.Minimized;
+            }
+        };
+        window.Closed+=(_,_)=>decision.TrySetResult(false);
+        opened(window);
+        requests.Show(window);
+        return decision.Task.WaitAsync(token);
     }
 
     private static async Task StopNearbyDiscovery(Task task)

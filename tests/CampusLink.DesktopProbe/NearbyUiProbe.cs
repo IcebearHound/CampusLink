@@ -102,6 +102,27 @@ internal static class NearbyUiProbe
             try { await NearbyDiscovery.ScanAsync(NearbySubnet.Available(),_=>{},check.Token); }
             catch(OperationCanceledException) when(check.IsCancellationRequested) { }
             Check(!main.DeviceConnected,"offline onboarding, nearby entry, broadcast and scan cancellation, and link fallback");
+
+            using var pending=CancellationTokenSource.CreateLinkedTokenSource(token);
+            Window? verification=null;
+            bool? preferLan=null;
+            var confirm=BrowserWorkspace.ShowNearbyVerification(main.Requests,"0123 4567",true,
+                value=>preferLan=value,pending.Token,window=>verification=window);
+            var popup=verification ?? throw new IOException("Bluetooth verification dialog did not open.");
+            await Capture(popup,"nearby-confirm-bluetooth.png");
+            var preference=Find<CheckBox>(popup).Single();
+            Check(popup.ShowInTaskbar && main.Requests.Contains(popup) && preference.IsChecked==true,
+                "Bluetooth verification opens an independent request with LAN preference enabled");
+            preference.IsChecked=false;
+            Click(popup,"一致，允许连接");
+            Check(await confirm && preferLan==false && !preference.IsEnabled,
+                "Bluetooth-only preference is captured when approving the code");
+            popup.Close();
+            Check(popup.WindowState==WindowState.Minimized && main.Requests.Contains(popup),
+                "an approved code remains accessible while the other device decides");
+            pending.Cancel();
+            popup.Close();
+            Check(!main.Requests.Contains(popup),"the request is removed after the pairing handshake");
         }
         finally
         {

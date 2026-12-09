@@ -27,7 +27,10 @@ internal static partial class Program
     {
         if (args is ["--send-activation", var pipe]) return DesktopActivation.RequestAsync(pipe).GetAwaiter().GetResult() ? 0 : 1;
         if (args.FirstOrDefault()=="--video-codec") { DesktopVideoProbe.Run(); return 0; }
-        if (args.FirstOrDefault() is "--trusted-reconnect" or "--known-signal-guidance") return KnownReconnectProbe.Run(args);
+        if (args.FirstOrDefault()=="--codec-switch") { DesktopVideoProbe.VerifySwitching(); return 0; }
+        if (args.FirstOrDefault()=="--codec-policy") { DesktopVideoProbe.VerifyRatePolicy(); return 0; }
+        if (args.FirstOrDefault()=="--office-deltas") { OfficeDeltaProbe.Run(); return 0; }
+        if (args.FirstOrDefault() is "--trusted-reconnect" or "--known-signal-guidance" or "--device-request-flow") return KnownReconnectProbe.Run(args);
         if (args.FirstOrDefault()=="--nearby-ui") return NearbyUiProbe.Run(args.ElementAtOrDefault(1));
         if (args.FirstOrDefault()=="--device-groups") return RunDeviceGroups(args);
         var app=new Application { ShutdownMode=ShutdownMode.OnExplicitShutdown };
@@ -40,10 +43,12 @@ internal static partial class Program
                 using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(args.FirstOrDefault()=="--motion-bench" ? 65 : 40));
                 if (args.FirstOrDefault()=="--known-settings") await KnownSettingsProbe.RunAsync(args.ElementAtOrDefault(1),limit.Token);
                 else if (args.FirstOrDefault()=="--viewer-preview") ViewerPreview(args.ElementAtOrDefault(1));
+                else if (args.FirstOrDefault()=="--viewer-window-layout") await ViewerWindowLayout(args.ElementAtOrDefault(1));
                 else if (args.FirstOrDefault()=="--desktop-timeout-retry") await DesktopTimeoutRetry(limit.Token);
                 else if (args.FirstOrDefault()=="--keyboard") await KeyboardProbe(limit.Token);
                 else if (args.FirstOrDefault()=="--popups") await PopupProbe.RunAsync(args.ElementAtOrDefault(1),limit.Token);
                 else if (args.FirstOrDefault()=="--tray") await TrayProbe.RunAsync(args.ElementAtOrDefault(1),limit.Token);
+                else if (args.FirstOrDefault()=="--request-alerts") await RequestAlertProbe.RunAsync(args.ElementAtOrDefault(1),limit.Token);
                 else if (args.FirstOrDefault()=="--motion-bench") await DesktopMotionProbe.RunAsync(limit.Token,args.ElementAtOrDefault(1) switch
                 {
                     "--jpeg"=>DesktopVideoFormats.None,"--h264"=>DesktopVideoFormats.H264,"--av1"=>DesktopVideoFormats.Av1,
@@ -410,7 +415,7 @@ internal static partial class Program
             await Present(nextViewerSequence);
             viewer.WindowState=WindowState.Normal;
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
-            ClickCloseButton(viewer);
+            CloseFromChrome(viewer);
             Click(await WaitWindow("关闭远程桌面？",token),"关闭远程桌面");
             while (true)
             {

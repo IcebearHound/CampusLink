@@ -1,3 +1,5 @@
+using System.Diagnostics;
+
 namespace CampusLink.App;
 
 /// <summary>One sender owns the reference pictures. Congestion skips capture, never an already coded reference.</summary>
@@ -6,8 +8,8 @@ internal sealed class DesktopVideoEncoder(DesktopVideoFormats formats) : IDispos
     private DesktopVideoCodec? codec;
     private DesktopVideoBounds bounds=new();
     private DesktopPixels format;
-    private int width,height,rate,warmup,refused;
-    private bool? useAv1;
+    private int width,height,rate,warmup,refused,slowAv1Frames;
+    private int slowAv1Area=int.MaxValue;
     private bool av1Failed,h264HardwareFailed,h264Failed;
     internal bool Available=>(formats&~(DesktopVideoFormats)Volatile.Read(ref refused)&
         ((av1Failed ? DesktopVideoFormats.None : DesktopVideoFormats.Av1)|
@@ -18,18 +20,21 @@ internal sealed class DesktopVideoEncoder(DesktopVideoFormats formats) : IDispos
 
     internal bool Prepare(DesktopRegion screen,int bitrate,bool preferAv1)
     {
-        if ((Volatile.Read(ref refused)&(int)Flag(format))!=0 || width!=screen.Width || height!=screen.Height) Reset();
-        if (codec is not null) return true;
+        if (width!=screen.Width || height!=screen.Height) Reset();
         width=screen.Width; height=screen.Height;
         while (true)
         {
             var supported=formats&~(DesktopVideoFormats)Volatile.Read(ref refused);
             bool h264=(supported&DesktopVideoFormats.H264)!=0 && !h264Failed;
-            useAv1??=preferAv1 || !h264;
-            bool av1=(useAv1.Value || !h264) && (supported&DesktopVideoFormats.Av1)!=0 && !av1Failed;
-            if (!av1 && !h264) return false;
+            bool av1=(!h264 || preferAv1 && width*height<slowAv1Area) &&
+                (supported&DesktopVideoFormats.Av1)!=0 && !av1Failed;
+            if (!av1 && !h264) { Reset(); return false; }
 
-            format=av1 ? DesktopPixels.Av1 : DesktopPixels.H264;
+            var selected=av1 ? DesktopPixels.Av1 : DesktopPixels.H264;
+            if (codec is not null && format==selected) return true;
+            // A new transform starts with its own sequence header and reference frame.
+            Reset();
+            format=selected;
             bool hardware=av1 || !h264HardwareFailed;
             try
             {
@@ -50,6 +55,7 @@ internal sealed class DesktopVideoEncoder(DesktopVideoFormats formats) : IDispos
             try
             {
                 if (rate!=bitrate) { active.SetBitrate(bitrate); rate=bitrate; }
+                long started=Stopwatch.GetTimestamp();
                 var bytes=active.Encode(pixels);
                 if (bytes is not null && bytes.Length is >= 13 and <= DesktopProtocol.MaxImage)
                 {
@@ -57,6 +63,13 @@ internal sealed class DesktopVideoEncoder(DesktopVideoFormats formats) : IDispos
                     if (Warmup) warmup--;
                     var frame=new DesktopFrame(0,screen,bytes,format);
                     bounds.Check(frame);
+                    if (!Warmup && format==DesktopPixels.Av1)
+                    {
+                        // If AV1 cannot keep up even with 30 fps, try H.264 at this size.
+                        slowAv1Frames=Stopwatch.GetElapsedTime(started).TotalMilliseconds>1000d/30
+                            ? slowAv1Frames+1 : Math.Max(0,slowAv1Frames-1);
+                        if (slowAv1Frames>=8) slowAv1Area=Math.Min(slowAv1Area,width*height);
+                    }
                     return frame;
                 }
                 MarkFailed(); // This driver did not deliver one bounded access unit in low-latency mode.
@@ -80,7 +93,7 @@ internal sealed class DesktopVideoEncoder(DesktopVideoFormats formats) : IDispos
         Reset();
     }
 
-    private void Reset() { codec?.Dispose(); codec=null; }
+    private void Reset() { codec?.Dispose(); codec=null; slowAv1Frames=0; }
     public void Dispose()=>Reset();
 }
 

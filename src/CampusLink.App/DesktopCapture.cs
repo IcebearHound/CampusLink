@@ -7,7 +7,7 @@ using Drawing = System.Drawing;
 
 namespace CampusLink.App;
 
-/// <summary>A reusable top-down pixel surface. Only the bounding region of changed tiles is encoded.</summary>
+/// <summary>A reusable top-down pixel surface. Distant changes can be sent as separate image regions.</summary>
 internal sealed class DesktopCapture : IDisposable
 {
     private readonly Drawing.Rectangle area;
@@ -15,12 +15,13 @@ internal sealed class DesktopCapture : IDisposable
     private readonly IntPtr surface, dib, pixels, oldBitmap;
     private readonly Drawing.Bitmap bitmap;
     private readonly byte[] previous;
+    private readonly DesktopDamage damage;
+    private readonly Queue<DesktopFrame> pending=new(DesktopDamage.MaxRegions-1);
     private readonly MemoryStream encoded = new();
     private readonly EncoderParameters settings = new(1);
     private static readonly ImageCodecInfo Codec = ImageCodecInfo.GetImageEncoders().Single(c => c.FormatID == ImageFormat.Jpeg.Guid);
     private bool first = true;
     private long lastVideo,lastPreview;
-    private const int Tile = 64;
 
     internal DesktopCapture(Drawing.Rectangle area,int edge,bool videoAligned=false)
     {
@@ -31,6 +32,7 @@ internal sealed class DesktopCapture : IDisposable
         height = Math.Max(1,(int)Math.Round(area.Height * scale));
         if (videoAligned && width>=16 && height>=16) { width&=~15; height&=~15; }
         previous = GC.AllocateUninitializedArray<byte>(width * height * 4);
+        damage=new(width,height);
         IntPtr screen = GetDC(IntPtr.Zero);
         try { surface = CreateCompatibleDC(screen); }
         finally { if (screen != IntPtr.Zero) ReleaseDC(IntPtr.Zero,screen); }
@@ -50,17 +52,28 @@ internal sealed class DesktopCapture : IDisposable
 
     internal readonly record struct FrameCost(bool Motion,bool Initial);
 
-    internal unsafe DesktopFrame? Capture(int sequence,int motionQuality,DesktopDuplication? gpu,bool highRefresh,out FrameCost cost,DesktopVideoPipeline? video=null,int bitrate=0,bool preferAv1=false)
+    internal bool HasPending=>pending.Count!=0;
+    internal DesktopFrame? TakePending()=>pending.TryDequeue(out var frame) ? frame : null;
+    internal unsafe Span<byte> Pixels=>new((void*)pixels,previous.Length);
+
+    internal DesktopFrame? Capture(int motionQuality,DesktopDuplication? gpu,bool highRefresh,out FrameCost cost,DesktopVideoPipeline? video=null,int bitrate=0,bool preferAv1=false)
+    {
+        long started=Stopwatch.GetTimestamp();
+        if (gpu is null) CopyGdi();
+        else if (!gpu.Copy(pixels,width,height,first || NeedsRefinement)) { cost=default; return null; }
+        return EncodeCaptured(started,motionQuality,highRefresh,out cost,video,bitrate,preferAv1);
+    }
+
+    private bool NeedsRefinement=>lastVideo!=0 && Stopwatch.GetElapsedTime(lastVideo).TotalMilliseconds>=280;
+
+    internal DesktopFrame? EncodeCaptured(long started,int motionQuality,bool highRefresh,out FrameCost cost,DesktopVideoPipeline? video=null,int bitrate=0,bool preferAv1=false)
     {
         cost=default;
-        long started=Stopwatch.GetTimestamp();
-        bool refine=lastVideo!=0 && Stopwatch.GetElapsedTime(lastVideo).TotalMilliseconds>=280;
-        if (gpu is null) CopyGdi();
-        else if (!gpu.Copy(pixels,width,height,first || refine)) return null;
-        var current = new ReadOnlySpan<byte>((void*)pixels, previous.Length);
+        bool refine=NeedsRefinement;
+        ReadOnlySpan<byte> current=Pixels;
         int changed=0;
         var screen=new DesktopRegion(width,height,0,0,width,height);
-        var region=first ? screen : DirtyRegion(previous,current,width,height,out changed);
+        var region=first ? screen : damage.Measure(previous,current,out changed);
         bool motion=changed>=width*height*.24;
         if ((motion || (!refine && lastVideo!=0 && region.Valid)) && video is { Available:true } &&
             (width&15)==0 && (height&15)==0 && video.Schedule(screen,current,bitrate,preferAv1,started))
@@ -83,6 +96,20 @@ internal sealed class DesktopCapture : IDisposable
         }
         if (!region.Valid) return null;
         cost=new(motion && !refine,first || refine || preview);
+        // Office edits can touch opposite corners at once (e.g. a cell and its formula bar).
+        // Only split cheap still-image updates; the video stream keeps full reference frames.
+        Span<DesktopRegion> updates=stackalloc DesktopRegion[DesktopDamage.MaxRegions];
+        updates[0]=region;
+        int count=!motion && !first && !refine ? damage.Split(updates) : 1;
+        var leading=EncodeRegion(current,updates[0],motion,refine,preview,motionQuality,highRefresh);
+        for (int i=1;i<count;i++)
+            pending.Enqueue(EncodeRegion(current,updates[i],false,false,false,motionQuality,highRefresh));
+        first=false;
+        return leading;
+    }
+
+    private DesktopFrame EncodeRegion(ReadOnlySpan<byte> current,DesktopRegion region,bool motion,bool refine,bool preview,int motionQuality,bool highRefresh)
+    {
         DesktopPixels format=DesktopPixels.Jpeg;
         if (!motion && CompressDesktop(current,region,highRefresh))
         {
@@ -98,15 +125,14 @@ internal sealed class DesktopCapture : IDisposable
             if (encoded.Length>DesktopProtocol.MaxImage) Encode(image,52);
             if (encoded.Length > DesktopProtocol.MaxImage) throw new IOException("画面细节过多，无法按当前画质发送。");
         }
-        first = false;
-        // The sender only captures after obtaining credit, so every captured delta is sent in order.
+        // All regions from this snapshot are drained in order before the next capture.
         if (region.Full) current.CopyTo(previous);
         else for (int row=region.Y;row<region.Y+region.RegionHeight;row++)
         {
             int offset=(row*width+region.X)*4, count=region.RegionWidth*4;
             current.Slice(offset,count).CopyTo(previous.AsSpan(offset,count));
         }
-        return new(sequence,region,encoded.ToArray(),format);
+        return new(0,region,encoded.ToArray(),format);
     }
 
     private void CopyGdi()
@@ -125,20 +151,22 @@ internal sealed class DesktopCapture : IDisposable
         finally { ReleaseDC(IntPtr.Zero,screen); }
     }
 
-    // Flat colors and text compress well without chroma subsampling; use JPEG for photos and motion
-    // with many color transitions. Reject a lossless result that would consume too much of the queue.
+    // Try lossless for small UI patches. For larger images, skip it when the sampled pixels look photographic.
     private bool CompressDesktop(ReadOnlySpan<byte> bytes,DesktopRegion region,bool highRefresh)
     {
         var words=MemoryMarshal.Cast<byte,uint>(bytes);
-        int same=0, tested=0;
-        for (int y=region.Y; y<region.Y+region.RegionHeight; y+=17)
-            for (int x=region.X+1;x<region.X+region.RegionWidth;x+=19)
-            {
-                int i=y*width+x;
-                if (((words[i]^words[i-1]) & 0xffffff)==0) same++;
-                tested++;
-            }
-        if (tested==0 || same*5<tested*4) return false;
+        if (region.Full || region.RegionWidth*region.RegionHeight>32_768)
+        {
+            int same=0,tested=0;
+            for (int y=region.Y;y<region.Y+region.RegionHeight;y+=17)
+                for (int x=region.X+1;x<region.X+region.RegionWidth;x+=19)
+                {
+                    int i=y*width+x;
+                    if (((words[i]^words[i-1]) & 0xffffff)==0) same++;
+                    tested++;
+                }
+            if (tested==0 || same*5<tested*4) return false;
+        }
         encoded.SetLength(0);
         using (var compressed=new ZLibStream(encoded,region.Full || highRefresh && region.RegionWidth*region.RegionHeight<=180_000 ? CompressionLevel.Fastest : CompressionLevel.Optimal,leaveOpen:true))
         {
@@ -156,32 +184,6 @@ internal sealed class DesktopCapture : IDisposable
         settings.Param[0] = parameter;
         try { image.Save(encoded,Codec,settings); }
         finally { settings.Param[0] = null!; }
-    }
-
-    internal static DesktopRegion DirtyRegion(ReadOnlySpan<byte> previous, ReadOnlySpan<byte> current, int width,int height,out int changed)
-    {
-        changed=0;
-        if (previous.SequenceEqual(current)) return default;
-        int left = width, top = height, right = 0, bottom = 0, stride = width * 4;
-        for (int y = 0; y < height; y += Tile)
-        {
-            int rows = Math.Min(Tile,height-y);
-            if (previous.Slice(y*stride,rows*stride).SequenceEqual(current.Slice(y*stride,rows*stride))) continue;
-            for (int x = 0; x < width; x += Tile)
-            {
-                int columns = Math.Min(Tile,width-x);
-                for (int row = y; row < y + rows; row++)
-                {
-                    int offset = row * stride + x * 4, count = columns * 4;
-                    if (previous.Slice(offset,count).SequenceEqual(current.Slice(offset,count))) continue;
-                    changed+=columns*rows;
-                    left = Math.Min(left,x); top = Math.Min(top,y);
-                    right = Math.Max(right,x+columns); bottom = Math.Max(bottom,y+rows);
-                    break;
-                }
-            }
-        }
-        return new(width,height,left,top,right-left,bottom-top);
     }
 
     private static IOException Failure(string message) => new(message+"。",new Win32Exception(Marshal.GetLastWin32Error()));

@@ -57,6 +57,7 @@ internal sealed partial class RemoteDesktop : IDisposable
     private readonly TimeProvider clock;
     private MainWindow? WorkspaceOwner => main as MainWindow;
     private readonly Action<string> notify;
+    private readonly DeviceRequestAlerts requests;
     private readonly Func<KnownDevice,bool>? allowAutomatic;
     internal DesktopTrustedDevices? Trusted { get; }
     internal event Action<Peer,bool>? ClipboardSessionChanged;
@@ -72,6 +73,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         this.main = main;
         this.clock = clock ?? TimeProvider.System;
         this.notify = notify;
+        requests = (main as MainWindow)?.Requests ?? new(main);
         Trusted=trusted;
         this.allowAutomatic=allowAutomatic;
         SystemEvents.SessionSwitch += SessionSwitch;
@@ -357,9 +359,8 @@ internal sealed partial class RemoteDesktop : IDisposable
             Accept(s,display,grant?.Control==true,remember:false,grant?.Clipboard==true,grant?.Workspace==true,grant?.WakeLogin==true);
             return;
         }
-        var window = s.Window = NewHostWindow("远程协助请求",444);
-        var body=new StackPanel { Margin=new(20,8,20,20) };
-        window.Content=body;
+        var window = requests.Create("远程协助请求",out var body,444);
+        s.Window = window;
         Caption(body,"「"+peer.Name+"」想查看你的屏幕。只同意你信任的设备，开始前先关闭敏感内容。");
         var picker=new ComboBox { Margin=new(0,12,0,10) };
         AutomationProperties.SetName(picker,"要共享的显示器");
@@ -399,8 +400,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         },primary:true);
         accept.IsEnabled=monitors.Length!=0;
         window.Closed+=(_,_)=> { if (session==s && s.Window==window) End(s,decline:true,close:false); };
-        window.Show();
-        window.Activate();
+        requests.Show(window);
         _=Watch(s);
     }
 

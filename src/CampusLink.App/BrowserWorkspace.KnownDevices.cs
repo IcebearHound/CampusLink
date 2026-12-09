@@ -351,13 +351,7 @@ internal sealed partial class BrowserWorkspace
             bool needsConsent=!peer.AutoConnect;
             if (needsConsent)
             {
-                if (!main.IsVisible) main.Show();
-                if (main.WindowState==WindowState.Minimized) main.WindowState=WindowState.Normal;
-                main.Activate();
-                var decision=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-                ShowApproval(peer.Device.Name,decision);
-                if (!await decision.Task.WaitAsync(ct)) { refused=true; return; }
-                DismissDialog();
+                if (!await AskConnection(peer.Device.Name,ct)) { refused=true; return; }
             }
             KnownStatus($"正在与「{peer.Device.Name}」恢复加密直连…");
             current.Rtc.RemoteDescription(offer.Sdp!,true);
@@ -378,7 +372,6 @@ internal sealed partial class BrowserWorkspace
         {
             if (current is not null && ReferenceEquals(attempt,current))
             {
-                if (dialogScene=="approve" && (failure is null || current.Canceled)) DismissDialog();
                 await Finish(current,failure);
             }
             if (!answered && !closed)

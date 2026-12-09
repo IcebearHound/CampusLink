@@ -15,15 +15,15 @@ using CampusLink.Core;
 
 internal static class KnownReconnectProbe
 {
-    private sealed class FixtureApp(Uri service,string? preview,bool guidance) : App
+    private sealed class FixtureApp(Uri service,string? preview,string scenario) : App
     {
         protected override async void OnStartup(StartupEventArgs e)
         {
             try
             {
                 using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(100));
-                if (guidance) await ExerciseSignalGuidanceAsync(service,preview,timeout.Token);
-                else await ExerciseAsync(service,preview,timeout.Token);
+                if (scenario=="--known-signal-guidance") await ExerciseSignalGuidanceAsync(service,preview,timeout.Token);
+                else await ExerciseAsync(service,preview,scenario=="--device-request-flow",timeout.Token);
                 Shutdown(0);
             }
             catch (Exception ex) { Console.Error.WriteLine(ex); Shutdown(1); }
@@ -33,7 +33,7 @@ internal static class KnownReconnectProbe
     internal static int Run(string[] args)
     {
         var app=new FixtureApp(new Uri(args.ElementAtOrDefault(1) ?? "http://127.0.0.1:43137"),args.ElementAtOrDefault(2),
-            args[0]=="--known-signal-guidance")
+            args[0])
             {ShutdownMode=ShutdownMode.OnExplicitShutdown};
         foreach (string resource in new[] { "Palettes/Light.xaml","Theme.xaml" })
             app.Resources.MergedDictionaries.Add(new ResourceDictionary {Source=new($"pack://application:,,,/CampusLink;component/{resource}")});
@@ -94,7 +94,7 @@ internal static class KnownReconnectProbe
         }
     }
 
-    private static async Task ExerciseAsync(Uri service,string? preview,CancellationToken token)
+    private static async Task ExerciseAsync(Uri service,string? preview,bool requestsOnly,CancellationToken token)
     {
         var root=Directory.CreateTempSubdirectory("campuslink-reconnect-");
         var leftProfile=ProfileAt("A");
@@ -119,9 +119,20 @@ internal static class KnownReconnectProbe
             var join=await Dialog(b,"加入",token);
             Elements<TextBox>(join).First(t=>t.IsVisible).Text=code!;
             Click(join,"加入");
+            a.Hide();
             var approve=await Dialog(a,"允许连接",token);
+            CheckRequest(a,approve);
             Click(approve,"允许连接");
             await Until(()=>left.Connected && right.Connected && Trust(b) is not null,token,"first Windows pairing");
+            a.Show();
+            await CheckIncomingActions();
+            if (requestsOnly)
+            {
+                left.Stop();
+                await Until(()=>!left.SessionBusy && !right.SessionBusy && Trust(a) is not null,token,"disconnect before a manual reconnect");
+                await CheckManualReconnectAndRemote();
+                return;
+            }
             if (Trust(b)!.IsChecked==true) throw new IOException("Automatic reconnect was not opt-in.");
             SetTrust(b,true);
             RememberedDevice Saved() => new KnownDevicesStore(rightProfile.Root).Devices.Single();
@@ -137,7 +148,7 @@ internal static class KnownReconnectProbe
             await Task.Delay(250,token);
             b.Hide();
             await DropAndRecover("one-sided trust, receiver hidden");
-            if (b.IsVisible || Application.Current.Windows.OfType<Window>().Any(w=>w.Owner==b && w.IsVisible))
+            if (b.IsVisible || b.Requests.Count!=0 || Application.Current.Windows.OfType<Window>().Any(w=>w.Owner==b && w.IsVisible))
                 throw new IOException("The unattended receiver displayed a confirmation window.");
             await Until(()=>HostSharing() is null,token,"old sharing session ends after transport loss");
             await RequestAutomaticRemote("authenticated link after automatic reconnect");
@@ -174,15 +185,7 @@ internal static class KnownReconnectProbe
                 Application.Current.Windows.OfType<Window>().Any(w=>w.Owner==b && w.IsVisible))
                 throw new IOException("A revoked peer was admitted or prompted on an automatic attempt.");
 
-            Click(left.PairingPanel,"连接");
-            var manual=await Dialog(b,"允许连接",token);
-            Click(manual,"允许连接");
-            await Until(()=>left.Connected && right.Connected,token,"manual saved-device reconnect still asks for consent");
-            await Until(()=>left.DesktopAvailable && right.DesktopAvailable,token,"desktop available after manual reconnect");
-            left.OpenDesktop();
-            Window? remoteRequest=null;
-            await Until(()=> (remoteRequest=HostWindow("远程协助请求")) is not null,token,"revoked remote permission still prompts");
-            Click(remoteRequest!,"拒绝");
+            await CheckManualReconnectAndRemote();
             Console.WriteLine("PASS Windows trusted reconnect and remote desktop: explicit opt-in, hidden receiver, view-only sharing, revocation, and manual compatibility");
         }
         finally
@@ -198,6 +201,52 @@ internal static class KnownReconnectProbe
             profile.Settings.ShowWorkspaceInThisPc=false;
             profile.Settings.ReceiveDirectory=Path.Combine(profile.Root,"received");
             return profile;
+        }
+
+        async Task CheckIncomingActions()
+        {
+            b.Hide();
+            try
+            {
+                var senderClipboard=left.ClipboardBinding!;
+                senderClipboard.Enable(true);
+                var clipboard=await Dialog(b,"同意绑定",token);
+                CheckRequest(b,clipboard);
+                senderClipboard.Enable(false);
+                await Until(()=>b.Requests.Count==0,token,"clipboard withdrawal dismisses the popup");
+                if (right.ClipboardBinding?.Active==true) throw new IOException("Clipboard bound without consent.");
+
+                var sender=Field<BrowserTransfers>(left,"transfers");
+                var path=Path.Combine(root.FullName,"large-file.bin");
+                using (var file=File.Create(path)) file.SetLength(BrowserTransfers.ConfirmationBytes+1);
+                var offer=await sender.PrepareAsync(path,"file","测试大文件.bin",token);
+                var sent=sender.SendAsync(offer,false,token);
+                var receive=await Dialog(b,"接收",token);
+                CheckRequest(b,receive);
+                Click(receive,"拒绝");
+                try { await sent; throw new IOException("The rejected file was sent."); }
+                catch (BrowserTransferDeclined) { }
+                await Until(()=>b.Requests.Count==0,token,"file refusal closes the popup");
+                Console.WriteLine("PASS hidden receiver: incoming clipboard withdrawal and large-file rejection");
+            }
+            finally { b.Show(); }
+        }
+
+        async Task CheckManualReconnectAndRemote()
+        {
+            b.WindowState=WindowState.Minimized;
+            Click(left.PairingPanel,"连接");
+            var manual=await Dialog(b,"允许连接",token);
+            CheckRequest(b,manual);
+            Click(manual,"允许连接");
+            await Until(()=>left.Connected && right.Connected,token,"manual saved-device reconnect still asks for consent");
+            await Until(()=>left.DesktopAvailable && right.DesktopAvailable,token,"desktop available after manual reconnect");
+            left.OpenDesktop();
+            var remoteRequest=await Dialog(b,"开始共享",token);
+            CheckRequest(b,remoteRequest);
+            Click(remoteRequest,"拒绝");
+            await Until(()=>b.Requests.Count==0,token,"remote request closes after refusal");
+            Console.WriteLine("PASS minimized receiver: saved-device reconnect and remote-assistance refusal");
         }
 
         async Task DropAndRecover(string scenario)
@@ -230,7 +279,7 @@ internal static class KnownReconnectProbe
                 throw new IOException("Automatic desktop consent granted more than screen viewing: "+scenario);
             await Until(()=>Application.Current.Windows.OfType<DesktopViewer>().Any(w=>w.IsVisible &&
                 Elements<Image>(w).Any(i=>i.Source is WriteableBitmap) &&
-                Elements<TextBlock>(w).Any(t=>t.Text.EndsWith(" · 仅观看",StringComparison.Ordinal))),token,scenario+" draws a view-only frame");
+                !Field<bool>(w,"control")),token,scenario+" draws a view-only frame");
             await Until(()=>left.ClipboardBinding is {Active:false,StartingWithDesktop:false} &&
                 right.ClipboardBinding is {Active:false,StartingWithDesktop:false},token,scenario+" does not bind the clipboard");
             Console.WriteLine("PASS automatic remote desktop, view only: "+scenario);
@@ -277,8 +326,16 @@ internal static class KnownReconnectProbe
     {
         Window? dialog=null;
         await Until(()=> (dialog=Application.Current.Windows.OfType<Window>().FirstOrDefault(w=>
-            w.Owner==owner && w.IsVisible && Elements<Button>(w).Any(b=>HasLabel(b,label)))) is not null,token,label);
+            (w.Owner==owner || (owner as MainWindow)?.Requests.Contains(w)==true) &&
+            w.IsVisible && Elements<Button>(w).Any(b=>HasLabel(b,label)))) is not null,token,label);
         return dialog!;
+    }
+    private static void CheckRequest(MainWindow receiver,Window popup)
+    {
+        if (!receiver.Requests.Contains(popup) || popup.Owner is not null || !popup.ShowInTaskbar || !popup.IsVisible ||
+            receiver.IsVisible && receiver.WindowState!=WindowState.Minimized ||
+            !Elements<TextBlock>(popup).Any(t=>t.Text.StartsWith("收到于 ",StringComparison.Ordinal)))
+            throw new IOException("Device consent did not surface independently with a timestamp and taskbar entry.");
     }
     private static async Task Until(Func<bool> ready,CancellationToken token,string stage)
     {

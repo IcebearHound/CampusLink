@@ -32,6 +32,7 @@ public partial class MainWindow : Window
     internal bool InMeshRoom => browser.InRoom;
     internal bool WebSessionBusy => browser.SessionBusy;
     internal Window? RemoteViewer => browser.RemoteViewer;
+    internal DeviceRequestAlerts Requests { get; }
     internal bool DeviceConnected => browser.Connected;
     internal string DeviceConnectionStatus => DeviceConnected ? "已连接" : browser.Pairing ? "正在配对" : "未连接";
     internal string DeviceDisplayName => browser.Connected ? browser.PeerName : "还未连接设备";
@@ -48,6 +49,7 @@ public partial class MainWindow : Window
     {
         this.state = state;
         InitializeComponent();
+        Requests = new(this);
         DataContext = state;
         cache = new(state);
         browser = new(this,cache,pairingService);

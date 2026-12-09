@@ -256,12 +256,15 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
         }
     }
 
-    public async Task DecideAsync(BrowserIncoming item,bool accept)
+    public Task DecideAsync(BrowserIncoming item,bool accept) => DecideAsync(item,accept,onlyWaiting:false);
+
+    public async Task DecideAsync(BrowserIncoming item,bool accept,bool onlyWaiting)
     {
         await gate.WaitAsync().ConfigureAwait(false);
         try
         {
-            if (current is not { } link || link.Peer != item.Peer || item.Completed) return;
+            if (current is not { } link || link.Peer != item.Peer || item.Completed ||
+                onlyWaiting && (link.Receiving != item || item.Status != "waiting")) return;
             if (!accept)
             {
                 if (item.Status is not ("waiting" or "receiving" or "paused" or "interrupted")) return;

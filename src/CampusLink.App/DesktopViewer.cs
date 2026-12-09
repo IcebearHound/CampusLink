@@ -3,7 +3,6 @@ using System.Diagnostics;
 using System.Windows.Automation;
 using System.Windows.Interop;
 using System.Windows.Controls.Primitives;
-using System.Windows.Shell;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -26,13 +25,8 @@ internal sealed class DesktopViewer : Window
     private readonly StackPanel signal = new() { Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Center,Background=Brushes.Transparent };
     private readonly Border[] signalBars = new Border[4];
     private readonly Border fileDock;
-    private readonly Border windowClose;
+    private readonly Border fullscreenChrome;
     private readonly Button fileUp, takeFile;
-    private readonly WindowChrome frameChrome = new()
-    {
-        CaptionHeight=0, ResizeBorderThickness=SystemParameters.WindowResizeBorderThickness,
-        GlassFrameThickness=new(0), UseAeroCaptionButtons=false
-    };
     private readonly ListBox targetFiles = new() { BorderThickness=new(0) };
     private readonly Action<string> listFiles, getFile;
     private readonly Action<bool> syncClipboard;
@@ -57,9 +51,6 @@ internal sealed class DesktopViewer : Window
     private ushort cursorX,cursorY;
     private WindowState prior;
     private Rect priorBounds;
-    private WindowStyle priorStyle;
-    private ResizeMode priorMode;
-    private Size priorLimit;
     private readonly System.Windows.Shapes.Path arrow;
 
     internal DesktopViewer(string device, Action<DesktopInput> send, Func<string,bool> sendText, Action stop,
@@ -186,6 +177,8 @@ internal sealed class DesktopViewer : Window
         fileDock.SetResourceReference(Border.BackgroundProperty,"Inset");
         DockPanel.SetDock(fileDock,Dock.Right);
         root.Children.Add(fileDock);
+        // Keep the HUD and local text input usable beside the files pane in a narrow window.
+        root.SizeChanged+=(_,e)=>fileDock.MaxWidth=Math.Max(0,e.NewSize.Width-260);
 
         var viewport=new Grid();
         viewport.Children.Add(stage);
@@ -212,29 +205,28 @@ internal sealed class DesktopViewer : Window
         var hud=new Border { Child=hudRow,Background=new SolidColorBrush(Color.FromArgb(230,18,25,38)),
             CornerRadius=new(9),Margin=new(12),HorizontalAlignment=HorizontalAlignment.Left,
             VerticalAlignment=VerticalAlignment.Bottom };
-        hud.MouseLeftButtonDown+=(_,e)=>
-        {
-            if (stage.Visibility==Visibility.Visible && !fullscreen && IsActive && e.LeftButton==MouseButtonState.Pressed)
-            { e.Handled=true; DragMove(); }
-        };
         viewport.Children.Add(textPanel);
         viewport.Children.Add(hud);
         root.Children.Add(viewport);
         RenderHud();
-        var closeButton=new Button
+        var minimizeFullscreen=FullscreenButton("minimize","最小化");
+        minimizeFullscreen.Command=SystemCommands.MinimizeWindowCommand;
+        var exitFullscreen=FullscreenButton("maximize","退出全屏","退出全屏（Esc）");
+        exitFullscreen.Click+=(_,_) =>
         {
-            Width=36,Height=34,Padding=new(0),Foreground=Brushes.WhiteSmoke,Background=Brushes.Transparent,
-            BorderBrush=Brushes.Transparent,Command=SystemCommands.CloseWindowCommand,ToolTip="关闭远程桌面"
+            ToggleFullscreen();
+            more.Focus();
         };
-        Glyph.SetIcon(closeButton,"close");
-        AutomationProperties.SetName(closeButton,"关闭窗口");
-        windowClose=new Border
+        var closeFullscreen=FullscreenButton("close","关闭远程桌面");
+        closeFullscreen.Command=SystemCommands.CloseWindowCommand;
+        fullscreenChrome=new Border
         {
-            Child=closeButton,Background=hud.Background,CornerRadius=hud.CornerRadius,Margin=new(12),
+            Child=new StackPanel { Orientation=Orientation.Horizontal,Children={minimizeFullscreen,exitFullscreen,closeFullscreen} },
+            Background=hud.Background,CornerRadius=hud.CornerRadius,Padding=new(2),Margin=new(10),
             HorizontalAlignment=HorizontalAlignment.Right,VerticalAlignment=VerticalAlignment.Top,
             Visibility=Visibility.Collapsed
         };
-        Content = new Grid { Children = { root,windowClose } };
+        Content = new Grid { Children={root,fullscreenChrome} };
         AutomationProperties.SetName(stage,"远程屏幕");
         RenderOptions.SetBitmapScalingMode(image,BitmapScalingMode.HighQuality);
 
@@ -345,19 +337,16 @@ internal sealed class DesktopViewer : Window
         }
         double centerX=Left+ActualWidth/2, centerY=Top+ActualHeight/2;
         ClearValue(StyleProperty);
-        WindowStyle=WindowStyle.None;
-        WindowChrome.SetWindowChrome(this,frameChrome);
-        MaxWidth=workArea.Width;
-        MaxHeight=workArea.Height;
-        MinWidth=Math.Min(530,MaxWidth);
-        MinHeight=Math.Min(340,MaxHeight);
-        Width=Math.Min(1080,MaxWidth);
-        Height=Math.Min(720,MaxHeight);
+        // Use the actual Windows caption and resize frame so the shell can Snap the viewer.
+        WindowStyle=WindowStyle.SingleBorderWindow;
+        MinWidth=Math.Min(440,workArea.Width);
+        MinHeight=Math.Min(280,workArea.Height);
+        Width=Math.Min(1080,workArea.Width);
+        Height=Math.Min(720,workArea.Height);
         SizeToContent=SizeToContent.Manual;
         Left=Math.Max(workArea.Left,Math.Min(centerX-Width/2,workArea.Right-Width));
         Top=Math.Max(workArea.Top,Math.Min(centerY-Height/2,workArea.Bottom-Height));
         ResizeMode=ResizeMode.CanResize;
-        windowClose.Visibility=Visibility.Visible;
         stage.Visibility=full.Visibility=monitorAction.Visibility=Visibility.Visible;
         signal.Visibility=Visibility.Visible;
         fileAction.Visibility=workspaceAvailable ? Visibility.Visible : Visibility.Collapsed;
@@ -377,6 +366,18 @@ internal sealed class DesktopViewer : Window
         item.Click+=(_,_)=>action();
         menu.Items.Add(item);
         return item;
+    }
+
+    private static Button FullscreenButton(string icon,string name,string? tooltip=null)
+    {
+        var button=new Button
+        {
+            Content=new Glyph { Kind=icon,Width=14,Height=14 },Width=34,Height=30,MinHeight=0,Padding=new(0),
+            HorizontalContentAlignment=HorizontalAlignment.Center,Foreground=Brushes.WhiteSmoke,
+            Background=Brushes.Transparent,BorderBrush=Brushes.Transparent,ToolTip=tooltip ?? name
+        };
+        AutomationProperties.SetName(button,name);
+        return button;
     }
 
     private void UpdateFrameRate(double? fps)
@@ -596,24 +597,17 @@ internal sealed class DesktopViewer : Window
         if (!fullscreen)
         {
             prior=WindowState;
-            priorStyle=WindowStyle; priorMode=ResizeMode;
-            priorLimit=new(MaxWidth,MaxHeight);
             priorBounds=prior==WindowState.Normal ? new(Left,Top,ActualWidth,ActualHeight) : RestoreBounds;
             WindowState=WindowState.Normal;
             WindowStyle=WindowStyle.None;
-            WindowChrome.SetWindowChrome(this,null);
             ResizeMode=ResizeMode.NoResize;
-            MaxWidth=MaxHeight=double.PositiveInfinity;
             WindowState=WindowState.Maximized;
         }
         else
         {
             WindowState=WindowState.Normal;
-            WindowStyle=priorStyle;
-            WindowChrome.SetWindowChrome(this,frameChrome);
-            ResizeMode=priorMode;
-            MaxWidth=priorLimit.Width;
-            MaxHeight=priorLimit.Height;
+            WindowStyle=WindowStyle.SingleBorderWindow;
+            ResizeMode=ResizeMode.CanResize;
             if (!priorBounds.IsEmpty)
             {
                 Left=priorBounds.Left; Top=priorBounds.Top;
@@ -622,7 +616,9 @@ internal sealed class DesktopViewer : Window
             WindowState=prior;
         }
         fullscreen=!fullscreen;
-        windowClose.Visibility=fullscreen ? Visibility.Collapsed : Visibility.Visible;
+        fullscreenChrome.Visibility=fullscreen ? Visibility.Visible : Visibility.Collapsed;
+        // Leave room for the overlaid controls even when the file pane is open.
+        fileDock.Padding=fullscreen ? new(0,36,0,0) : new(0);
         full.Header=fullscreen ? "退出全屏" : "全屏";
         if (control) stage.Focus();
     }
