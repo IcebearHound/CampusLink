@@ -4,7 +4,10 @@ using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Windows.Interop;
 using Microsoft.Win32;
+using Forms = System.Windows.Forms;
+using PixelSize = System.Drawing.Size;
 
 namespace CampusLink.App;
 
@@ -137,7 +140,27 @@ internal static class MoonlightStream
     internal static ProcessStartInfo OpenClient(string executable) =>
         new(executable) { UseShellExecute=false,WorkingDirectory=Path.GetDirectoryName(executable)! };
 
-    internal static ProcessStartInfo Command(string executable,string address,bool pair,MoonlightQuality quality,bool statistics)
+    internal static PixelSize DisplaySize(Window? window)
+    {
+        if (window is null) return default;
+        var handle=new WindowInteropHelper(window).Handle;
+        // The per-monitor-DPI-aware app gets physical pixels from the screen, unlike WPF window sizes.
+        return handle==IntPtr.Zero ? default : Forms.Screen.FromHandle(handle).Bounds.Size;
+    }
+
+    private static string? AutomaticResolution(PixelSize display)
+    {
+        if (display.Width<=0 || display.Height<=0) return null;
+        // Keep the monitor's aspect ratio, within a 4K UHD frame in either orientation.
+        double scale=Math.Min(1,Math.Min(3840.0/Math.Max(display.Width,display.Height),
+            2160.0/Math.Min(display.Width,display.Height)));
+        int width=(int)(display.Width*scale)&~1;
+        int height=(int)(display.Height*scale)&~1;
+        return width>0 && height>0 ? FormattableString.Invariant($"{width}x{height}") : null;
+    }
+
+    internal static ProcessStartInfo Command(string executable,string address,bool pair,MoonlightQuality quality,bool statistics,
+        PixelSize displaySize=default)
     {
         var start=OpenClient(executable);
         start.ArgumentList.Add(pair ? "pair" : "stream");
@@ -154,6 +177,12 @@ internal static class MoonlightStream
             if (settings.Length>0)
                 foreach (string setting in new[] { "--video-codec","auto","--video-decoder","hardware",
                     "--vsync","--frame-pacing","--no-hdr","--no-yuv444" }) start.ArgumentList.Add(setting);
+            else if (quality==MoonlightQuality.Adaptive && AutomaticResolution(displaySize) is { } resolution)
+            {
+                // V+ recalculates the recommended bitrate for --resolution when no bitrate is forced.
+                start.ArgumentList.Add("--resolution");
+                start.ArgumentList.Add(resolution);
+            }
             start.ArgumentList.Add("--absolute-mouse");
             start.ArgumentList.Add("--no-quit-after");
             start.ArgumentList.Add(statistics ? "--performance-overlay" : "--no-performance-overlay");

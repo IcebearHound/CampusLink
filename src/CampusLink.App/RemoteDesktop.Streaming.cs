@@ -227,7 +227,8 @@ internal sealed partial class RemoteDesktop
             s.Viewer?.SetPending(firstPair ? "首次配对：请在 Moonlight 中确认…" : "正在打开串流…");
             string path=await new BundledStreaming(workspace.LocalProfilePath).PrepareAsync(BundledStreaming.Client,token,managedClient:true);
             token.ThrowIfCancellationRequested();
-            var command=MoonlightStream.Command(path,endpoint,firstPair,MoonlightQuality.Adaptive,false);
+            var command=MoonlightStream.Command(path,endpoint,firstPair,MoonlightQuality.Adaptive,false,
+                MoonlightStream.DisplaySize(s.Window));
             command.Environment.Remove("MOONLIGHT_CLIPBOARD_HELPER");
             string? pin=null;
             if (firstPair)
