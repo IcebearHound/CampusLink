@@ -22,6 +22,8 @@ jobs:
       - run: dotnet run --project tests/CampusLink.Smoke -c Release --no-build
       - name: Check lossless updates for sparse desktop changes
         run: dotnet run --project tests/CampusLink.DesktopProbe -c Release --no-build -- --office-deltas
+      - name: Check the adaptive desktop codec policy
+        run: dotnet run --project tests/CampusLink.DesktopProbe -c Release --no-build -- --codec-policy
       - name: Check that expired remote desktop sessions can be retried
         run: dotnet run --project tests/CampusLink.DesktopProbe -c Release --no-build -- --desktop-timeout-retry
       - name: Check native remote viewer resizing and fullscreen

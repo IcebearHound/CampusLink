@@ -1,20 +1,20 @@
-using System.Diagnostics;
-
 namespace CampusLink.App;
 
 /// <summary>Trades image size and JPEG quality for responsive delivery before reducing the frame cadence.</summary>
-internal sealed class DesktopPacing(bool preferVideo=false)
+internal sealed class DesktopPacing(bool preferVideo=false,TimeProvider? time=null)
 {
     internal readonly record struct Plan(int Edge,int Fps,int MotionQuality,int CreditFrames,int Bitrate,bool PreferAv1);
     private static readonly int[] Edges=[960,1280,1600,1920,2560];
     private const int MaxBytes=1024*1024;
+    private readonly TimeProvider clock=time ?? TimeProvider.System;
     private readonly object gate=new();
     private readonly Queue<(int Sequence,long At,int Bytes,bool Initial)> waiting=[];
     private int level=preferVideo ? 3 : Edges.Length-1, fps=60, quality=77, outstanding, samples, pressure, recovery;
     private double sendDelay, minimumDelay, workTime, payload;
     private int bitrate=10_000_000;
-    private long lastVideo,lastRate=Stopwatch.GetTimestamp();
-    private long lastChange=Stopwatch.GetTimestamp();
+    private long? lastVideo;
+    private long lastRate=(time ?? TimeProvider.System).GetTimestamp();
+    private long lastChange=(time ?? TimeProvider.System).GetTimestamp();
     private bool gpu,preferAv1;
 
     internal void SetCapture(bool accelerated)
@@ -26,8 +26,8 @@ internal sealed class DesktopPacing(bool preferVideo=false)
     {
         lock (gate)
         {
-            var oldest=waiting.TryPeek(out var first) && !first.Initial ? Stopwatch.GetElapsedTime(first.At).TotalMilliseconds : 0;
-            bool video=lastVideo!=0 && Stopwatch.GetElapsedTime(lastVideo).TotalSeconds<1;
+            var oldest=waiting.TryPeek(out var first) && !first.Initial ? clock.GetElapsedTime(first.At).TotalMilliseconds : 0;
+            bool video=lastVideo is { } last && clock.GetElapsedTime(last).TotalSeconds<1;
             if (video && (oldest>145 || sendDelay>Math.Max(92,minimumDelay+48))) AdjustBitrate(false);
             if (oldest>220 && (!video || bitrate<=3_000_000)) Slow(video);
             int cadence=video ? Math.Min(fps,60) : fps;
@@ -50,9 +50,10 @@ internal sealed class DesktopPacing(bool preferVideo=false)
     {
         lock (gate)
         {
-            waiting.Enqueue((sequence,Stopwatch.GetTimestamp(),bytes,initial));
+            long now=clock.GetTimestamp();
+            waiting.Enqueue((sequence,now,bytes,initial));
             outstanding+=bytes;
-            if (video) lastVideo=Stopwatch.GetTimestamp();
+            if (video) lastVideo=now;
             // Skip startup and count several patches from one capture as one work sample.
             if (initial || continuation) return;
             samples++;
@@ -75,7 +76,7 @@ internal sealed class DesktopPacing(bool preferVideo=false)
             if (video && clear && waiting.Count<=3) AdjustBitrate(true);
             bool canGrow=(!motion || workTime<(video ? 11 : 8) && payload<145*1024) && workTime<headroom && clear;
             recovery=canGrow ? recovery+1 : 0;
-            if (recovery<32 || Stopwatch.GetElapsedTime(lastChange).TotalMilliseconds<1900) return;
+            if (recovery<32 || clock.GetElapsedTime(lastChange).TotalMilliseconds<1900) return;
 
             if (fps<60) { fps=fps<30 ? 30 : video && fps<45 ? 45 : 60; Changed(); }
             else if (level<Edges.Length-1)
@@ -96,15 +97,14 @@ internal sealed class DesktopPacing(bool preferVideo=false)
                 throw new IOException("远程桌面帧确认顺序无效。");
             waiting.Dequeue();
             outstanding-=first.Bytes;
-            double elapsed=Stopwatch.GetElapsedTime(first.At).TotalMilliseconds;
+            double elapsed=clock.GetElapsedTime(first.At).TotalMilliseconds;
             if (first.Initial)
             {
                 if (first.Sequence==1 && preferVideo && first.Bytes>=110_000 && elapsed>=110)
                 {
                     // A sufficiently large first still image gives a conservative initial throughput estimate.
                     double speed=8000d*first.Bytes/elapsed;
-                    preferAv1=speed<11_000_000;
-                    bitrate=(int)Math.Clamp(speed*.68,3_000_000,bitrate);
+                    SetRate((int)Math.Clamp(speed*.68,3_000_000,bitrate));
                 }
                 return;
             }
@@ -115,16 +115,24 @@ internal sealed class DesktopPacing(bool preferVideo=false)
 
     private void AdjustBitrate(bool grow)
     {
-        if (Stopwatch.GetElapsedTime(lastRate).TotalMilliseconds<(grow ? 2100 : 600)) return;
+        if (clock.GetElapsedTime(lastRate).TotalMilliseconds<(grow ? 2100 : 600)) return;
         int next=grow ? Math.Min(16_000_000,bitrate+1_000_000) : Math.Max(3_000_000,bitrate*3/4);
         if (bitrate==next) return;
+        SetRate(next);
+    }
+
+    private void SetRate(int next)
+    {
         bitrate=next;
-        lastRate=Stopwatch.GetTimestamp();
+        lastRate=clock.GetTimestamp();
+        // Favor compression at a low rate, but don't restart the encoder on small rate fluctuations.
+        if (next<=8_000_000) preferAv1=true;
+        else if (next>=12_000_000) preferAv1=false;
     }
 
     private void Slow(bool video)
     {
-        if (Stopwatch.GetElapsedTime(lastChange).TotalMilliseconds<(samples>12 ? 840 : 1000)) return;
+        if (clock.GetElapsedTime(lastChange).TotalMilliseconds<(samples>12 ? 840 : 1000)) return;
         if (fps>60) fps=60;
         else if (video && level<=2 && fps>30) fps=30;
         else if (level>0) level--;
@@ -138,7 +146,7 @@ internal sealed class DesktopPacing(bool preferVideo=false)
     {
         samples=pressure=recovery=0;
         workTime=payload=0;
-        lastChange=Stopwatch.GetTimestamp();
+        lastChange=clock.GetTimestamp();
     }
 
     private static double Smooth(double previous,double value,double weight) =>
