@@ -15,11 +15,10 @@ namespace CampusLink.App;
 /// <summary>One locally authorized desktop session across both paired devices and mesh rooms.</summary>
 internal sealed partial class RemoteDesktop : IDisposable
 {
-    internal sealed class Peer(DesktopTransport wire,string name,Func<string?> route,BrowserClipboard? clipboard,Action<bool>? wakeChanged,Func<string,Task>? offerFile,KnownDevice? automaticIdentity)
+    internal sealed class Peer(DesktopTransport wire,string name,BrowserClipboard? clipboard,Action<bool>? wakeChanged,Func<string,Task>? offerFile,KnownDevice? automaticIdentity)
     {
         public readonly DesktopTransport Wire = wire;
         public readonly string Name = name;
-        public readonly Func<string?> Route = route;
         public readonly BrowserClipboard? Clipboard = clipboard?.SupportsDesktop == true ? clipboard : null;
         public readonly Action<bool>? WakeChanged = wakeChanged;
         public bool? WakeOffered;
@@ -74,10 +73,10 @@ internal sealed partial class RemoteDesktop : IDisposable
         SystemEvents.DisplaySettingsChanged += DisplayChanged;
     }
 
-    internal Peer? Track(DesktopTransport? wire,string name,BrowserClipboard? clipboard=null,KnownDevice? automaticIdentity=null,Func<string?>? route=null,Action<bool>? wakeChanged=null,Func<string,Task>? offerFile=null)
+    internal Peer? Track(DesktopTransport? wire,string name,BrowserClipboard? clipboard=null,KnownDevice? automaticIdentity=null,Action<bool>? wakeChanged=null,Func<string,Task>? offerFile=null)
     {
         if (wire is null || wire.Closed.IsCancellationRequested) return null;
-        var peer = new Peer(wire,name,route ?? (()=>null),clipboard,wakeChanged,offerFile,automaticIdentity);
+        var peer = new Peer(wire,name,clipboard,wakeChanged,offerFile,automaticIdentity);
         _ = Task.Run(() => ReadAsync(peer));
         return peer;
     }
@@ -306,14 +305,13 @@ internal sealed partial class RemoteDesktop : IDisposable
             s.Phase=Phase.Viewing;
             s.Clipboard=s.Peer.Clipboard is not null;
             if (s.Clipboard) SetClipboardSession(s,true);
-            s.Viewer?.Accepted(s.Peer.Name,s.Control,s.Peer.Wire.SupportsTextInput);
-            s.Viewer?.NetworkSample(s.Peer.Route(),null);
+            s.Viewer?.Accepted(s.Control,s.Peer.Wire.SupportsTextInput);
         }
         else if (kind==DesktopMessage.Probe && s.Phase==Phase.Hosting && body.Length==8)
             TrySend(s.Peer,s.Id,DesktopMessage.ProbeReply,body.Span);
         else if (kind==DesktopMessage.ProbeReply && s.Phase==Phase.Viewing && body.Length==8 &&
             BinaryPrimitives.ReadInt64LittleEndian(body.Span)==s.LastProbe && s.LastProbe!=0)
-            s.Viewer?.NetworkSample(s.Peer.Route(),Stopwatch.GetElapsedTime(s.LastProbe).TotalMilliseconds);
+            s.Viewer?.UpdateLatency(Stopwatch.GetElapsedTime(s.LastProbe).TotalMilliseconds);
         else if (FeatureSignal(s,kind,body)) return;
         else if (kind==DesktopMessage.Decline && s.Phase==Phase.Requesting && body.IsEmpty)
             End(s,"对方未同意或暂时无法共享。请确认对方已登录、未锁屏，稍后再试。",send:false);

@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Windows.Automation;
 using System.Windows.Interop;
+using System.Windows.Controls.Primitives;
+using System.Windows.Shell;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -17,21 +19,28 @@ internal sealed class DesktopViewer : Window
     private readonly Image image = new() { Stretch = Stretch.Uniform, SnapsToDevicePixels = true };
     private readonly Canvas pointerLayer = new() { ClipToBounds = true };
     private static readonly Geometry CursorShape = Geometry.Parse("M1,1 L1,19 L6,14 L10,22 L14,20 L10,12 L17,12 Z");
-    private readonly TextBlock label = new(), stream = new();
-    private readonly Button full, close, textButton;
+    private readonly MenuItem full, close, textAction, fileAction, clipboardAction, monitorAction;
     private readonly TextBlock stats = new(), filesState = new() { TextWrapping=TextWrapping.Wrap };
-    private readonly Border hud;
+    private readonly StackPanel monitor = new() { Orientation=Orientation.Horizontal };
+    private readonly StackPanel signal = new() { Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Center,Background=Brushes.Transparent };
+    private readonly Border[] signalBars = new Border[4];
     private readonly Border fileDock;
-    private readonly Button fileButton, fileUp, takeFile, clipboardButton, hudButton;
+    private readonly Button fileUp, takeFile;
+    private readonly WindowChrome frameChrome = new()
+    {
+        CaptionHeight=0, ResizeBorderThickness=SystemParameters.WindowResizeBorderThickness,
+        GlassFrameThickness=new(0), UseAeroCaptionButtons=false
+    };
     private readonly ListBox targetFiles = new() { BorderThickness=new(0) };
     private readonly Action<string> listFiles, getFile;
     private readonly Action<bool> syncClipboard;
-    private string folder="", route="正在连接";
+    private string folder="", pending="等待对方同意…";
     private double? measuredLatency, measuredFps;
     private long lastLatency;
-    private bool clipboardOn, workspaceAvailable;
-    private readonly TextBox textInput = new() { MaxLength=DesktopText.MaxCharacters, FontSize=16, MinWidth=190 };
-    private readonly DockPanel textPanel = new() { Margin=new(14,0,14,9),Visibility=Visibility.Collapsed };
+    private bool clipboardAvailable, clipboardOn, workspaceAvailable, monitorVisible=true;
+    private readonly TextBox textInput = new() { MaxLength=DesktopText.MaxCharacters, FontSize=16, MinWidth=100 };
+    private readonly DockPanel textPanel = new() { Margin=new(12,0,12,59),Visibility=Visibility.Collapsed,
+        VerticalAlignment=VerticalAlignment.Bottom,HorizontalAlignment=HorizontalAlignment.Left,MaxWidth=535 };
     private readonly TextBlock textHint = new() { TextWrapping=TextWrapping.Wrap };
     private long lastMove, lastFrame, sampleStarted;
     private int sampleCount;
@@ -71,53 +80,42 @@ internal sealed class DesktopViewer : Window
 
         var root = new DockPanel();
         root.SetResourceReference(Panel.BackgroundProperty,"Panel");
-        var bar = new StackPanel { Margin = new(14,10,14,8) };
-        DockPanel.SetDock(bar,Dock.Top);
-        root.Children.Add(bar);
-        var buttons = new WrapPanel { Margin=new(0,7,0,0) };
-        full = new Button { Content = "全屏", Visibility=Visibility.Collapsed, Margin = new(0,0,7,0) };
-        full.Click += (_,_) => ToggleFullscreen();
-        textButton=new Button { Content="输入文字…",Visibility=Visibility.Collapsed,Margin=new(0,0,7,0) };
-        textButton.Click+=(_,_) =>
+        var menu = new ContextMenu { Placement=PlacementMode.Top,VerticalOffset=-6 };
+        AutomationProperties.SetName(menu,"远程桌面设置");
+        fileAction = MenuAction(menu,"显示目标文件","folder",()=>
         {
-            if (textPanel.IsVisible) { CloseTextPanel(); return; }
+            var show=fileDock!.Visibility!=Visibility.Visible;
+            SetFileDock(show);
+        },initiallyVisible:false);
+        clipboardAction = MenuAction(menu,"暂停剪贴板同步","clipboard",()=>
+        {
+            clipboardOn=!clipboardOn;
+            syncClipboard(clipboardOn);
+            UpdateClipboardAction();
+        },initiallyVisible:false);
+        textAction = MenuAction(menu,"输入文字…","clipboard",()=>
+        {
+            if (textPanel.Visibility==Visibility.Visible) { CloseTextPanel(); return; }
             textHint.Text="用本机输入法打字，再发送到对方当前的输入框。";
             textPanel.Visibility=Visibility.Visible;
             textInput.Focus();
-        };
-        Glyph.SetIcon(textButton,"clipboard");
-        Glyph.SetIcon(full,"maximize");
-        hudButton=new Button { Content="HUD",Visibility=Visibility.Collapsed,Margin=new(0,0,7,0),ToolTip="显示或隐藏网络监控" };
-        Glyph.SetIcon(hudButton,"devices");
-        clipboardButton=new Button { Content="同步剪贴板",Margin=new(0,0,7,0),Visibility=Visibility.Collapsed };
-        Glyph.SetIcon(clipboardButton,"clipboard");
-        clipboardButton.Click+=(_,_)=>{ clipboardOn=!clipboardOn; syncClipboard(clipboardOn); UpdateClipboardButton(); };
-        fileButton=new Button { Content="目标文件",Margin=new(0,0,7,0),Visibility=Visibility.Collapsed };
-        Glyph.SetIcon(fileButton,"folder");
-        fileButton.Click+=(_,_)=> {
-            fileDock!.Visibility=fileDock.Visibility==Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
-            if (fileDock.Visibility==Visibility.Visible) Navigate(folder);
-        };
-        buttons.Children.Add(hudButton);
-        buttons.Children.Add(clipboardButton);
-        buttons.Children.Add(fileButton);
-        buttons.Children.Add(textButton);
-        buttons.Children.Add(full);
-        close = new Button { Content = "取消请求" };
-        close.Click += (_,_) => stop();
-        buttons.Children.Add(close);
-        var info = new StackPanel { VerticalAlignment=VerticalAlignment.Center, Margin=new(0,0,12,0) };
-        label.Text = device+" · 等待同意";
-        label.TextTrimming = TextTrimming.CharacterEllipsis;
-        label.FontWeight = FontWeights.SemiBold;
-        label.FontSize = 17;
-        stream.Text = "对方同意后才会开始共享";
-        stream.ToolTip="FPS 是实际绘制的画面更新次数。静止画面不会重复发送；采集、网络和本机绘制都会影响更新率。";
-        stream.SetResourceReference(StyleProperty,"Low");
-        info.Children.Add(label);
-        info.Children.Add(stream);
-        bar.Children.Add(info);
-        bar.Children.Add(buttons);
+        },initiallyVisible:false);
+        full = MenuAction(menu,"全屏","maximize",ToggleFullscreen,initiallyVisible:false);
+        full.InputGestureText="F11";
+        MenuAction(menu,"最小化","minimize",()=>WindowState=WindowState.Minimized);
+        monitorAction=MenuAction(menu,"隐藏监控数据","devices",()=>
+        {
+            monitorVisible=!monitorVisible;
+            monitor.Visibility=monitorVisible ? Visibility.Visible : Visibility.Collapsed;
+            monitorAction!.Header=monitorVisible ? "隐藏监控数据" : "显示监控数据";
+        },initiallyVisible:false);
+        menu.Items.Add(new Separator());
+        close=MenuAction(menu,"取消请求","close",stop);
+        var more = new Button { Content="⋯",FontSize=20,FontWeight=FontWeights.SemiBold,
+            Foreground=Brushes.WhiteSmoke,Background=Brushes.Transparent,BorderBrush=Brushes.Transparent,
+            Width=36,Padding=new(0),ToolTip="远程桌面设置",ContextMenu=menu };
+        AutomationProperties.SetName(more,"远程桌面设置");
+        more.Click+=(_,_)=> { menu.PlacementTarget=more; menu.IsOpen=true; };
 
         arrow = new System.Windows.Shapes.Path { Data = CursorShape, Stroke = Brushes.Black, Fill = Brushes.White,
             StrokeThickness = 1.25, Visibility = Visibility.Collapsed };
@@ -125,9 +123,10 @@ internal sealed class DesktopViewer : Window
         video.Children.Add(image);
         video.Children.Add(pointerLayer);
         stage.Child = video;
-        var composer=new StackPanel();
-        DockPanel.SetDock(textPanel,Dock.Top);
-        textPanel.Children.Add(composer);
+        var composer=new StackPanel { MinWidth=230 };
+        var composerCard=new Border { Child=composer };
+        composerCard.SetResourceReference(StyleProperty,"Card");
+        textPanel.Children.Add(composerCard);
         textHint.SetResourceReference(StyleProperty,"Low");
         textHint.Margin=new(0,0,0,6);
         composer.Children.Add(textHint);
@@ -148,7 +147,6 @@ internal sealed class DesktopViewer : Window
         textInput.TextChanged+=(_,_)=>sendButton.IsEnabled=textInput.Text.Length>0;
         InputMethod.SetIsInputMethodEnabled(textInput,true);
         InputMethod.SetIsInputMethodEnabled(stage,false); // Forward physical keys for the host's own IME.
-        root.Children.Add(textPanel);
         var workspaceBar=new StackPanel { Margin=new(12) };
         workspaceBar.Children.Add(MainWindow.CardHeading("目标共享文件","folder"));
         filesState.SetResourceReference(StyleProperty,"Low");
@@ -191,12 +189,32 @@ internal sealed class DesktopViewer : Window
         stats.Foreground=Brushes.WhiteSmoke;
         stats.FontSize=12;
         stats.FontWeight=FontWeights.SemiBold;
-        AutomationProperties.SetName(stats,"远程桌面网络监控");
-        hud=new Border { Child=stats,Visibility=Visibility.Collapsed, Background=new SolidColorBrush(Color.FromArgb(220,18,25,38)),
-            CornerRadius=new(8),Padding=new(10,5,10,5),Margin=new(12),HorizontalAlignment=HorizontalAlignment.Left,
-            VerticalAlignment=VerticalAlignment.Bottom,IsHitTestVisible=false };
-        hud.ToolTip="RTT 为远程桌面消息往返时间。静止画面不会重复刷新。";
-        hudButton.Click+=(_,_)=>hud.Visibility=hud.Visibility==Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
+        stats.VerticalAlignment=VerticalAlignment.Center;
+        stats.Margin=new(7,0,7,0);
+        AutomationProperties.SetName(stats,"远程桌面监控");
+        for (int i=0;i<signalBars.Length;i++)
+        {
+            var bar=new Border { Width=3,Height=4+i*3,Margin=new(0,0,2,0),
+                VerticalAlignment=VerticalAlignment.Bottom,CornerRadius=new(1),Background=Brushes.WhiteSmoke };
+            signalBars[i]=bar;
+            signal.Children.Add(bar);
+        }
+        signal.Visibility=Visibility.Collapsed;
+        signal.Margin=new(8,0,1,0);
+        monitor.Children.Add(signal);
+        monitor.Children.Add(stats);
+        var hudRow=new StackPanel { Orientation=Orientation.Horizontal };
+        hudRow.Children.Add(monitor);
+        hudRow.Children.Add(more);
+        var hud=new Border { Child=hudRow,Background=new SolidColorBrush(Color.FromArgb(230,18,25,38)),
+            CornerRadius=new(9),Margin=new(12),HorizontalAlignment=HorizontalAlignment.Left,
+            VerticalAlignment=VerticalAlignment.Bottom };
+        hud.MouseLeftButtonDown+=(_,e)=>
+        {
+            if (stage.Visibility==Visibility.Visible && !fullscreen && IsActive && e.LeftButton==MouseButtonState.Pressed)
+            { e.Handled=true; DragMove(); }
+        };
+        viewport.Children.Add(textPanel);
         viewport.Children.Add(hud);
         root.Children.Add(viewport);
         RenderHud();
@@ -212,7 +230,6 @@ internal sealed class DesktopViewer : Window
             if (lastLatency!=0 && Stopwatch.GetElapsedTime(lastLatency).TotalSeconds>4)
             { lastLatency=0; measuredLatency=null; RenderHud(); }
             if (lastFrame==0 || Stopwatch.GetElapsedTime(lastFrame).TotalMilliseconds<1200 || bitmap is null) return;
-            stream.Text="直连保持 · 画面静止";
             lastFrame=0;
             measuredFps=null;
             RenderHud();
@@ -245,13 +262,13 @@ internal sealed class DesktopViewer : Window
         Closed += (_,_) => { moves.Stop(); activity.Stop(); Release(); };
     }
 
-    internal void Accepted(string name,bool canControl,bool textSupported)
+    internal void Accepted(bool canControl,bool textSupported)
     {
         control = canControl;
         canSendText = canControl && textSupported;
-        label.Text = name + (canControl ? " · 键鼠协助" : " · 仅观看");
-        stream.Text = "正在接收画面…";
-        close.Content = "结束会话";
+        pending="正在接收画面…";
+        close.Header="结束会话";
+        RenderHud();
         if (canControl) moves.Start();
         activity.Start();
     }
@@ -264,15 +281,15 @@ internal sealed class DesktopViewer : Window
             bitmap = new(region.Width,region.Height,96,96,PixelFormats.Bgr32,null);
             image.Source = bitmap;
             if (WindowState!=WindowState.Minimized) OpenStage();
-            Status(region,null);
+
         }
         bitmap.WritePixels(new Int32Rect(region.X,region.Y,region.RegionWidth,region.RegionHeight),pixels,region.RegionWidth*4,0);
         long now=Stopwatch.GetTimestamp();
         if (lastFrame==0 || Stopwatch.GetElapsedTime(lastFrame,now).TotalMilliseconds>500)
-        { sampleStarted=now; sampleCount=0; Status(region,null); }
+        { sampleStarted=now; sampleCount=0; UpdateFrameRate(null); }
         else if (++sampleCount>=4 && Stopwatch.GetElapsedTime(sampleStarted,now).TotalMilliseconds>=750)
         {
-            Status(region,sampleCount/Stopwatch.GetElapsedTime(sampleStarted,now).TotalSeconds);
+            UpdateFrameRate(sampleCount/Stopwatch.GetElapsedTime(sampleStarted,now).TotalSeconds);
             sampleStarted=now;
             sampleCount=0;
         }
@@ -292,7 +309,9 @@ internal sealed class DesktopViewer : Window
             workArea=new Rect(transform.Transform(new Point(area.Left,area.Top)),transform.Transform(new Point(area.Right,area.Bottom)));
         }
         double centerX=Left+ActualWidth/2, centerY=Top+ActualHeight/2;
-        ClearValue(StyleProperty); // Restore native resize and fullscreen chrome once video opens.
+        ClearValue(StyleProperty);
+        WindowStyle=WindowStyle.None;
+        WindowChrome.SetWindowChrome(this,frameChrome);
         MaxWidth=workArea.Width;
         MaxHeight=workArea.Height;
         MinWidth=Math.Min(530,MaxWidth);
@@ -303,64 +322,80 @@ internal sealed class DesktopViewer : Window
         Left=Math.Max(workArea.Left,Math.Min(centerX-Width/2,workArea.Right-Width));
         Top=Math.Max(workArea.Top,Math.Min(centerY-Height/2,workArea.Bottom-Height));
         ResizeMode=ResizeMode.CanResize;
-        stage.Visibility=full.Visibility=hud.Visibility=hudButton.Visibility=Visibility.Visible;
+        stage.Visibility=full.Visibility=monitorAction.Visibility=Visibility.Visible;
+        signal.Visibility=Visibility.Visible;
+        fileAction.Visibility=workspaceAvailable ? Visibility.Visible : Visibility.Collapsed;
+        clipboardAction.Visibility=clipboardAvailable ? Visibility.Visible : Visibility.Collapsed;
         if (workspaceAvailable && Width>=880 && fileDock.Visibility!=Visibility.Visible)
         {
-            fileDock.Visibility=Visibility.Visible;
-            Navigate(folder);
+            SetFileDock(true);
         }
-        if (canSendText) textButton.Visibility=Visibility.Visible;
+        if (canSendText) textAction.Visibility=Visibility.Visible;
     }
 
-    private void Status(DesktopRegion region,double? fps)
+    private static MenuItem MenuAction(ContextMenu menu,string name,string icon,Action action,bool initiallyVisible=true)
     {
-        stream.Text=control ? "点击画面后操作" : "仅观看 · 直连共享";
+        var item=new MenuItem { Header=name,Icon=new Glyph { Kind=icon,Width=16,Height=16 },
+            Visibility=initiallyVisible ? Visibility.Visible : Visibility.Collapsed };
+        item.SetResourceReference(Control.ForegroundProperty,"Ink");
+        item.Click+=(_,_)=>action();
+        menu.Items.Add(item);
+        return item;
+    }
+
+    private void UpdateFrameRate(double? fps)
+    {
         measuredFps=fps;
         RenderHud();
     }
 
-    internal void NetworkSample(string? address,double? milliseconds)
+    internal void UpdateLatency(double milliseconds)
     {
-        route=address is null ? "WebRTC 直连" : address+" 直连";
         measuredLatency=milliseconds;
-        lastLatency=milliseconds.HasValue ? Stopwatch.GetTimestamp() : 0;
+        lastLatency=Stopwatch.GetTimestamp();
         RenderHud();
     }
 
     private void RenderHud()
     {
-        var parts=new List<string>{ route };
-        if (route!="正在连接") parts.Add(measuredLatency is { } ms ? $"RTT {ms:F0} ms" : "RTT —");
-        if (bitmap is not null)
+        int quality=measuredLatency switch { <=60=>4, <=120=>3, <=250=>2, >250=>1, _=>0 };
+        string network=quality switch { 4=>"延迟低",3=>"延迟适中",2=>"有明显延迟",1=>"延迟较高",_=>"正在测速" };
+        string description=measuredLatency is { } ms ? $"网络质量：{network}（往返延迟 {ms:F0} ms）" : "网络质量：暂无延迟数据";
+        signal.ToolTip=description;
+        AutomationProperties.SetName(signal,description);
+        for (int i=0;i<signalBars.Length;i++) signalBars[i].Opacity=i<quality ? 1 : .25;
+        if (bitmap is null)
         {
-            parts.Add($"{bitmap.PixelWidth} × {bitmap.PixelHeight}");
-            if (activeFormat==DesktopPixels.Av1) parts.Add("AV1");
-            else if (activeFormat==DesktopPixels.H264) parts.Add("H.264");
-            if (measuredFps is { } fps) parts.Add($"{fps:F0} FPS");
+            stats.Text=pending;
+            return;
         }
+        var parts=new List<string>{ $"{bitmap.PixelWidth} × {bitmap.PixelHeight}" };
+        if (activeFormat==DesktopPixels.Av1) parts.Add("AV1");
+        else if (activeFormat==DesktopPixels.H264) parts.Add("H.264");
+        if (measuredFps is { } fps) parts.Add($"{fps:F0} FPS");
         stats.Text=string.Join("  ·  ",parts);
     }
 
     internal void Features(bool clipboard,bool workspace)
     {
-        clipboardOn=clipboard;
+        clipboardAvailable=clipboardOn=clipboard;
         workspaceAvailable=workspace;
-        clipboardButton.Visibility=clipboard ? Visibility.Visible : Visibility.Collapsed;
-        fileButton.Visibility=workspace ? Visibility.Visible : Visibility.Collapsed;
-        UpdateClipboardButton();
-        if (workspace)
-        {
-            fileDock.Visibility=stage.Visibility==Visibility.Visible && Math.Max(ActualWidth,Width)>=880
-                ? Visibility.Visible : Visibility.Collapsed;
-            if (fileDock.Visibility==Visibility.Visible) Navigate("");
-        }
+        bool displaying=stage.Visibility==Visibility.Visible;
+        clipboardAction.Visibility=displaying && clipboard ? Visibility.Visible : Visibility.Collapsed;
+        fileAction.Visibility=displaying && workspace ? Visibility.Visible : Visibility.Collapsed;
+        UpdateClipboardAction();
+        if (displaying && workspace && Math.Max(ActualWidth,Width)>=880) SetFileDock(true);
     }
 
-    private void UpdateClipboardButton()
+    private void SetFileDock(bool show)
     {
-        clipboardButton.ToolTip=clipboardOn ? "暂停自动同步新复制的内容" : "恢复双向剪贴板同步";
-        clipboardButton.Content=clipboardOn ? "剪贴板同步" : "恢复剪贴板";
+        fileDock.Visibility=show ? Visibility.Visible : Visibility.Collapsed;
+        fileAction.Header=show ? "隐藏目标文件" : "显示目标文件";
+        if (show) Navigate(folder);
     }
+
+    private void UpdateClipboardAction() =>
+        clipboardAction.Header=clipboardOn ? "暂停剪贴板同步" : "恢复剪贴板同步";
 
     private sealed record TargetRow(RemoteDesktop.RemoteFile File)
     {
@@ -464,6 +499,12 @@ internal sealed class DesktopViewer : Window
 
     private void KeyEvent(KeyEventArgs e,bool down)
     {
+        if (e.Key == Key.Escape && textPanel.Visibility==Visibility.Visible)
+        {
+            if (down && !e.IsRepeat) CloseTextPanel();
+            e.Handled=true;
+            return;
+        }
         if (e.Key == Key.F11 && full.IsVisible)
         {
             if (down && !e.IsRepeat) ToggleFullscreen();
@@ -514,6 +555,7 @@ internal sealed class DesktopViewer : Window
             priorBounds=prior==WindowState.Normal ? new(Left,Top,ActualWidth,ActualHeight) : RestoreBounds;
             WindowState=WindowState.Normal;
             WindowStyle=WindowStyle.None;
+            WindowChrome.SetWindowChrome(this,null);
             ResizeMode=ResizeMode.NoResize;
             MaxWidth=MaxHeight=double.PositiveInfinity;
             WindowState=WindowState.Maximized;
@@ -522,6 +564,7 @@ internal sealed class DesktopViewer : Window
         {
             WindowState=WindowState.Normal;
             WindowStyle=priorStyle;
+            WindowChrome.SetWindowChrome(this,frameChrome);
             ResizeMode=priorMode;
             MaxWidth=priorLimit.Width;
             MaxHeight=priorLimit.Height;
@@ -533,7 +576,7 @@ internal sealed class DesktopViewer : Window
             WindowState=prior;
         }
         fullscreen=!fullscreen;
-        full.Content=fullscreen ? "退出全屏" : "全屏";
+        full.Header=fullscreen ? "退出全屏" : "全屏";
         if (control) stage.Focus();
     }
 }

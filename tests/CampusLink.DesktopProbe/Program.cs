@@ -10,6 +10,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Automation;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -61,26 +62,41 @@ internal static class Program
         root.Measure(new Size(1050,650));
         root.Arrange(new Rect(0,0,1050,650));
         root.UpdateLayout();
-        viewer.Accepted("实验室电脑",true,true);
-        viewer.NetworkSample("IPv6",24);
+        var more=Elements<Button>(root).Single(x=>Equals(x.Content,"⋯"));
+        var menu=more.ContextMenu;
+        MenuItem Action(string name) => menu.Items.OfType<MenuItem>().Single(x=>Equals(x.Header,name));
+        void Press(string name) => Action(name).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        if (Action("全屏").Visibility!=Visibility.Collapsed || Action("取消请求").Visibility!=Visibility.Visible)
+            throw new IOException("The compact request did not keep its primary action in the HUD menu.");
+        viewer.Accepted(true,true);
+        viewer.UpdateLatency(24);
         viewer.ShowFrame(new DesktopRegion(960,540,0,0,960,540),new byte[960*540*4]);
         viewer.Features(true,true);
-        var fileButton=Elements<Button>(root).Single(x=>Equals(x.Content,"目标文件"));
-        if (viewedPath is null) fileButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if (viewedPath is null) Press("显示目标文件");
         if (viewedPath!="") throw new IOException("The integrated file pane did not request the target root.");
         viewer.ReceiveWorkspace(new("",[new("项目资料",null),new("说明.txt",256)],false,null));
         var list=Elements<ListBox>(root).Single();
         list.SelectedIndex=1;
         Elements<Button>(root).Single(x=>Equals(x.Content,"接收")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         if (pulledFile!="说明.txt") throw new IOException("Taking a file did not use the target selection.");
-        Elements<Button>(root).Single(x=>Equals(x.Content,"剪贴板同步")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Press("暂停剪贴板同步");
         if (sync!=false) throw new IOException("The remote clipboard could not be paused.");
-        var statText=Elements<TextBlock>(root).Single(t=>t.Text.Contains("RTT 24 ms",StringComparison.Ordinal));
-        var hud=(Border)VisualTreeHelper.GetParent(statText);
-        var hudToggle=Elements<Button>(root).Single(x=>Equals(x.Content,"HUD"));
-        hudToggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        if (hud.Visibility!=Visibility.Collapsed) throw new IOException("The remote HUD toggle did not respond.");
-        hudToggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        var signal=Elements<StackPanel>(root).Single(x=>AutomationProperties.GetName(x).StartsWith("网络质量：",StringComparison.Ordinal));
+        int Bars() => signal.Children.OfType<Border>().Count(x=>x.Opacity==1);
+        if (Bars()!=4 || !AutomationProperties.GetName(signal).Contains("24 ms",StringComparison.Ordinal) ||
+            Elements<TextBlock>(root).Any(x=>x.Text.Contains("IPv6",StringComparison.Ordinal) || x.Text.Contains("键鼠协助",StringComparison.Ordinal)))
+            throw new IOException("The HUD didn't compact network quality into the icon without a top status strip.");
+        viewer.UpdateLatency(320);
+        if (Bars()!=1) throw new IOException("The network quality icon did not change with RTT.");
+        viewer.UpdateLatency(24);
+        Press("隐藏监控数据");
+        if (signal.Parent is not UIElement { Visibility:Visibility.Collapsed } || more.Visibility!=Visibility.Visible)
+            throw new IOException("Hiding monitoring must leave the HUD settings available.");
+        Press("显示监控数据");
+        if (signal.Parent is not UIElement { Visibility:Visibility.Visible })
+            throw new IOException("The HUD monitoring could not be restored.");
+        if (Action("结束会话").Visibility!=Visibility.Visible || Action("全屏").Visibility!=Visibility.Visible)
+            throw new IOException("Active session commands are missing from the HUD menu.");
         root.UpdateLayout();
         if (destination is not null)
         {

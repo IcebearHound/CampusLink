@@ -537,7 +537,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
         string? family=current.Rtc.AddressFamilyLabel();
         peerName = string.IsNullOrWhiteSpace(name) ? "对方设备" : name;
         // Saved-device signaling authenticates this WebRTC link against the saved key.
-        desktopPeer=desktop.Track(transfers.Desktop,peerName,transfers.Clipboard,current.SavedDevice,current.Rtc.AddressFamilyLabel,ReceiveWakeGrant,
+        desktopPeer=desktop.Track(transfers.Desktop,peerName,transfers.Clipboard,current.SavedDevice,ReceiveWakeGrant,
             path=>ShareAsync([main.SharedFiles.BrowseFile(path)]));
         _=LearnDeviceAsync(current.SavedDevice);
         if (transfers.Clipboard is { } live)
