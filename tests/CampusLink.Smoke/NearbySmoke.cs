@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 using System.IO.Pipes;
@@ -39,6 +40,36 @@ internal static class NearbySmoke
                 "local UDP discovery reads the advertised endpoint and skips malformed datagrams");
             scan.Cancel();
             await Fail<OperationCanceledException>(()=>receive);
+        }
+
+        // Three listening endpoints can receive the other two announcements
+        // concurrently. Different source aliases keep the self-filter active.
+        var localAddresses=new[] { hostIp,guestIp,IPAddress.Parse("127.0.0.3") };
+        var nodes=localAddresses.Select(ip=>new UdpClient(new IPEndPoint(ip,0))).ToArray();
+        using (var discovery=CancellationTokenSource.CreateLinkedTokenSource(token))
+        {
+            var seen=nodes.Select(_=>new ConcurrentDictionary<uint,NearbyBeacon>()).ToArray();
+            var receiving=nodes.Select((node,i)=>NearbyDiscovery.ReceiveAsync(node,[new(localAddresses[i],mask)],
+                beacon=>seen[i].TryAdd(beacon.Tag,beacon),discovery.Token)).ToArray();
+            try
+            {
+                for (int i=0;i<nodes.Length;i++)
+                {
+                    var advertisement=NearbyDiscovery.Datagram(new(localAddresses[i],49152,(uint)i));
+                    foreach (var destination in nodes)
+                        await nodes[i].SendAsync(advertisement,(IPEndPoint)destination.Client.LocalEndPoint!,token);
+                }
+                var deadline=DateTime.UtcNow.AddSeconds(4);
+                while (seen.Any(sightings=>sightings.Count<2) && DateTime.UtcNow<deadline) await Task.Delay(25,token);
+                Check(seen.Select((sightings,i)=>sightings.Count==2 && !sightings.ContainsKey((uint)i)).All(x=>x),
+                    "three scanning and advertising devices discover both other endpoints and ignore themselves");
+            }
+            finally
+            {
+                discovery.Cancel();
+                foreach (var receive in receiving) await Fail<OperationCanceledException>(()=>receive);
+                foreach (var node in nodes) node.Dispose();
+            }
         }
 
         using (var host=new NearbyPairingHost([hostNetwork],hostIp))

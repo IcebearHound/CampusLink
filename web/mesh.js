@@ -57,14 +57,14 @@ async function pathFor(pc) {
 }
 
 export class Mesh {
-  constructor(changed, updateTransfers, commitFile, store) {
+  constructor(changed, updateTransfers, commitFile, store, clipboard) {
     this.changed = changed;
     this.updateTransfers = updateTransfers;
     this.commitFile = commitFile;
     this.store = store;
+    this.clipboard = clipboard;
     this.history = new Set();
     this.rooms = new Set();
-    this.nextGroup = 1;
     this.memoryUsed = 0;
     this.storageQueue = Promise.resolve();
   }
@@ -84,22 +84,33 @@ export class Mesh {
     this.storageQueue = next.catch(()=>{});
     return next;
   }
-  async start(name, code) {
+  local() {
+    const room = {id:crypto.randomUUID(),get name() { return this.customName ?? this.firstDevice ?? "新设备组"; },
+      controller:new AbortController(),peers:new Map(),state:"local",pending:[],message:"",inviteRevision:-1};
+    this.rooms.add(room);
+    this.select(room);
+    return room;
+  }
+  async start(name, code, target) {
     const known = [...this.rooms].find(r=>code && [r.joinCode,r.ticket?.code,r.inviteCode].includes(code));
     if (known) { this.select(known); return; }
-    if ([...this.rooms].some(r=>r.state === "opening")) throw new Error("请等待当前设备组完成连接。");
+    if ([...this.rooms].some(r=>r.state === "opening")) throw new Error("请等待当前邀请准备完成。");
     if (!window.RTCPeerConnection) throw new Error("请使用支持 WebRTC 的新版浏览器。");
-    const room = { name:"设备组 "+this.nextGroup++,joinCode:code,controller:new AbortController(),
-      peers:new Map(),state:"opening",pending:[],message:"",showInvite:!code,inviteRevision:-1 };
+    const room = target ?? this.local();
+    Object.assign(room,{localName:name,joinCode:code,state:"opening",message:"",showInvite:!code});
     const joined = [...this.rooms].map(r=>r.ticket?.code).filter(Boolean);
-    this.rooms.add(room);
     this.select(room);
     try {
       room.ticket = await call(code ? "join" : "create",code ? {name,code,joined} : {name},room.controller.signal);
       if (!this.rooms.has(room)) { this.release(room); return; }
       await this.poll(room);
     } catch (e) {
-      if (this.rooms.has(room)) this.stop(room,e.message);
+      if (!this.rooms.has(room)) return;
+      if (target && !room.ticket) {
+        Object.assign(room,{state:"local",message:""});
+        this.changed();
+      } else this.stop(room);
+      throw e;
     }
   }
   select(room) {
@@ -135,11 +146,13 @@ export class Mesh {
       if (!this.rooms.has(room)) return;
       revision = snapshot.revision;
       Object.assign(room,{state:snapshot.state,pending:snapshot.pending,message:""});
+      if (snapshot.state === "active") room.firstDevice ??= snapshot.firstJoinedName ??
+        (room.ticket.owner ? snapshot.peers[0]?.name : snapshot.peers[1]?.name ?? room.localName);
       if (revision >= room.inviteRevision) Object.assign(room,{
         inviteRevision:revision,inviting:snapshot.inviting,inviteCode:snapshot.inviteCode ?? room.ticket.code
       });
       const ids = new Set(snapshot.peers.map(p=>p.id));
-      for (const [id,p] of room.peers) if (!ids.has(id)) { room.peers.delete(id); this.finish(p,"已离开"); }
+      for (const [id,p] of room.peers) if (!p.local && !ids.has(id)) { room.peers.delete(id); this.finish(p,"已离开"); }
       for (const member of snapshot.peers) {
         let p = room.peers.get(member.id);
         if (!p) {
@@ -151,7 +164,7 @@ export class Mesh {
               this.changed();
               void pathFor(p.pc).then(family=>{ if (!p.ended && family) { p.state = family+" 直连"; this.changed(); } });
             }
-          },(id,size,budget)=>this.receiveStorage(p.engine.session+"-"+id,size,budget),null,this.commitFile,false);
+          },(id,size,budget)=>this.receiveStorage(p.engine.session+"-"+id,size,budget),this.clipboard,this.commitFile,false);
           p.engine.recipient = p.name;
           room.peers.set(p.id,p);
           this.history.add(p.engine);
@@ -192,6 +205,7 @@ export class Mesh {
     p.state = message;
     p.ended = true;
     clearTimeout(p.timer);
+    if (p.local) { p.stop(); return; }
     p.controller.abort();
     p.channel?.close();
     p.pc?.close();
@@ -220,6 +234,13 @@ export class Mesh {
     if (!room.ticket) return;
     const {code,id,key} = room.ticket;
     void call("leave",{code,id,key},undefined,true).catch(()=>{});
+  }
+  addLocal(room, peer) {
+    if (!this.rooms.has(room)) return false;
+    room.firstDevice ??= peer.name;
+    room.peers.set(peer.id,peer);
+    this.select(room);
+    return true;
   }
   stop(room,message) {
     if (!this.rooms.delete(room)) return;

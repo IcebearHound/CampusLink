@@ -85,6 +85,7 @@ export async function handleMesh(lobby, action, data, now, util) {
     const visible = mine.state === "active" ? members(fresh).filter(m=>m.id!==me && m.state==="active") : [];
     return response({revision:fresh.revision ?? 0,state:mine.state,inviting:!!fresh.owner && Date.now()<fresh.inviteUntil,
       ...(amOwner ? invitation(fresh) : {}),
+      ...(mine.state === "active" && fresh.firstJoinedName ? {firstJoinedName:fresh.firstJoinedName} : {}),
       pending:amOwner ? members(fresh).filter(m=>m.state==="pending").map(publicMember) : [],
       peers:visible.map(m => {
         const link = fresh.links[pairKey(me,m.id)];
@@ -106,7 +107,10 @@ export async function handleMesh(lobby, action, data, now, util) {
   const other = room.members[data.peer];
   if (action === "meshdecide") {
     if (!amOwner || other?.state !== "pending" || typeof data.allow !== "boolean") return fail(409,"此加入请求已结束。");
-    if (data.allow) other.state = "active";
+    if (data.allow) {
+      room.firstJoinedName ??= members(room).find(m=>m.id!==me && m.state==="active")?.name ?? other.name;
+      other.state = "active";
+    }
     else remove(other.id);
   } else if (action === "meshsignal") {
     if (room.members[me].state !== "active" || other?.state !== "active") return fail(403,"两台设备都必须先获准加入。");

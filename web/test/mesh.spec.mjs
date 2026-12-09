@@ -20,10 +20,12 @@ test("three web room members connect directly, send to one, broadcast, and survi
   const send=async (page,name,body,target)=>{
     await page.locator("#files").setInputFiles({name,mimeType:"text/plain",buffer:Buffer.from(body)});
     await page.getByRole("button",{name:"发送刚添加的文件…"}).click();
+    if (!await page.locator("#room-send").isVisible()) return;
     const d=page.getByRole("dialog",{name:"选择接收设备"});
     const confirm=d.getByRole("button",{name:"发送",exact:true});
     await expect(confirm).toBeDisabled();
-    await d.getByRole("radio",{name:target ?? "发给全部已直连设备",exact:true}).check();
+    if (target) await d.getByRole("checkbox",{name:target,exact:true}).check();
+    else await d.getByRole("button",{name:"全选",exact:true}).click();
     await expect(confirm).toBeEnabled();
     await confirm.click();
   };
@@ -38,7 +40,8 @@ test("three web room members connect directly, send to one, broadcast, and survi
     expect(await page.evaluate(async u=>(await fetch(u)).text(),href)).toBe(body);
   };
   try {
-    await host.getByRole("button",{name:"新建设备组"}).click();
+    await host.locator("#group-create").click();
+    await host.locator("#room-add").click();
     await expect(host.locator("#room-code")).toHaveText(/^[A-Z0-9]{8}$/);
     const code=await host.locator("#room-code").textContent();
     await join(first,code);
@@ -48,7 +51,10 @@ test("three web room members connect directly, send to one, broadcast, and survi
     await expect(host.locator("#room-code")).not.toHaveText(code);
     await expect(first.locator("#connection")).toHaveText("设备组 · 1 台已直连");
     await join(second,await host.locator("#room-code").textContent());
-    for (const p of [host,first,second]) await expect(p.locator("#connection")).toHaveText("设备组 · 2 台已直连",{timeout:45000});
+    for (const p of [host,first,second]) {
+      await expect(p.locator("#connection")).toHaveText("设备组 · 2 台已直连",{timeout:45000});
+      await expect(p.locator("#room-title")).toHaveText("乙手机");
+    }
     await send(first,"只给丙.txt","direct B to C","丙手机");
     await accept(second,"只给丙.txt","direct B to C");
     await expect(host.locator("#transfers")).not.toContainText("只给丙.txt");
@@ -68,11 +74,12 @@ test("three web room members connect directly, send to one, broadcast, and survi
     await host.getByRole("button",{name:"发送刚添加的文件…"}).click();
     const d=host.getByRole("dialog",{name:"选择接收设备"});
     await expect(d.locator("#room-send-count")).toContainText("2 个文件");
-    const recipients=d.getByRole("radio");
+    const recipients=d.getByRole("checkbox");
     await recipients.first().focus();
-    await recipients.first().press("ArrowRight");
-    await expect(recipients.nth(1)).toBeChecked();
-    await d.getByRole("radio",{name:"发给全部已直连设备",exact:true}).check();
+    await recipients.first().press("Space");
+    await expect(recipients.first()).toBeChecked();
+    await d.getByRole("button",{name:"全选",exact:true}).click();
+    await expect(d.getByRole("checkbox",{checked:true})).toHaveCount(2);
     await d.getByRole("button",{name:"发送",exact:true}).click();
     const offered = p => p.locator("#transfers li").filter({hasText:"首项：first.bin"});
     for (const p of [first,second]) await expect(offered(p).getByRole("button",{name:"接收文件夹"})).toBeVisible({timeout:15000});
@@ -88,10 +95,11 @@ test("three web room members connect directly, send to one, broadcast, and survi
     await first.locator("#files").setInputFiles({name:"不发送.txt",mimeType:"text/plain",buffer:Buffer.from("not sent")});
     await first.getByRole("button",{name:"发送刚添加的文件…"}).click();
     const pending=first.getByRole("dialog",{name:"选择接收设备"});
-    await pending.getByRole("radio",{name:"甲电脑",exact:true}).check();
+    await pending.getByRole("checkbox",{name:"甲电脑",exact:true}).check();
     await host.getByRole("button",{name:"离开设备组",exact:true}).click();
+    await host.locator("#confirm-dialog").getByRole("button",{name:"删除",exact:true}).click();
     for (const p of [first,second]) await expect(p.locator("#connection")).toHaveText("设备组 · 1 台已直连");
-    await expect(pending.getByRole("radio",{name:"甲电脑",exact:true})).toHaveCount(0);
+    await expect(pending.getByRole("checkbox",{name:"甲电脑",exact:true})).toHaveCount(0);
     await expect(pending.getByRole("button",{name:"发送",exact:true})).toBeDisabled();
     await expect(pending.getByRole("status")).toHaveText("所选设备已断开，请重新选择。");
     await pending.getByRole("button",{name:"取消",exact:true}).click();
@@ -130,15 +138,17 @@ test("device groups coexist with a direct pair and keep broadcasts in the select
     await host.getByRole("button",{name:"允许连接",exact:true}).click();
     await expect(existing).toContainText("原直连",{timeout:30_000});
     await expect(existing).toBeVisible();
-    await host.getByRole("button",{name:"新建设备组"}).click();
+    await host.locator("#group-create").click();
+    await host.locator("#room-add").click();
     await expect(host.locator("#room-code")).toHaveText(/^[A-Z0-9]{8}$/);
     const firstLink=await host.locator("#room-link").inputValue();
     await join(first,firstLink,"加入配对");
     await host.getByRole("button",{name:"允许加入",exact:true}).click();
     await expect(first.locator("#connection")).toHaveText(groupConnected,{timeout:30_000});
 
-    await host.getByRole("button",{name:"新建设备组"}).click();
-    await expect(host.locator("#room-title")).toHaveText("设备组 2");
+    await host.locator("#group-create").click();
+    await host.locator("#room-add").click();
+    await expect(host.locator("#room-title")).toHaveText("新设备组");
     await expect(host.locator("#room-link")).not.toHaveValue(firstLink);
     await expect(host.locator("#room-code")).toHaveText(/^[A-Z0-9]{8}$/);
     await join(second,await host.locator("#room-link").inputValue(),"加入配对");
@@ -146,7 +156,7 @@ test("device groups coexist with a direct pair and keep broadcasts in the select
     await expect(second.locator("#connection")).toHaveText(groupConnected,{timeout:30_000});
     await expect(first.locator("#connection")).toHaveText(groupConnected);
 
-    await select.selectOption("设备组 1");
+    await select.selectOption({label:"甲组成员"});
     await expect(host.locator("#room-roster")).toContainText("甲组成员");
     await expect(host.locator("#room-roster")).not.toContainText("乙组成员");
     await host.locator(".connect").screenshot({path:testInfo.outputPath("device-groups.png")});
@@ -157,21 +167,18 @@ test("device groups coexist with a direct pair and keep broadcasts in the select
     await host.setViewportSize(desktop);
     await addFile("仅发甲组.txt");
     await host.getByRole("button",{name:"发送刚添加的文件…"}).click();
-    const send=host.getByRole("dialog",{name:"选择接收设备"});
-    await expect(send.getByRole("radio")).toHaveCount(2);
-    await expect(send.getByRole("radio",{name:"甲组成员",exact:true})).toBeVisible();
-    await send.getByRole("radio",{name:"发给全部已直连设备",exact:true}).check();
-    await send.getByRole("button",{name:"发送",exact:true}).click();
+    await expect(host.getByRole("dialog",{name:"选择接收设备"})).toBeHidden();
     await first.locator("#transfers li").filter({hasText:"仅发甲组.txt"}).getByRole("button",{name:"接收",exact:true}).click();
     await expect(first.locator("#workspace-files")).toContainText("仅发甲组.txt");
     await expect(second.locator("#transfers")).not.toContainText("仅发甲组.txt");
     await expect(direct.locator("#transfers")).not.toContainText("仅发甲组.txt");
 
-    await select.selectOption("设备组 2");
+    await select.selectOption({label:"乙组成员"});
     await host.getByRole("button",{name:"离开设备组",exact:true}).click();
-    await expect(host.locator("#room-title")).toHaveText("设备组 1");
+    await host.locator("#confirm-dialog").getByRole("button",{name:"删除",exact:true}).click();
+    await expect(host.locator("#room-title")).toHaveText("甲组成员");
     await expect(first.locator("#connection")).toHaveText(groupConnected);
-    await select.selectOption("");
+    await select.selectOption({label:"原直连"});
     await expect(existing).toBeVisible();
     await addFile("原直连仍可发送.txt");
     await expect(direct.locator("#workspace-files")).toContainText("原直连仍可发送.txt");

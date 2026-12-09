@@ -60,28 +60,27 @@
             <button type="button" class="pair-option featured" id="create"><span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-qr"/></svg></span><span class="option-copy"><strong>创建配对</strong><small>让对方扫码，或分享配对码和链接</small></span><svg class="icon option-arrow" aria-hidden="true"><use href="#i-arrow"/></svg></button>
             <button type="button" class="pair-option" id="scan-open" hidden aria-haspopup="dialog"><span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-scan"/></svg></span><span class="option-copy"><strong>扫码加入</strong><small>用手机扫描对方的配对二维码</small></span><svg class="icon option-arrow" aria-hidden="true"><use href="#i-arrow"/></svg></button>
             <button type="button" class="pair-option" id="join-open"><span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-enter"/></svg></span><span class="option-copy"><strong>加入配对</strong><small>输入对方的配对码，或粘贴链接</small></span><svg class="icon option-arrow" aria-hidden="true"><use href="#i-arrow"/></svg></button>
+            <button type="button" class="pair-option" id="manual-open"><span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg></span><span class="option-copy"><strong>离线配对</strong><small>无配对服务，直接交换邀请链接</small></span><svg class="icon option-arrow" aria-hidden="true"><use href="#i-arrow"/></svg></button>
           </div>
           <div class="pair-meta">
-            <button type="button" id="manual-open" class="flat"><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg>离线配对</button>
             <label class="device-name">本机名称<input id="name" maxlength="48" autocomplete="off" autocapitalize="off"></label>
           </div>
         </div>
         <div class="group-tools actions">
-          <button type="button" id="group-create"><svg class="icon" aria-hidden="true"><use href="#i-qr"/></svg>新建设备组</button>
-          <button type="button" id="group-join" hidden>加入设备组</button>
-          <button type="button" id="scan-group" class="flat" hidden>扫码加入设备组</button>
+          <button type="button" id="group-create"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>新建设备组</button>
+          <button type="button" id="group-edit" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>编辑设备组</button>
         </div>
         <label id="group-switch" class="group-switch" hidden>当前连接 <select id="group-select" aria-label="当前连接"></select></label>
         <div class="room-section" id="room-active" hidden>
           <div class="room-heading"><h3 id="room-title">设备组</h3>
-            <div class="actions"><button id="room-add" type="button" aria-controls="room-invite" hidden>邀请设备</button><button id="room-leave" type="button" class="flat">离开设备组</button></div>
+            <div class="actions"><button id="room-add" type="button" aria-controls="room-invite" hidden><svg class="icon" aria-hidden="true"><use href="#i-qr"/></svg><span id="room-add-label">邀请设备</span></button><button id="room-rename" type="button" class="flat"><svg class="icon" aria-hidden="true"><use href="#i-edit"/></svg>重命名</button><button id="room-leave" type="button" class="flat"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>离开设备组</button></div>
           </div>
           <p id="room-status" role="status"></p>
           <div id="room-invite" class="room-invite" hidden>
             <img id="room-qr" width="92" height="92" alt="房间邀请二维码">
             <div><span>设备组邀请码</span><strong id="room-code"></strong>
-            <div class="actions"><button id="room-copy" type="button" class="flat">复制设备组链接</button>
-            <button id="room-renew" type="button" class="flat">换新邀请码</button></div></div>
+            <div class="actions"><button id="room-copy" type="button" class="flat"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg>复制设备组链接</button>
+            <button id="room-renew" type="button" class="flat"><svg class="icon" aria-hidden="true"><use href="#i-history"/></svg>换新邀请码</button></div></div>
             <input id="room-link" aria-label="房间邀请链接" readonly hidden>
           </div>
           <ul id="room-roster" aria-label="房间设备"></ul>
@@ -277,6 +276,30 @@
     <p class="scan-privacy"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>仅在手机本地识别，不上传影像</p>
   </dialog>
   <footer class="wrap"><span>CampusLink <span class="version">__VERSION__</span></span><a href="https://github.com/IcebearHound/CampusLink">GitHub <span aria-hidden="true">↗</span></a></footer>
+<dialog id="group-editor" class="modal" aria-labelledby="groups-title">
+  <span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-devices"/></svg></span>
+  <h2 id="groups-title">编辑设备组</h2>
+  <p class="pair-message">勾选一个组可重命名，勾选多组可一起删除。名称只在本机使用。</p>
+  <div id="group-options" role="group" aria-label="选择设备组"></div>
+  <p id="group-empty" class="pair-message">还没有设备组。</p>
+  <div class="dialog-actions">
+    <button type="button" id="group-new"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>新建</button>
+    <button type="button" id="group-rename-one" disabled><svg class="icon" aria-hidden="true"><use href="#i-edit"/></svg>重命名</button>
+    <button type="button" id="group-delete" disabled><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg>删除所选</button>
+    <form method="dialog"><button class="primary"><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>完成</button></form>
+  </div>
+</dialog>
+<dialog id="group-name-dialog" class="modal" aria-labelledby="group-name-title">
+  <span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-edit"/></svg></span>
+  <h2 id="group-name-title">重命名设备组</h2>
+  <form id="group-name-form">
+    <label>设备组名称 <input id="group-name" maxlength="48" required></label>
+    <div class="dialog-actions">
+      <button type="submit" formmethod="dialog" value="cancel" formnovalidate><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>取消</button>
+      <button type="submit" class="primary"><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>保存</button>
+    </div>
+  </form>
+</dialog>
 <dialog id="room-send" class="modal" aria-labelledby="room-send-title">
   <div class="dialog-head"><span class="tile dialog-tile"><svg class="icon" aria-hidden="true"><use href="#i-transfer"/></svg></span></div>
   <h2 id="room-send-title" tabindex="-1">选择接收设备</h2>
@@ -285,7 +308,8 @@
   <p id="room-recipient-status" class="pair-message" role="status" hidden></p>
   <div class="dialog-actions">
     <form method="dialog"><button type="submit" class="flat">取消</button></form>
-    <button type="button" class="primary" id="room-send-confirm">发送</button>
+    <button type="button" id="room-send-all"><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>全选</button>
+    <button type="button" class="primary" id="room-send-confirm"><svg class="icon" aria-hidden="true"><use href="#i-transfer"/></svg>发送</button>
   </div>
 </dialog>
   <dialog class="modal confirm-modal" id="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-message">

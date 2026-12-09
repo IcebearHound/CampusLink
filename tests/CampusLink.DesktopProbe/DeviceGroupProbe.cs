@@ -37,7 +37,7 @@ internal static partial class Program
     {
         var host=Make("甲电脑");
         var guest=Make("乙电脑");
-        await JoinGroup("加入配对","8 位配对码或邀请链接");
+        await JoinGroup(false);
         string first=InviteCode();
         var confirm=host.Dispatcher.InvokeAsync(()=>Press(host,"换新邀请码"));
         Press(await WaitWindow("换新邀请码？",ct),"换新邀请码");
@@ -45,20 +45,50 @@ internal static partial class Program
         await Until(()=>InviteCode()!=first,"新邀请码");
         if (!host.DeviceConnected || !guest.DeviceConnected) throw new IOException("换码中断了原直连。");
 
-        await JoinGroup("加入设备组","设备组邀请码或链接");
+        await Rename(host,"甲组");
+        await JoinGroup(true);
         var scopes=Elements<ComboBox>(host).Single(c=>AutomationProperties.GetName(c)=="当前连接");
         scopes.SelectedIndex=0;
-        await Until(()=>host.DeviceDisplayName=="设备组 1" && host.DeviceConnected,"原设备组");
+        await Until(()=>host.DeviceDisplayName=="甲组" && host.DeviceConnected,"原设备组");
         if (output is not null) await SaveWindow(host,output);
         scopes.SelectedIndex=1;
-        await Until(()=>host.DeviceDisplayName=="设备组 2" && host.DeviceConnected,"第二组");
-        Press(host,"离开设备组");
-        await Until(()=>host.DeviceDisplayName=="设备组 1" && host.DeviceConnected && scopes.Items.Count==1,"退出第二组后保留第一组");
-        Press(host,"离开设备组");
-        Press(guest,"离开设备组");
+        await Until(()=>host.DeviceDisplayName=="乙电脑" && host.DeviceConnected,"第二组");
+        await Leave(host,"乙电脑");
+        await Until(()=>host.DeviceDisplayName=="甲组" && host.DeviceConnected && scopes.Items.Count==1,"退出第二组后保留第一组");
+        await Leave(host,"甲组");
+        await Leave(guest,"乙电脑");
         await Until(()=>!guest.DeviceConnected,"结束第二组直连");
-        Press(guest,"离开设备组");
-        Console.WriteLine("PASS Windows group creation, approval, invite rotation and independent group selection");
+        await Leave(guest,"乙电脑");
+
+        Press(host,"新建设备组");
+        Press(host,"新建设备组");
+        var editing=host.Dispatcher.InvokeAsync(()=>Press(host,"编辑设备组"));
+        var editor=await WaitWindow("编辑设备组",ct);
+        var list=Elements<ListBox>(editor).Single();
+        list.SelectAll();
+        var deleting=host.Dispatcher.InvokeAsync(()=>Press(editor,"删除所选"));
+        Press(await WaitWindow("删除所选的 2 个设备组？",ct),"删除");
+        await deleting;
+        await Until(()=>list.Items.Count==0,"批量删除");
+        Press(editor,"完成");
+        await editing;
+        Console.WriteLine("PASS Windows group management, signaled pairing, invite rotation and independent group selection");
+
+        async Task Rename(MainWindow window,string name)
+        {
+            var pending=window.Dispatcher.InvokeAsync(()=>Press(window,"重命名"));
+            var dialog=await WaitWindow("重命名设备组",ct);
+            Elements<TextBox>(dialog).Single(t=>AutomationProperties.GetName(t)=="设备组名称").Text=name;
+            Press(dialog,"保存");
+            await pending;
+        }
+
+        async Task Leave(MainWindow window,string name)
+        {
+            var pending=window.Dispatcher.InvokeAsync(()=>Press(window,"离开设备组"));
+            Press(await WaitWindow($"删除「{name}」？",ct),"删除");
+            await pending;
+        }
 
         MainWindow Make(string name)
         {
@@ -74,21 +104,21 @@ internal static partial class Program
         }
         string InviteCode() => Elements<TextBlock>(host).FirstOrDefault(t=>t.IsVisible && t.Text.Length==8 &&
             t.Text.All(c=>char.IsAsciiDigit(c) || char.IsAsciiLetterUpper(c)))?.Text ?? "";
-        async Task JoinGroup(string button,string field)
+        async Task JoinGroup(bool backgroundGroup)
         {
             var old=InviteCode();
             Press(host,"新建设备组");
+            Press(host,"在线组邀请");
             await Until(()=>InviteCode() is { Length:8 } code && code!=old,"创建设备组邀请码");
-            Press(guest,button);
+            Press(guest,"加入配对");
             var popup=await WaitWindow("CampusLink · 配对设备",ct);
-            Elements<TextBox>(popup).Single(t=>AutomationProperties.GetName(t)==field).Text=InviteCode();
-            bool backgroundGroup=button=="加入设备组";
+            Elements<TextBox>(popup).Single(t=>AutomationProperties.GetName(t)=="8 位配对码或邀请链接").Text=InviteCode();
             var selector=Elements<ComboBox>(host).Single(c=>AutomationProperties.GetName(c)=="当前连接");
             if (backgroundGroup) selector.SelectedIndex=0;
             else host.Hide();
             Press(popup,"加入");
             var request=await WaitWindow("加入设备组请求",ct);
-            if ((backgroundGroup ? host.DeviceDisplayName!="设备组 1" : host.IsVisible) ||
+            if ((backgroundGroup ? host.DeviceDisplayName!="甲组" : host.IsVisible) ||
                 !host.Requests.Contains(request) || !request.ShowInTaskbar || request.Owner is not null)
                 throw new IOException("主界面收起或切到其他组时，房主没有收到独立请求弹窗。");
             Press(request,"允许加入");
