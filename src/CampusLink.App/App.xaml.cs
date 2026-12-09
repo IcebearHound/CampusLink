@@ -171,7 +171,7 @@ public partial class App : Application
 
     internal bool RestartForUpdate(PreparedUpdate prepared)
     {
-        if (Quitting || state is null || profile is null || (prepared.Rollback && main?.WebSessionBusy == true)) return false;
+        if (Quitting || state is null || profile is null || (prepared.Rollback && main?.MaintenanceBusy == true)) return false;
         Maintenance.Start(prepared, profile.IsDefault ? null : profile.Root);
         Quitting = true;
         state.Options.LastUpdateCheck = DateTimeOffset.UtcNow;
@@ -364,9 +364,8 @@ public partial class App : Application
     internal void Quit()
     {
         if (Quitting) return;
-        bool webBusy = main?.WebSessionBusy == true;
-        if (webBusy && main?.Prompt("退出 CampusLink？",
-            "正在进行的配对或传输会中断，当前会话将结束。",
+        if (main?.MaintenanceBusy == true && main.Prompt("退出 CampusLink？",
+            "正在进行的配对、传输或内置主机串流会中断，当前会话将结束。",
             [("留在工作台", 0), ("退出", 1)]) != 1) return;
         Quitting = true;
         state?.Save();
@@ -375,6 +374,9 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        try { BundledStreamHost.Stop(); }
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException)
+        { System.Diagnostics.Trace.TraceWarning("The bundled streaming host could not be stopped: {0}",ex.Message); }
         activation?.Dispose();
         dragMonitor?.Dispose();
         if (state is not null)

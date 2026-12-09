@@ -11,6 +11,7 @@ internal sealed class RemoteAccessSettings
 {
     private readonly Window main;
     private readonly RemoteDesktop desktop;
+    private readonly string profileRoot;
     private readonly string targetsFile;
     private readonly IReadOnlyList<RememberedDevice> known;
     private readonly Action<RememberedDevice>? reconnect;
@@ -26,7 +27,7 @@ internal sealed class RemoteAccessSettings
     internal RemoteAccessSettings(Window main,string profileRoot,RemoteDesktop desktop,
         IReadOnlyList<RememberedDevice>? known=null,Action<RememberedDevice>? reconnect=null)
     {
-        this.main=main; this.desktop=desktop; this.known=known ?? []; this.reconnect=reconnect;
+        this.main=main; this.desktop=desktop; this.profileRoot=profileRoot; this.known=known ?? []; this.reconnect=reconnect;
         targetsFile=Path.Combine(profileRoot,"remote-computers.json");
     }
 
@@ -39,6 +40,13 @@ internal sealed class RemoteAccessSettings
 
         window.Closed+=(_,_)=>lifetime.Cancel();
         AddHistory(body,window);
+        var streaming=new StackPanel { Margin=new(0,15,0,0) };
+        body.Children.Add(streaming);
+        streaming.Children.Add(MainWindow.CardHeading("高画质串流","monitor"));
+        Note(streaming,"用 Moonlight 经 IPv6 连接已配置的 Sunshine 主机，适合高帧率画面。");
+        var streamActions=new WrapPanel { Margin=new(0,7,0,0) };
+        streaming.Children.Add(streamActions);
+        Add(streamActions,"IPv6 串流…",()=>new MoonlightWindow(window,profileRoot).Window.ShowDialog());
         var manual=new StackPanel {Margin=new(0,7,0,0)};
         body.Children.Add(new Expander {Header="高级 · 手动配置",Content=manual,Margin=new(0,14,0,18)});
         body=manual;

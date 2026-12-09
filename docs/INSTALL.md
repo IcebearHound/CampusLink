@@ -45,6 +45,8 @@ Windows + .NET 10 SDK + [Inno Setup](https://jrsoftware.org/isdl.php) 6.7.3 或�
 
 跨平台传输使用 [libdatachannel v0.25.0 的官方 Windows x64 构建](https://github.com/paullouisageneau/libdatachannel/releases/tag/v0.25.0)；对应源代码及依赖版本见[上游源码](https://github.com/paullouisageneau/libdatachannel/tree/v0.25.0)，授权文本随安装包提供。运行时随程序打包，不需要 WebView2。Windows 远程桌面使用系统 DXGI 屏幕捕获，随包附带的 Vortice 和 SharpGen 组件见 [MIT 授权](licenses/DesktopCapture-MIT.txt)。
 
+两种 Windows 包都内置 [IPv6 自适应串流组件](licenses/Streaming-Components.md)。构建脚本按固定版本和上游摘要校验归档；只在用户首次使用串流时解包，不在安装时启动主机或添加防火墙规则。
+
 这会从同一份发布内容生成 `artifacts/CampusLink-<版本>-win-x64-Setup.exe` 和便携 ZIP。Setup 将 [CodexQuota 的 MIT 授权界面](licenses/CodexQuota-MIT.txt)编译为独立的 WPF 前端，由 Inno Setup 后端写入程序文件；前端不进入应用目录或更新包。若未找到本机编译器，可把环境变量 `ISCC` 设为 `ISCC.exe` 的完整路径。GitHub 发布运行器使用校验过的 Inno Setup 7.1.1。
 
 发布时更新 `Directory.Build.props` 中的版本与 `docs/RELEASE_NOTES.md`，将改动合入 `main` 后，创建并推送同版本的 `vX.Y.Z` 标签。**Windows + GitHub Pages release** 工作流从同一标签构建并测试网页，验证当前用户和所有用户两种安装模式的原地更新、快捷方式、启动和卸载。Setup 和 ZIP 以带版本号的文件名和固定下载名附在同一份 Release 草稿中，确认附件完整后才发布。最新正式版发布后再部署 Pages，并验证两个固定下载地址确实指向该版。旧标签重跑或 0.x 预览版不会替换最新正式版；无标签的手动运行只验证，不发布。若 Pages 步骤失败，在 Actions 重跑失败的任务即可，无需替换已发布的安装包。

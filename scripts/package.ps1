@@ -15,6 +15,10 @@ $zip = Join-Path $artifacts "CampusLink-$version-win-x64.zip"
 if ($LASTEXITCODE -ne 0) { throw "Publish failed ($LASTEXITCODE)." }
 Copy-Item (Join-Path $repo 'README.md') -Destination $stage
 Copy-Item (Join-Path $repo 'docs') -Destination $stage -Recurse
+$streamComponents = New-Item -ItemType Directory -Path (Join-Path $stage 'StreamComponents')
+foreach ($archive in @(& (Join-Path $PSScriptRoot 'get-stream-components.ps1'))) {
+    Copy-Item -LiteralPath $archive.FullName -Destination $streamComponents.FullName
+}
 $files = @(Get-ChildItem -LiteralPath $stage -Recurse -File -Force | ForEach-Object {
     $_.FullName.Substring($stage.Length + 1).Replace('\', '/')
 } | Sort-Object)
@@ -26,5 +30,6 @@ $manifest = @{ product = 'CampusLink.Windows'; version = $version; files = $file
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip }
 [IO.Compression.ZipFile]::CreateFromDirectory($stage, $zip, [IO.Compression.CompressionLevel]::Optimal, $false)
+if ((Get-Item -LiteralPath $zip).Length -gt 256MB) { throw 'This package exceeds the limit supported by the installed updater.' }
 Get-Item -LiteralPath $zip
 if (!$PortableOnly) { & (Join-Path $PSScriptRoot 'package-installer.ps1') -PortableZip $zip -OutputDirectory $artifacts -Dotnet $Dotnet }

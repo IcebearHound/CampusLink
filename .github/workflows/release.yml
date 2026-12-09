@@ -110,6 +110,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           ./scripts/package.ps1
           $version = ([xml](Get-Content -Raw Directory.Build.props)).Project.PropertyGroup.Version
+          dotnet run --project tests/CampusLink.DesktopProbe -c Release --no-build -- --bundled-components "artifacts/CampusLink-$version-win-x64.zip"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $fixture = 'artifacts/upgrade-fixtures'
           gh release download v1.3.1 --repo "$env:GITHUB_REPOSITORY" --pattern 'CampusLink-1.3.1-win-x64-Setup.exe' --dir $fixture
           if ($LASTEXITCODE -ne 0) { throw 'Could not download the previous Inno Setup fixture.' }

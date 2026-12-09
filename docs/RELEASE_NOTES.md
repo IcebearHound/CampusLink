@@ -1,3 +1,9 @@
+# CampusLink 1.8.0 · IPv6 自适应串流
+
+- Windows 安装版与便携版都内置 Foundation Sunshine 和 Moonlight V+。在 **工作台 → 远程访问… → IPv6 串流…** 启动本机主机，或连接另一台电脑。首次仍需在主机确认 PIN；内置客户端默认启用会话内自适应码率。
+- 串流组件按需解包，不会随安装或登录自行开始共享。原生远程协助、文件、剪贴板与 RDP 入口保留。
+- 第三方组件：[版本、授权与对应源码](https://github.com/IcebearHound/CampusLink/blob/v1.8.0/docs/licenses/Streaming-Components.md)。
+
 # CampusLink 1.7.2 · 远程请求断链可恢复
 
 - 两端更新后，远程桌面区分「正在联系」和「对方已收到」。设备仍直连但请求没有回执时，只重建远程桌面通道并重发一次；文件连接与已有信任保留。
