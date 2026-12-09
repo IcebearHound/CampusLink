@@ -16,6 +16,8 @@ export const maxImage = 12 * MiB;
 export const packet = 16 * 1024;
 export const windowBytes = 16 * packet;
 export const codePattern = /^[0-9A-HJKMNP-TV-Z]{8}$/;
+export const isPrivatePairingText = value => /campuslink:\/\/|CL1\||\/pair\/#|#(?:code|invite|room)=/i.test(value) ||
+  /^(?=.*[0-9]|[A-Z-]+$)[a-zA-Z0-9]{4}-?[a-zA-Z0-9]{4}$/.test(value.trim());
 export function pairingTarget(value, base) {
   const input = value.trim();
   if (input.length > 46000) throw new Error("内容太长，请只粘贴一条配对链接或配对码。");

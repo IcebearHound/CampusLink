@@ -50,6 +50,7 @@ export class Lobby extends DurableObject {
     if (this.roomsReady) return;
     this.sql.exec("CREATE TABLE IF NOT EXISTS rooms(id TEXT PRIMARY KEY, code TEXT UNIQUE, expires INTEGER NOT NULL, data TEXT NOT NULL)");
     this.sql.exec("CREATE INDEX IF NOT EXISTS by_expiry ON rooms(expires)");
+    this.sql.exec("CREATE UNIQUE INDEX IF NOT EXISTS by_mesh_invite ON rooms(json_extract(data,'$.inviteCode'))");
     this.roomsReady=true;
   }
 
@@ -65,6 +66,16 @@ export class Lobby extends DurableObject {
       ? "SELECT data FROM rooms WHERE code=? AND expires>?"
       : "SELECT data FROM rooms WHERE id=? AND expires>?", value, Date.now()).toArray()[0];
     return row ? JSON.parse(row.data) : null;
+  }
+  getByInvite(code, now) {
+    const row = this.sql.exec("SELECT data FROM rooms WHERE json_extract(data,'$.inviteCode')=? AND expires>?",code,now).toArray()[0];
+    return row ? JSON.parse(row.data) : null;
+  }
+  allocateCode(generate) {
+    let code;
+    do { code = generate(); }
+    while (this.sql.exec("SELECT 1 FROM rooms WHERE code=? OR json_extract(data,'$.inviteCode')=? LIMIT 1",code,code).toArray().length);
+    return code;
   }
   save(room) {
     room.revision = (room.revision ?? 0) + 1;

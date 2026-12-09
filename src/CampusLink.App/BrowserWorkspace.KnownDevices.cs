@@ -80,7 +80,7 @@ internal sealed partial class BrowserWorkspace
     {
         Show(stopRecovery,recovery is not null || attempt is { SavedDevice:not null,KnownIncoming:false });
         Show(knownNotice,knownNotice.Text.Length>0);
-        foreach (var button in knownConnectButtons) button.IsEnabled=!SessionBusy && recovery is null;
+        foreach (var button in knownConnectButtons) button.IsEnabled=!PairBusy && recovery is null;
     }
 
     private void TrustToggle(Panel root,RememberedDevice item)
@@ -193,7 +193,7 @@ internal sealed partial class BrowserWorkspace
         if (rememberedLink is not { } previous || !ReferenceEquals(connection,previous.Link)) return;
         rememberedLink=null;
         PaintKnownDevices();
-        if (closed || !shouldReconnect || transfers.Connection is not null || attempt is not null || room is not null) return;
+        if (closed || !shouldReconnect || transfers.Connection is not null || attempt is not null) return;
         if (recovery is null) _=RecoverKnown(previous.Peer.Mailbox);
     }
 
@@ -215,13 +215,13 @@ internal sealed partial class BrowserWorkspace
         int delay=2;
         try
         {
-            while (!closed && transfers.Peer is null && room is null)
+            while (!closed && transfers.Peer is null)
             {
                 if (knownNotice.Text.Length==0) Status("直连已中断，正在自动重连…");
                 Refresh();
                 await Task.Delay(TimeSpan.FromSeconds(delay),run.Token);
-                if (transfers.Peer is not null || room is not null) break;
-                if (!SessionBusy && !await Reconnect(mailbox,true)) break;
+                if (transfers.Peer is not null) break;
+                if (!PairBusy && !await Reconnect(mailbox,true)) break;
                 delay=Math.Min(20,delay*2);
             }
         }
@@ -246,7 +246,7 @@ internal sealed partial class BrowserWorkspace
     // An explicit refusal is terminal; offline or busy peers may recover.
     private async Task<bool> Reconnect(string mailbox,bool automatic)
     {
-        if (SessionBusy || closed) return false;
+        if (PairBusy || closed) return false;
         Attempt? current=null;
         string? failure=null;
         bool posted=false;
@@ -328,7 +328,7 @@ internal sealed partial class BrowserWorkspace
                 crossed.Canceled=true;
                 await Finish(crossed,null);
             }
-            if (SessionBusy) { _=TrySendKnown(peer.Device,msg with {Kind="busy",Sdp=null}); return; }
+            if (PairBusy) { _=TrySendKnown(peer.Device,msg with {Kind="busy",Sdp=null}); return; }
             await AcceptKnown(peer,msg);
         }
         catch (Exception ex) when (Expected(ex) || ex is CryptographicException) { }

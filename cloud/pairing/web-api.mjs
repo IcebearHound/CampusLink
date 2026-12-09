@@ -9,7 +9,7 @@ const codeOk = s => typeof s === "string" && /^[0-9A-HJKMNP-TV-Z]{8}$/.test(s);
 const nameOk = s => typeof s === "string" && s.trim() === s && s.length > 0 && s.length <= 48 && !/[\p{Cc}\p{Cf}]/u.test(s);
 const sdpOk = s => typeof s === "string" && s.length <= 12000 && /^v=0\r?\n/.test(s) && s.includes("m=application ") && !/^m=(?!application )/m.test(s);
 export const webOrigin = "https://icebearhound.github.io";
-const browserRoutes = /^\/api\/web\/(?:create|join|status|decide|answer|candidates|cancel|mesh(?:create|join|status|decide|signal|leave))$/;
+const browserRoutes = /^\/api\/web\/(?:create|join|status|decide|answer|candidates|cancel|mesh(?:create|join|status|decide|signal|leave|invite))$/;
 const candidateOk = c => c && typeof c.candidate === "string" && c.candidate.length <= 512 &&
   /^candidate:[ -~]+$/.test(c.candidate) &&
   (typeof c.sdpMid === "string" ? /^[\w-]{1,32}$/.test(c.sdpMid) : c.sdpMLineIndex === 0);
@@ -57,8 +57,7 @@ export async function handleWebRoom(lobby, path, data, now) {
     if (!nameOk(data.name) || (data.sdp !== undefined && !sdpOk(data.sdp))) return bad();
     lobby.cleanup(now);
     if (sql.exec("SELECT COUNT(*) AS n FROM rooms").one().n >= 1000) return fail(503, "配对服务繁忙。可手动交换邀请。");
-    let code = shortCode();
-    while (lobby.get(code, "code")) code = shortCode();
+    const code = lobby.allocateCode(shortCode);
     const room = { id: hex(12), code, expires: now + ttl, phase: "waiting",
       host: { name: data.name, key: hex(16), sdp: data.sdp, trickle: data.trickle === true } };
     sql.exec("INSERT INTO rooms VALUES(?,?,?,?)", room.id, room.code, room.expires, JSON.stringify(room));

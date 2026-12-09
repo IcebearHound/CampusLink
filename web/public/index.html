@@ -62,18 +62,26 @@
             <button type="button" class="pair-option" id="join-open"><span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-enter"/></svg></span><span class="option-copy"><strong>加入配对</strong><small>输入对方的配对码，或粘贴链接</small></span><svg class="icon option-arrow" aria-hidden="true"><use href="#i-arrow"/></svg></button>
           </div>
           <div class="pair-meta">
-            <label class="pair-more"><input id="allow-more" type="checkbox"> 允许更多设备加入</label>
             <button type="button" id="manual-open" class="flat"><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg>离线配对</button>
             <label class="device-name">本机名称<input id="name" maxlength="48" autocomplete="off" autocapitalize="off"></label>
           </div>
         </div>
+        <div class="group-tools actions">
+          <button type="button" id="group-create"><svg class="icon" aria-hidden="true"><use href="#i-qr"/></svg>新建设备组</button>
+          <button type="button" id="group-join" hidden>加入设备组</button>
+          <button type="button" id="scan-group" class="flat" hidden>扫码加入设备组</button>
+        </div>
+        <label id="group-switch" class="group-switch" hidden>当前连接 <select id="group-select" aria-label="当前连接"></select></label>
         <div class="room-section" id="room-active" hidden>
-          <div class="room-heading"><h3>多设备房间</h3><button id="room-leave" type="button" class="flat">离开房间</button></div>
+          <div class="room-heading"><h3 id="room-title">设备组</h3>
+            <div class="actions"><button id="room-add" type="button" aria-controls="room-invite" hidden>邀请设备</button><button id="room-leave" type="button" class="flat">离开设备组</button></div>
+          </div>
           <p id="room-status" role="status"></p>
           <div id="room-invite" class="room-invite" hidden>
             <img id="room-qr" width="92" height="92" alt="房间邀请二维码">
-            <div><span>房间码 · 10 分钟内可加入</span><strong id="room-code"></strong>
-            <button id="room-copy" type="button" class="flat">复制房间链接</button></div>
+            <div><span>设备组邀请码</span><strong id="room-code"></strong>
+            <div class="actions"><button id="room-copy" type="button" class="flat">复制设备组链接</button>
+            <button id="room-renew" type="button" class="flat">换新邀请码</button></div></div>
             <input id="room-link" aria-label="房间邀请链接" readonly hidden>
           </div>
           <ul id="room-roster" aria-label="房间设备"></ul>

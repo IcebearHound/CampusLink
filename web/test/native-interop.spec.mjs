@@ -62,8 +62,8 @@ test("Windows native room sends directly to two browsers and receives a reply",a
     await native.wait("SENT");
     await a.locator("#files").setInputFiles({name:"网页回传.txt",mimeType:"text/plain",buffer:Buffer.from("Web replies directly")});
     await a.getByRole("button",{name:"发送刚添加的文件…"}).click();
-    const d=a.getByRole("dialog",{name:"发送文件"});
-    await d.getByLabel("发送给").selectOption({label:"Windows 房主"});
+    const d=a.getByRole("dialog",{name:"选择接收设备"});
+    await d.getByRole("radio",{name:"Windows 房主",exact:true}).check();
     await d.getByRole("button",{name:"发送",exact:true}).click();
     expect(await native.wait("RECEIVED ")).toBe("Web replies directly");
     await expect(b.locator("#transfers")).not.toContainText("网页回传.txt");

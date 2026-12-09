@@ -128,11 +128,13 @@ export function pairingScanner({ onFound, onManual }) {
     } finally { URL.revokeObjectURL(source); }
   }
 
-  $("scan-open").addEventListener("click",() => {
+  const open = () => {
     dialog.showModal();
     $("scan-title").focus();
     void start();
-  });
+  };
+  $("scan-open").addEventListener("click",open);
+  $("scan-group").addEventListener("click",open);
   $("close-scan").addEventListener("click",close);
   retry.addEventListener("click",start);
   $("scan-photo").addEventListener("click",() => {

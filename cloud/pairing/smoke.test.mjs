@@ -38,6 +38,35 @@ test("WebRTC mesh gates admission and routes SDP only to the selected device", a
   } finally { for (const t of tickets.reverse()) await web("leave",t).catch(()=>{}); }
 });
 
+test("WebRTC mesh rotates an invitation without changing member tickets", async () => {
+  const web=(route,data,expected)=>call("web/mesh"+route,data,expected);
+  const host=await web("create",{name:"设备组房主"}), tickets=[host];
+  try {
+    const old=await web("join",{code:host.code,name:"已加入的设备"});
+    tickets.push(old);
+    await web("decide",{...host,peer:old.id,allow:true});
+    await web("invite",old,403);
+    await web("invite",{...host,key:old.key},404);
+    const invite=await web("invite",host);
+    assert.notEqual(invite.inviteCode,host.code);
+    assert.ok(invite.inviteUntil>Date.now());
+    await web("join",{code:host.code,name:"旧邀请"},410);
+    assert.deepEqual((await web("status",old)).peers.map(p=>p.id),[host.id]);
+    assert.equal((await web("status",old)).inviteCode,undefined);
+    assert.equal((await web("status",host)).inviteCode,invite.inviteCode);
+    await web("join",{code:invite.inviteCode,name:"重复加入",joined:[host.code]},409);
+    const added=await web("join",{code:invite.inviteCode,name:"新设备"});
+    tickets.push(added);
+    assert.equal(added.code,host.code);
+    assert.deepEqual((await web("status",added)).peers,[]);
+    await web("decide",{...host,peer:added.id,allow:true});
+    assert.deepEqual((await web("status",old)).peers.map(p=>p.id).sort(),[host.id,added.id].sort());
+    const second=await web("invite",host);
+    assert.notEqual(second.inviteCode,invite.inviteCode);
+    await web("join",{code:invite.inviteCode,name:"刚作废的邀请"},404);
+  } finally { for (const t of tickets.reverse()) await web("leave",t).catch(()=>{}); }
+});
+
 const root = new URL(process.env.CAMPUSLINK_TEST_ORIGIN || "http://127.0.0.1:43137");
 async function call(route, data, expected = 200, type = "application/json") {
   const r = await fetch(new URL("/api/" + route, root), {

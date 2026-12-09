@@ -10,10 +10,16 @@ internal sealed partial class BrowserWorkspace
     private readonly MeshPairing meshApi;
     private readonly StackPanel roomPanel = new(), roomMembers = new(), roomInvite = new();
     private readonly TextBlock roomNotice = new() { TextWrapping=TextWrapping.Wrap };
+    private readonly TextBlock roomHeading = new() { FontWeight=FontWeights.SemiBold,FontSize=17 };
+    private readonly ComboBox groupSelect = new() { MinWidth=200,Margin=new(0,4,0,8),HorizontalAlignment=HorizontalAlignment.Left };
+    private Button groupCreate = null!, groupJoin = null!, inviteButton = null!, roomSend = null!;
     private readonly Dictionary<BrowserIncoming,(BrowserTransfers Engine,string Name)> roomOffers = [];
+    private readonly List<Room> rooms = [];
     private Room? room;
+    private int nextGroup=1;
+    private bool updatingGroups;
+    private string? groupSignature, paintedInvite, paintedRoom;
     private readonly StackPanel roomOutgoingList = new();
-    private bool roomSending => room?.Peers.Values.Any(p => p.Upload?.Cancel is not null) == true;
     private sealed class RoomUpload(List<SendJob> jobs,TextBlock status,WrapPanel actions)
     {
         public readonly List<SendJob> Jobs = jobs;
@@ -23,13 +29,18 @@ internal sealed partial class BrowserWorkspace
         public string Stage = "preparing";
         public bool ResumeRequested;
     }
-    private sealed class Room
+    private sealed class Room(string name,string? joinCode)
     {
+        public readonly string Name = name;
+        public readonly string? JoinCode = joinCode;
         public readonly CancellationTokenSource Lifetime = new();
         public readonly Dictionary<string,RoomPeer> Peers = [];
         public MeshTicket? Ticket;
-        public bool Active, InviteShown;
-        public string? Signature;
+        public bool Active, Inviting, SignalingEnded, Renewing, InviteExpanded = joinCode is null;
+        public int InviteRevision = -1;
+        public string? InviteCode;
+        public string Notice = "正在连接设备组…";
+        public MeshMember[] Pending = [];
     }
     private sealed class RoomPeer(MeshMember member, BrowserTransfers engine)
     {
@@ -47,62 +58,87 @@ internal sealed partial class BrowserWorkspace
     internal bool InRoom => room is not null;
     internal object? RoomIdentity => room;
     private IEnumerable<RoomPeer> ReadyRoomPeers => room?.Peers.Values.Where(p=>!p.Ended && p.Engine.Peer is not null) ?? [];
+    private IEnumerable<RoomPeer> AllRoomPeers => rooms.SelectMany(r=>r.Peers.Values);
 
     private void AddRoomDetails(Panel pairCard)
     {
+        var groupActions=Actions(pairCard);
+        groupCreate=Button(groupActions,"新建设备组",()=>StartRoom(null),"qr");
+        groupJoin=Button(groupActions,"加入设备组",()=>OpenJoin(groupOnly:true),"enter");
+        AutomationProperties.SetName(groupSelect,"当前连接");
+        pairCard.Children.Add(groupSelect);
+        groupSelect.SelectionChanged+=(_,_)=>{
+            if (updatingGroups || groupSelect.SelectedItem is not ComboBoxItem item) return;
+            room=item.Tag as Room;
+            Refresh();
+        };
         pairCard.Children.Add(roomPanel);
-        roomPanel.Children.Add(MainWindow.CardHeading("多设备房间","link"));
+        roomPanel.Children.Add(roomHeading);
         roomPanel.Children.Add(roomNotice);
+        var buttons=Actions(roomPanel);
+        inviteButton=Button(buttons,"邀请设备",()=>ToggleRoomInvite(room),"qr");
+        roomSend=Button(buttons,"发送文件…",PickRoomFiles,"file");
+        Button(buttons,"离开设备组",()=>{ if (room is { } current) LeaveRoom(current); },"close");
         roomPanel.Children.Add(roomInvite);
         roomPanel.Children.Add(roomMembers);
-        var buttons=Actions(roomPanel);
-        Button(buttons,"发送文件…",PickRoomFiles,"file");
-        Button(buttons,"离开房间",LeaveRoom,"close");
-        Show(roomPanel,false);
     }
 
     private async Task StartRoom(string? code)
     {
-        if (SessionBusy) return;
-        CancelRecovery();
-        var current=room=new Room();
+        if (closed || attempt is not null) return;
+        if (code is not null && rooms.FirstOrDefault(r=>r.JoinCode==code || r.Ticket?.Code==code || r.InviteCode==code) is { } existing)
+        {
+            room=existing;
+            Refresh();
+            return;
+        }
+        if (rooms.Any(r=>r.Ticket is null)) { main.ToastMessage("请等待当前设备组完成连接。"); return; }
+        var joined=rooms.Select(r=>r.Ticket!.Code).ToArray();
+        var current=room=new Room($"设备组 {nextGroup++}",code);
+        rooms.Add(current);
         var ct=current.Lifetime.Token;
-        roomNotice.Text="正在连接房间服务…";
-        roomMembers.Children.Clear();
-        roomInvite.Children.Clear();
         Refresh();
         try
         {
-            current.Ticket=await meshApi.StartAsync(BrowserInvitation.NameFor(device.Text),code,ct);
-            if (room!=current) { await ReleaseRoom(current); return; }
+            current.Ticket=await meshApi.StartAsync(BrowserInvitation.NameFor(device.Text),code,ct,joined);
+            if (!rooms.Contains(current)) { await ReleaseRoom(current); return; }
             var ticket=current.Ticket;
             int revision=-1;
-            while (room==current)
+            while (rooms.Contains(current))
             {
                 MeshSnapshot snapshot;
                 try { snapshot=await meshApi.StatusAsync(ticket,revision,ct); }
                 catch (MeshRequestException ex) when (ex.Status==HttpStatusCode.NotFound)
                 {
+                    if (!rooms.Contains(current)) return;
                     if (!current.Active) throw new IOException("房主拒绝了请求，或邀请已失效。");
-                    roomNotice.Text="邀请服务已结束，已建立的直连仍可传输。";
-                    roomInvite.Children.Clear();
+                    current.SignalingEnded=true;
+                    current.Pending=[];
+                    current.Inviting=false;
+                    current.Notice="邀请服务已结束，已建立的直连仍可传输。";
+                    Refresh();
                     return;
                 }
                 catch (Exception ex) when (!ct.IsCancellationRequested &&
                     (ex is HttpRequestException or OperationCanceledException ||
                      ex is MeshRequestException {Status:HttpStatusCode.TooManyRequests or >=HttpStatusCode.InternalServerError}))
                 {
-                    roomNotice.Text="暂时无法更新房间，仍可使用已建立的直连。";
+                    current.Notice="暂时无法更新设备组，仍可使用已建立的直连。";
+                    Refresh();
                     await Task.Delay(2000,ct);
                     continue;
                 }
-                if (room!=current) return;
+                if (!rooms.Contains(current)) return;
                 revision=snapshot.Revision;
                 current.Active=snapshot.State=="active";
-                roomNotice.Text=!current.Active ? "等待房主允许…" :
+                current.Notice=!current.Active ? "等待房主允许…" :
                     snapshot.Peers.Length==0 ? "等待其他设备加入。" : "设备间直传；可单发或发给全部已直连设备。";
-                if (ticket.Owner && snapshot.Inviting && !current.InviteShown) ShowRoomInvite(current);
-                if (!snapshot.Inviting) roomInvite.Children.Clear();
+                if (snapshot.Revision>=current.InviteRevision)
+                {
+                    current.InviteRevision=snapshot.Revision;
+                    current.Inviting=snapshot.Inviting;
+                    current.InviteCode=snapshot.InviteCode ?? ticket.Code;
+                }
                 var ids=snapshot.Peers.Select(p=>p.Id).ToHashSet();
                 foreach (var p in current.Peers.Values.Where(p=>!ids.Contains(p.Member.Id)).ToArray())
                 {
@@ -144,7 +180,7 @@ internal sealed partial class BrowserWorkspace
                             PaintRoomUpload(owner,upload,"canceled","对方取消了接收。");
                         });
                         engine.Disconnected+=()=>main.Dispatcher.InvokeAsync(()=>{
-                            if (room==current && !closed) { FinishPeer(owner,"连接已断开"); RenderRoomMembers(current); }
+                            if (rooms.Contains(current) && !closed) { FinishPeer(owner,"连接已断开"); Refresh(); }
                         });
                         current.Peers.Add(member.Id,p);
                     }
@@ -155,30 +191,68 @@ internal sealed partial class BrowserWorkspace
                         _=LinkRoomPeer(current,p,dial,member.Offer);
                     }
                 }
-                if (current.Signature!=string.Join(",",snapshot.Pending.Select(p=>p.Id)))
-                {
-                    current.Signature=string.Join(",",snapshot.Pending.Select(p=>p.Id));
-                    roomPending=snapshot.Pending;
-                }
-                RenderRoomMembers(current);
+                current.Pending=snapshot.Pending;
+                Refresh();
             }
         }
         catch (Exception ex) when (Expected(ex))
         {
-            if (room==current) { LeaveRoom(); main.ToastMessage(Message(ex)); }
+            if (rooms.Contains(current)) { LeaveRoom(current); main.ToastMessage(Message(ex)); }
         }
     }
 
-    private MeshMember[] roomPending=[];
-    private string? paintedRoom;
+    private void RefreshGroups()
+    {
+        var paired=transfers.Peer is not null;
+        if (!paired && room is null) room=rooms.LastOrDefault();
+        groupCreate.IsEnabled=attempt is null && rooms.All(r=>r.Ticket is not null);
+        groupJoin.IsEnabled=attempt is null;
+        Show(groupJoin,paired || rooms.Count>0);
+        List<(Room? Room,string Label)> options=[];
+        if (paired) options.Add((null,"一对一直连 · "+peerName));
+        foreach (var r in rooms) options.Add((r,r.Name+(r.Pending.Length>0 ? $" · {r.Pending.Length} 个加入请求" : "")));
+        Show(groupSelect,options.Count>1);
+        var signature=string.Join("\n",options.Select(o=>o.Label));
+        updatingGroups=true;
+        try
+        {
+            if (signature!=groupSignature)
+            {
+                groupSignature=signature;
+                groupSelect.Items.Clear();
+                foreach (var (target,label) in options) groupSelect.Items.Add(new ComboBoxItem { Tag=target,Content=label });
+            }
+            groupSelect.SelectedIndex=options.FindIndex(o=>o.Room==room);
+        }
+        finally { updatingGroups=false; }
+        Show(roomPanel,room is not null);
+        if (room is not { } current) return;
+        roomHeading.Text=current.Name;
+        roomNotice.Text=current.Notice;
+        roomSend.IsEnabled=RoomConnected;
+        Show(inviteButton,current.Ticket?.Owner==true && current.Active && !current.SignalingEnded);
+        inviteButton.IsEnabled=!current.Renewing;
+        var expanded=current.Inviting && current.InviteExpanded && current.Ticket?.Owner==true;
+        inviteButton.Content=current.Renewing ? "正在更新…" : !current.Inviting ? "更新邀请" : expanded ? "收起邀请" : "邀请设备";
+        Show(roomInvite,expanded);
+        roomInvite.IsEnabled=!current.Renewing;
+        if (expanded && current.InviteCode is { } code && code!=paintedInvite)
+        {
+            paintedInvite=code;
+            roomInvite.Children.Clear();
+            ShowRoomInvite(code);
+        }
+        RenderRoomMembers(current);
+    }
+
     private void RenderRoomMembers(Room current)
     {
-        var signature=string.Join("|",roomPending.Select(p=>p.Id).Concat(current.Peers.Values.Select(p=>p.Member.Id+p.State)));
+        var signature=current.Name+"|"+string.Join("|",current.Pending.Select(p=>p.Id).Concat(current.Peers.Values.Select(p=>p.Member.Id+p.State)));
         if (signature!=paintedRoom)
         {
             paintedRoom=signature;
             roomMembers.Children.Clear();
-            foreach (var request in roomPending)
+            foreach (var request in current.Pending)
             {
                 Caption(roomMembers,request.Name+" · 请求加入");
                 var actions=Actions(roomMembers);
@@ -187,18 +261,42 @@ internal sealed partial class BrowserWorkspace
             }
             foreach (var p in current.Peers.Values) Caption(roomMembers,p.Member.Name+" · "+p.State);
         }
-        Refresh();
     }
     private async Task DecideRoom(Room current,string id,bool allow)
     {
         try { await meshApi.DecideAsync(current.Ticket!,id,allow,current.Lifetime.Token); }
-        catch (Exception ex) when (Expected(ex)) { if (!closed && room==current) main.ToastMessage(Message(ex)); }
+        catch (Exception ex) when (Expected(ex)) { if (!closed && rooms.Contains(current)) main.ToastMessage(Message(ex)); }
     }
 
-    private void ShowRoomInvite(Room current)
+    private async Task ToggleRoomInvite(Room? target,bool renew=false)
     {
-        current.InviteShown=true;
-        var code=current.Ticket!.Code;
+        if (target is not { Ticket: { Owner:true } ticket, SignalingEnded:false, Renewing:false } current ||
+            !rooms.Contains(current)) return;
+        if (current.Inviting && !renew)
+        {
+            current.InviteExpanded=!current.InviteExpanded;
+            Refresh();
+            return;
+        }
+        current.Renewing=true;
+        current.InviteExpanded=true;
+        Refresh();
+        try
+        {
+            var invite=await meshApi.RenewInviteAsync(ticket,current.Lifetime.Token);
+            if (invite.Revision>=current.InviteRevision)
+            {
+                current.InviteRevision=invite.Revision;
+                current.Inviting=true;
+                current.InviteCode=invite.InviteCode;
+            }
+        }
+        catch (Exception ex) when (Expected(ex)) { if (rooms.Contains(current)) main.ToastMessage(Message(ex)); }
+        finally { current.Renewing=false; if (rooms.Contains(current)) Refresh(); }
+    }
+
+    private void ShowRoomInvite(string code)
+    {
         var link=WebInvitationLink.Workspace+"#room="+code;
         var bar=Actions(roomInvite);
         var qr=new Image { Width=112,Height=112,Source=RenderQr(link),Margin=new(0,0,12,0) };
@@ -206,9 +304,16 @@ internal sealed partial class BrowserWorkspace
         bar.Children.Add(qr);
         var details=new StackPanel();
         bar.Children.Add(details);
-        Caption(details,"房间码 · 10 分钟内可加入");
+        Caption(details,"设备组邀请码");
         details.Children.Add(new TextBlock { Text=code,FontSize=22,FontWeight=FontWeights.SemiBold });
-        Button(Actions(details),"复制房间链接",()=>main.CopyPrivate(link,"已复制房间链接。"),"copy");
+        var actions=Actions(details);
+        Button(actions,"复制设备组链接",()=>main.CopyPrivate(link,"已复制设备组邀请链接。"),"copy");
+        var current=room;
+        Button(actions,"换新邀请码",async ()=>{
+            if (main.Prompt("换新邀请码？","原链接和二维码将失效，已连接的设备不受影响。",
+                [("取消",0),("换新邀请码",1)],owner:main)==1)
+                await ToggleRoomInvite(current,renew:true);
+        },"qr");
     }
 
     private async Task LinkRoomPeer(Room current,RoomPeer p,bool dial,string? offer)
@@ -221,7 +326,7 @@ internal sealed partial class BrowserWorkspace
             var rtc=p.Rtc=new BrowserRtc(dial,desktopEnabled:true,desktopVideo:DesktopVideoCodec.ReceiveFormats);
             await meshApi.ConnectPeerAsync(current.Ticket!,p.Member.Id,rtc,offer,p.Answer.Task,ct);
             await p.Engine.AttachAsync(rtc,ct);
-            if (p.Ended || room!=current) return;
+            if (p.Ended || !rooms.Contains(current)) return;
             if (p.Engine.Clipboard is { } live)
             {
                 live.Changed += () => main.Dispatcher.InvokeAsync(() =>
@@ -247,7 +352,7 @@ internal sealed partial class BrowserWorkspace
         }
         catch (Exception ex) when (Expected(ex) || ex is TimeoutException)
         { FinishPeer(p,"无法直连"); }
-        if (room==current && !closed) RenderRoomMembers(current);
+        if (rooms.Contains(current) && !closed) Refresh();
     }
     private void FinishPeer(RoomPeer p,string state)
     {
@@ -264,15 +369,13 @@ internal sealed partial class BrowserWorkspace
         p.Engine.Dispose();
         p.Lifetime.Dispose();
     }
-    private void LeaveRoom()
+    private void LeaveRoom(Room current)
     {
-        if (room is not { } current) return;
-        room=null;
+        if (!rooms.Remove(current)) return;
+        if (room==current) room=rooms.LastOrDefault();
         current.Lifetime.Cancel();
         foreach (var p in current.Peers.Values) FinishPeer(p,"已离开");
         current.Lifetime.Dispose();
-        roomPending=[];
-        paintedRoom=null;
         _=ReleaseRoom(current);
         if (!closed) Refresh();
     }
@@ -287,8 +390,9 @@ internal sealed partial class BrowserWorkspace
     private async Task PickRoomFiles()
     {
         if (!RoomConnected) { main.ToastMessage("还没有可发送的直连设备。"); return; }
+        var current=room;
         var dialog=new OpenFileDialog { Title="选择要发送到房间的文件",Multiselect=true };
-        if (dialog.ShowDialog(main)==true) await SendToRoom(dialog.FileNames.Select(p=>new Source(p,Path.GetFileName(p))).ToArray());
+        if (dialog.ShowDialog(main)==true && current==room) await SendToRoom(dialog.FileNames.Select(p=>new Source(p,Path.GetFileName(p))).ToArray());
     }
 
     internal async Task SendToRoom(IReadOnlyList<Source> sources,Window? owner=null)
@@ -310,7 +414,7 @@ internal sealed partial class BrowserWorkspace
         recipients.Items.Add(all);
         var body=new StackPanel { Margin=new(20,8,20,20) };
         body.Children.Add(MainWindow.CardHeading("选择接收设备","transfer"));
-        Caption(body,sources.Count==1 ? sources[0].Relative : $"{sources.Count} 个文件");
+        Caption(body,$"{current.Name} · {(sources.Count==1 ? sources[0].Relative : $"{sources.Count} 个文件")}");
         body.Children.Add(recipients);
         var picker=new PopupWindow("发送文件",420,owner ?? main) { Content=body };
         var actions=Actions(body);

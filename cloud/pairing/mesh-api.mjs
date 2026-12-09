@@ -32,6 +32,7 @@ export async function handleMesh(lobby, action, data, now, util) {
   const absent = () => fail(404, "房间或成员已失效。");
   const bad = () => fail(400, "房间请求无效。");
   const makeMember = name => ({id:hex(12),key:hex(16),name,state:"pending"});
+  const invitation = r => ({inviteCode:r.inviteCode ?? r.code,inviteUntil:r.inviteUntil});
   const ticket = (r,m) => response({code:r.code,id:m.id,key:m.key,owner:m.id===r.owner,inviteUntil:r.inviteUntil});
   const members = r => Object.values(r.members);
   const pairKey = (a,b) => [a,b].sort().join(":");
@@ -39,8 +40,7 @@ export async function handleMesh(lobby, action, data, now, util) {
     if (!nameOk(data.name)) return bad();
     lobby.cleanup(now);
     if (lobby.sql.exec("SELECT COUNT(*) AS n FROM rooms").one().n >= 1000) return fail(503,"配对服务繁忙。");
-    let code = shortCode();
-    while (lobby.get(code,"code")) code = shortCode();
+    const code = lobby.allocateCode(shortCode);
     const owner = makeMember(data.name);
     owner.state = "active";
     const r = {id:hex(12),code,mesh:true,owner:owner.id,inviteUntil:now+inviteMs,
@@ -50,11 +50,13 @@ export async function handleMesh(lobby, action, data, now, util) {
     return ticket(r,owner);
   }
   const read = () => codeOk(data.code) ? lobby.get(data.code,"code") : null;
-  const room = read();
+  const room = action === "meshjoin" && codeOk(data.code) ? lobby.getByInvite(data.code,now) ?? read() : read();
   if (!room?.mesh) return absent();
   if (action === "meshjoin") {
     if (!nameOk(data.name)) return bad();
-    if (!room.owner || now >= room.inviteUntil) return fail(410,"邀请已过期或房主已离开。");
+    if (!room.owner || now >= room.inviteUntil || data.code !== (room.inviteCode ?? room.code))
+      return fail(410,"邀请已过期或已更新，请向房主索取新邀请。");
+    if (Array.isArray(data.joined) && data.joined.includes(room.code)) return fail(409,"此设备已在该设备组。");
     if (members(room).length >= seats) return fail(409,"房间最多容纳 8 台设备（含待允许的设备）。");
     const m = makeMember(data.name);
     room.members[m.id] = m;
@@ -63,6 +65,13 @@ export async function handleMesh(lobby, action, data, now, util) {
   }
   if (!keyOk(data.key) || !/^[a-f0-9]{24}$/.test(data.id) || room.members[data.id]?.key !== data.key) return absent();
   const me = data.id, amOwner = room.owner === me;
+  if (action === "meshinvite") {
+    if (!amOwner) return fail(403,"请由房主邀请新设备。");
+    room.inviteCode = lobby.allocateCode(shortCode);
+    room.inviteUntil = Math.min(now+inviteMs,room.expires);
+    lobby.save(room);
+    return response({...invitation(room),revision:room.revision});
+  }
   const remove = id => {
     delete room.members[id];
     for (const key of Object.keys(room.links)) if (key.split(":").includes(id)) delete room.links[key];
@@ -75,6 +84,7 @@ export async function handleMesh(lobby, action, data, now, util) {
     const publicMember = ({id,name}) => ({id,name});
     const visible = mine.state === "active" ? members(fresh).filter(m=>m.id!==me && m.state==="active") : [];
     return response({revision:fresh.revision ?? 0,state:mine.state,inviting:!!fresh.owner && Date.now()<fresh.inviteUntil,
+      ...(amOwner ? invitation(fresh) : {}),
       pending:amOwner ? members(fresh).filter(m=>m.state==="pending").map(publicMember) : [],
       peers:visible.map(m => {
         const link = fresh.links[pairKey(me,m.id)];

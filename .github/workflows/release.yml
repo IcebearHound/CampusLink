@@ -153,6 +153,7 @@ jobs:
           base="https://github.com/$REPO/releases/latest/download/CampusLink-win-x64"
           for attempt in {1..18}; do
             if curl -fsSL "$PAGE?release=$TAG" -o "$RUNNER_TEMP/campuslink.html" &&
+               grep -Fq "<span class=\"version\">$TAG</span>" "$RUNNER_TEMP/campuslink.html" &&
                grep -Fq "$base-Setup.exe" "$RUNNER_TEMP/campuslink.html" &&
                grep -Fq "$base.zip" "$RUNNER_TEMP/campuslink.html"; then
               for suffix in -Setup.exe .zip; do

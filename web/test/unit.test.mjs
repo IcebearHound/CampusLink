@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { deflateSync } from "node:zlib";
-import { addressFamily, description, fileName, hashBlob, inviteUrl, pairingTarget, parseInvite, scannedPairingTarget, windowBytes } from "../protocol.js";
+import { addressFamily, description, fileName, hashBlob, inviteUrl, isPrivatePairingText, pairingTarget, parseInvite, scannedPairingTarget, windowBytes } from "../protocol.js";
 import { Transfers } from "../transfers.js";
 import { ClipboardLink } from "../clipboard-link.js";
 import { PairingDiagnostics } from "../pairing-diagnostics.js";
@@ -75,6 +75,13 @@ test("simultaneous clipboard updates converge; old consent cannot write after un
 });
 
 const sdp = "v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n";
+test("clipboard sync treats device group links like other private pairing invitations", () => {
+  const workspace="https://icebearhound.github.io/CampusLink/";
+  for (const suffix of ["#room=0123ABCD","#code=0123ABCD","#invite=z1.ABCDE"])
+    assert.equal(isPrivatePairingText("请加入 "+workspace+suffix),true);
+  assert.equal(isPrivatePairingText("0123-ABCD"),true);
+  assert.equal(isPrivatePairingText(workspace),false);
+});
 test("one field distinguishes codes, universal links and unsupported Windows-only invites", () => {
   const base="https://icebearhound.github.io/CampusLink/";
   const code={code:"0123ABCD"};

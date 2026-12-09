@@ -1,13 +1,11 @@
 import { clipValid } from "./clipboard-link.js";
-import { confirmationBytes, maxClipboard } from "./protocol.js";
+import { confirmationBytes, isPrivatePairingText, maxClipboard } from "./protocol.js";
 import { icon } from "./icons.js";
 import { confirmAction } from "./confirm.js";
 
 const same = (a,b) => a === b || !!(a && b && a.kind === b.kind && a.bytes.length === b.bytes.length &&
   a.bytes.every((byte,i) => byte === b.bytes[i]));
 const decoder = new TextDecoder("utf-8",{fatal:true});
-const privateText = value => /campuslink:\/\/|CL1\||\/pair\/#|#(?:code|invite)=/i.test(value) ||
-  /^(?=.*[0-9]|[A-Z-]+$)[a-zA-Z0-9]{4}-?[a-zA-Z0-9]{4}$/.test(value.trim());
 const date = new Intl.DateTimeFormat("zh-CN",{year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit"});
 const element = (tag, value) => Object.assign(document.createElement(tag),{textContent:value});
 const clipboardImage = bytes => new Blob([bytes],{type:"image/png"});
@@ -15,7 +13,7 @@ const clipboardImage = bytes => new Blob([bytes],{type:"image/png"});
 function validate(row) {
   if (!clipValid(row.kind,row.bytes.length)) return false;
   if (row.kind === "text") {
-    try { return !privateText(decoder.decode(row.bytes)); } catch { return false; }
+    try { return !isPrivatePairingText(decoder.decode(row.bytes)); } catch { return false; }
   }
   if (row.bytes.length < 24 || [137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82].some((v,i) => row.bytes[i] !== v)) return false;
   const view = new DataView(row.bytes.buffer,row.bytes.byteOffset,row.bytes.byteLength);
@@ -218,7 +216,7 @@ export function clipboardPanel(link, peerName, sendLarge) {
   consentDialog.addEventListener("cancel", e => { e.preventDefault(); respond(false); });
   async function offerLarge(row, version) {
     if (row.blob.size > maxClipboard) { warning = "大剪贴板单项最多 256 MiB，未发送。"; update(); return; }
-    if (row.kind === "text" && privateText(await row.blob.text())) {
+    if (row.kind === "text" && isPrivatePairingText(await row.blob.text())) {
       if (version === generation) { warning = "配对邀请不会通过剪贴板发送。"; update(); }
       return;
     }

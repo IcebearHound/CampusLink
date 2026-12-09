@@ -29,6 +29,7 @@ internal static partial class Program
         if (args.FirstOrDefault()=="--video-codec") { DesktopVideoProbe.Run(); return 0; }
         if (args.FirstOrDefault() is "--trusted-reconnect" or "--known-signal-guidance") return KnownReconnectProbe.Run(args);
         if (args.FirstOrDefault()=="--nearby-ui") return NearbyUiProbe.Run(args.ElementAtOrDefault(1));
+        if (args.FirstOrDefault()=="--device-groups") return RunDeviceGroups(args);
         var app=new Application { ShutdownMode=ShutdownMode.OnExplicitShutdown };
         foreach (string resource in new[] { "Palettes/Light.xaml","Theme.xaml" })
             app.Resources.MergedDictionaries.Add(new ResourceDictionary { Source=new($"pack://application:,,,/CampusLink;component/{resource}") });

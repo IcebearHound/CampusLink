@@ -63,6 +63,8 @@ export class Mesh {
     this.commitFile = commitFile;
     this.store = store;
     this.history = new Set();
+    this.rooms = new Set();
+    this.nextGroup = 1;
     this.memoryUsed = 0;
     this.storageQueue = Promise.resolve();
   }
@@ -83,17 +85,27 @@ export class Mesh {
     return next;
   }
   async start(name, code) {
-    if (this.room) return;
+    const known = [...this.rooms].find(r=>code && [r.joinCode,r.ticket?.code,r.inviteCode].includes(code));
+    if (known) { this.select(known); return; }
+    if ([...this.rooms].some(r=>r.state === "opening")) throw new Error("请等待当前设备组完成连接。");
     if (!window.RTCPeerConnection) throw new Error("请使用支持 WebRTC 的新版浏览器。");
-    const room = this.room = { controller:new AbortController(), peers:new Map(), state:"opening", pending:[], message:"" };
-    this.changed();
+    const room = { name:"设备组 "+this.nextGroup++,joinCode:code,controller:new AbortController(),
+      peers:new Map(),state:"opening",pending:[],message:"",showInvite:!code,inviteRevision:-1 };
+    const joined = [...this.rooms].map(r=>r.ticket?.code).filter(Boolean);
+    this.rooms.add(room);
+    this.select(room);
     try {
-      room.ticket = await call(code ? "join" : "create",code ? {name,code} : {name},room.controller.signal);
-      if (this.room !== room) { this.release(room); return; }
+      room.ticket = await call(code ? "join" : "create",code ? {name,code,joined} : {name},room.controller.signal);
+      if (!this.rooms.has(room)) { this.release(room); return; }
       await this.poll(room);
     } catch (e) {
-      if (this.room === room) this.stop(e.message);
+      if (this.rooms.has(room)) this.stop(room,e.message);
     }
+  }
+  select(room) {
+    if (room && !this.rooms.has(room)) return;
+    this.room = room;
+    this.changed();
   }
   request(room, action, data = {}) {
     const {code,id,key} = room.ticket;
@@ -101,15 +113,16 @@ export class Mesh {
   }
   async poll(room) {
     let revision = -1;
-    while (this.room === room) {
+    while (this.rooms.has(room)) {
       let snapshot;
       try { snapshot = await this.request(room,"status",{after:revision}); }
       catch (e) {
         if (room.controller.signal.aborted) return;
         if (e.status === 404) {
-          if (room.state !== "active") { this.stop("房主拒绝了请求，或邀请已失效。"); return; }
+          if (room.state !== "active") { this.stop(room,"房主拒绝了请求，或邀请已失效。"); return; }
           room.pending = [];
           room.inviting = false;
+          room.signalingEnded = true;
           room.message = "邀请服务已结束，已建立的直连仍可传输。";
           this.changed();
           return;
@@ -119,9 +132,12 @@ export class Mesh {
         await new Promise(resolve=>setTimeout(resolve,2000));
         continue;
       }
-      if (this.room !== room) return;
+      if (!this.rooms.has(room)) return;
       revision = snapshot.revision;
-      Object.assign(room,{state:snapshot.state,inviting:snapshot.inviting,pending:snapshot.pending,message:""});
+      Object.assign(room,{state:snapshot.state,pending:snapshot.pending,message:""});
+      if (revision >= room.inviteRevision) Object.assign(room,{
+        inviteRevision:revision,inviting:snapshot.inviting,inviteCode:snapshot.inviteCode ?? room.ticket.code
+      });
       const ids = new Set(snapshot.peers.map(p=>p.id));
       for (const [id,p] of room.peers) if (!ids.has(id)) { room.peers.delete(id); this.finish(p,"已离开"); }
       for (const member of snapshot.peers) {
@@ -183,22 +199,37 @@ export class Mesh {
     this.changed();
     this.updateTransfers();
   }
-  async decide(peer,allow) {
-    const room = this.room;
-    if (room?.ticket) await this.request(room,"decide",{peer,allow});
+  async decide(room,peer,allow) {
+    if (this.rooms.has(room) && room.ticket) await this.request(room,"decide",{peer,allow});
+  }
+  async invite(room,renew = false) {
+    if (!room || !this.rooms.has(room) || !room.ticket?.owner || room.signalingEnded || room.renewing) return;
+    if (room.inviting && !renew) { room.showInvite = !room.showInvite; this.changed(); return; }
+    room.renewing = true;
+    room.showInvite = true;
+    this.changed();
+    try {
+      const invite = await this.request(room,"invite");
+      if (invite.revision >= room.inviteRevision) Object.assign(room,{
+        inviteRevision:invite.revision,inviting:true,inviteCode:invite.inviteCode
+      });
+    }
+    finally { room.renewing = false; this.changed(); }
   }
   release(room) {
     if (!room.ticket) return;
     const {code,id,key} = room.ticket;
     void call("leave",{code,id,key},undefined,true).catch(()=>{});
   }
-  stop(message = "") {
-    const room = this.room;
-    if (!room) return;
-    this.room = null;
+  stop(room,message) {
+    if (!this.rooms.delete(room)) return;
+    if (room === this.room) this.room = [...this.rooms].at(-1);
     room.controller.abort();
     for (const p of room.peers.values()) this.finish(p,"已离开");
     this.release(room);
     this.changed(message);
+  }
+  stopAll() {
+    for (const room of this.rooms) this.stop(room);
   }
 }

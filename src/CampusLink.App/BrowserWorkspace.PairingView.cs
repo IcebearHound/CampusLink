@@ -11,7 +11,6 @@ internal sealed partial class BrowserWorkspace
 {
     private readonly TextBox device = new() { MaxLength = 48, Width = 165 };
     private readonly StackPanel choices = new();
-    private readonly CheckBox allowMore = new() { Content="允许更多设备加入", Margin=new(0,3,0,6) };
     private readonly StackPanel currentPair = new();
     private readonly TextBlock currentPeer = new();
     private readonly Button disconnectButton = new();
@@ -41,13 +40,12 @@ internal sealed partial class BrowserWorkspace
         var title = new StackPanel();
         header.Children.Add(title);
         title.Children.Add(new TextBlock { Text="配对设备", FontWeight=FontWeights.SemiBold, FontSize=24 });
-        Caption(title,"连接另一台设备，直接传文件和剪贴板。");
+        Caption(title,"建立一对一直连，或管理多个设备组。");
         pair.Children.Add(header);
         pair.Children.Add(choices);
 
-        PairChoice("qr","创建配对","让对方扫码，或分享配对码和链接", async () => { if (allowMore.IsChecked==true) await StartRoom(null); else await Cloud(true); },true);
-        PairChoice("enter","加入配对","输入对方的配对码，或粘贴链接",OpenJoin);
-        choices.Children.Add(allowMore);
+        PairChoice("qr","创建配对","让对方扫码，或分享配对码和链接", async () => await Cloud(true),true);
+        PairChoice("enter","加入配对","输入对方的配对码，或粘贴链接",()=>OpenJoin());
         PairChoice("link","附近配对","在同一 Wi-Fi 或热点上查找附近的 Windows 电脑",()=>ShowNearbyOptions());
         var footer = new DockPanel { Margin = new(0,9,0,0), LastChildFill=false };
         choices.Children.Add(footer);
@@ -191,17 +189,20 @@ internal sealed partial class BrowserWorkspace
         Show(dialogFeedback,message.Length>0);
     }
 
-    private void OpenJoin()
+    private void OpenJoin(bool groupOnly=false)
     {
-        var body=Present("join","加入配对","输入对方屏幕上的 8 位配对码，或粘贴对方发来的邀请链接。","enter");
-        Caption(body,"8 位配对码或邀请链接");
+        var body=Present("join",groupOnly ? "加入设备组" : "加入配对",
+            groupOnly ? "输入设备组邀请码，或粘贴房主发来的链接。" : "输入对方屏幕上的 8 位配对码，或粘贴对方发来的邀请链接。","enter");
+        var label=groupOnly ? "设备组邀请码或链接" : "8 位配对码或邀请链接";
+        Caption(body,label);
         var code=new PairCodeInput();
         body.Children.Add(code);
         var input=code.Editor;
+        AutomationProperties.SetName(input,label);
         var actions=Actions(body);
         actions.HorizontalAlignment=HorizontalAlignment.Right;
         DialogButton(actions,"粘贴","copy",()=>Paste(input));
-        var submit=DialogButton(actions,"加入","arrow",async ()=>await JoinTarget(input.Text),true);
+        var submit=DialogButton(actions,"加入","arrow",async ()=>await JoinTarget(input.Text,groupOnly),true);
         SubmitOnEnter(input,submit);
         Focus(input);
     }

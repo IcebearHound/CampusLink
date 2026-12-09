@@ -6,7 +6,9 @@ namespace CampusLink.Core;
 
 public sealed record MeshTicket(string Code, string Id, string Key, bool Owner, long InviteUntil);
 public sealed record MeshMember(string Id, string Name, string? Offer = null, string? Answer = null);
-public sealed record MeshSnapshot(int Revision, string State, bool Inviting, MeshMember[] Pending, MeshMember[] Peers);
+public sealed record MeshInvite(string InviteCode, int Revision);
+public sealed record MeshSnapshot(int Revision, string State, bool Inviting, MeshMember[] Pending, MeshMember[] Peers,
+    string? InviteCode = null);
 public sealed class MeshRequestException(HttpStatusCode status, string message) : IOException(message)
 {
     public HttpStatusCode Status { get; } = status;
@@ -19,8 +21,8 @@ public sealed class MeshPairing(Uri origin)
     };
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
-    public Task<MeshTicket> StartAsync(string name, string? code, CancellationToken ct) =>
-        code is null ? Post<MeshTicket>("create",new {name},ct) : Post<MeshTicket>("join",new {name,code},ct);
+    public Task<MeshTicket> StartAsync(string name, string? code, CancellationToken ct, string[]? joined = null) =>
+        code is null ? Post<MeshTicket>("create",new {name},ct) : Post<MeshTicket>("join",new {name,code,joined},ct);
     public Task<MeshSnapshot> StatusAsync(MeshTicket t,int after,CancellationToken ct) =>
         Post<MeshSnapshot>("status",new {t.Code,t.Id,t.Key,after},ct);
     public Task DecideAsync(MeshTicket t,string peer,bool allow,CancellationToken ct) =>
@@ -29,6 +31,8 @@ public sealed class MeshPairing(Uri origin)
         Post<JsonElement>("signal",new {t.Code,t.Id,t.Key,peer,type,sdp},ct);
     public Task LeaveAsync(MeshTicket t,CancellationToken ct) =>
         Post<JsonElement>("leave",new {t.Code,t.Id,t.Key},ct);
+    public Task<MeshInvite> RenewInviteAsync(MeshTicket t,CancellationToken ct) =>
+        Post<MeshInvite>("invite",new {t.Code,t.Id,t.Key},ct);
 
     public async Task ConnectPeerAsync(MeshTicket ticket,string peer,BrowserRtc rtc,string? offer,Task<string> answer,CancellationToken ct)
     {

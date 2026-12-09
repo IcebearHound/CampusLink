@@ -38,7 +38,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
     private string sendStage = "";
     private bool resumeRequested;
     private bool closed;
-    public bool CacheInUse => sending is not null || saving || clipboardWrites != 0 || room is not null || roomSending;
+    public bool CacheInUse => sending is not null || saving || clipboardWrites != 0 || rooms.Count>0;
     private int clipboardWrites;
     private bool saving;
     private string peerName = "", channel = "", detail = "";
@@ -47,12 +47,12 @@ internal sealed partial class BrowserWorkspace : IDisposable
     internal BrowserClipboard? ClipboardBinding => ClipboardEngine.Clipboard;
     internal string ClipboardPeerName => DesktopClipboardRoomPeer?.Member.Name ?? peerName;
     public bool HasActivity => incoming.Count != 0 || sent.Text.Length != 0 || roomOutgoingList.Children.Count != 0;
-    public object? FileConnection => transfers.Connection;
-    public bool Connected => transfers.Peer is not null || RoomConnected;
-    public bool Pairing => attempt is not null || room is not null && !RoomConnected;
-    public string PeerName => room is null ? peerName : "多设备房间";
+    public object? FileConnection => room is null ? transfers.Connection : null;
+    public bool Connected => room is null ? transfers.Peer is not null : RoomConnected;
+    public bool Pairing => room is null ? attempt is not null : !RoomConnected;
+    public string PeerName => room?.Name ?? peerName;
     public string Channel => room is null ? channel : "WebRTC · " + ReadyRoomPeers.Count() + " 台已直连";
-    public string Detail => room is null ? detail : roomNotice.Text;
+    public string Detail => room?.Notice ?? detail;
 
     private sealed class Attempt(bool host,bool nearby)
     {
@@ -70,7 +70,8 @@ internal sealed partial class BrowserWorkspace : IDisposable
         public TaskCompletionSource<KnownSignal>? KnownReply;
         public bool OwnsTicket, Attached, Canceled, Offline, SwitchOffline, KnownIncoming, KnownAutomatic;
     }
-    public bool SessionBusy => attempt is not null || transfers.Peer is not null || sending is not null || room is not null || roomSending;
+    private bool PairBusy => attempt is not null || transfers.Peer is not null || sending is not null;
+    public bool SessionBusy => PairBusy || rooms.Count>0;
 
     public BrowserWorkspace(MainWindow main, CacheLocations cache, Uri service)
     {
@@ -198,11 +199,11 @@ internal sealed partial class BrowserWorkspace : IDisposable
     internal void Refresh(bool notify = true)
     {
         var peer=transfers.Peer;
-        Show(choices,peer is null && room is null);
-        Show(roomPanel,room is not null);
+        RefreshGroups();
+        Show(choices,peer is null && rooms.Count==0);
         choices.IsEnabled=attempt is null && sending is null;
         RefreshKnownControls();
-        Show(currentPair,peer is not null);
+        Show(currentPair,peer is not null && room is null);
         currentPeer.Text=peerName;
         disconnectButton.IsEnabled=attempt is null;
         Show(pause,sending is not null && sendStage != "checking");
@@ -227,21 +228,27 @@ internal sealed partial class BrowserWorkspace : IDisposable
         return image;
     }
 
-    private async Task JoinTarget(string value)
+    private async Task JoinTarget(string value,bool groupOnly)
     {
         try
         {
             var target=PairingTarget.Parse(value);
-            if(target.Link is { } link && link.Fragment.StartsWith("#invite=",StringComparison.Ordinal))
+            if (target.Link?.Fragment.StartsWith("#room=",StringComparison.Ordinal)==true)
+            {
+                DismissDialog();
+                await StartRoom(target.Link.Fragment[6..]);
+            }
+            else if (groupOnly || rooms.Count>0 || transfers.Peer is not null)
+            {
+                if (target.Code is not { } code) { Feedback("请输入设备组邀请码或链接。",true); return; }
+                DismissDialog();
+                await StartRoom(code);
+            }
+            else if(target.Link is { } link && link.Fragment.StartsWith("#invite=",StringComparison.Ordinal))
             {
                 var invite=BrowserInvitation.Parse(link);
                 if(invite.Type!="offer") throw new FormatException("请把应答粘贴到发起方的离线配对弹窗。");
                 await JoinOffline(invite);
-            }
-            else if (target.Link?.Fragment.StartsWith("#room=",StringComparison.Ordinal)==true)
-            {
-                DismissDialog();
-                await StartRoom(target.Link.Fragment[6..]);
             }
             else await Cloud(false,target.Code ?? target.Link!.Fragment[6..],tryRoom:target.Code is not null);
         }
@@ -255,7 +262,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
 
     private Attempt Begin(bool host,bool cloud=false,bool knownConnection=false,bool nearby=false)
     {
-        if(SessionBusy) throw new InvalidOperationException("请先结束当前配对或连接。");
+        if(PairBusy) throw new InvalidOperationException("请先结束当前一对一配对或连接。");
         if (!knownConnection) { CancelRecovery(); knownNotice.Text=""; }
         var current=new Attempt(host,nearby);
         attempt=current;
@@ -601,13 +608,12 @@ internal sealed partial class BrowserWorkspace : IDisposable
 
     internal void Stop()
     {
-        if(room is not null) { LeaveRoom(); return; }
         if(attempt is { } current)
         {
             current.Canceled=true;
             current.Lifetime.Cancel();
         }
-        else if(Connected || sending is not null) _=transfers.DisconnectByChoiceAsync();
+        else if(transfers.Peer is not null || sending is not null) _=transfers.DisconnectByChoiceAsync();
     }
 
     internal async Task ShareAsync(IReadOnlyList<Source> sources)
@@ -927,7 +933,9 @@ internal sealed partial class BrowserWorkspace : IDisposable
 
     public void Dispose()
     {
-        closed=true; knownLifetime.Cancel(); desktop.Dispose(); LeaveRoom(); DismissDialog(); sending?.Cancel(); attempt?.Lifetime.Cancel();
+        closed=true; knownLifetime.Cancel(); desktop.Dispose();
+        foreach (var group in rooms.ToArray()) LeaveRoom(group);
+        DismissDialog(); sending?.Cancel(); attempt?.Lifetime.Cancel();
         transfers.Dispose();
     }
 

@@ -1,6 +1,12 @@
 .room-section { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
 .room-heading,.room-invite { display:flex; align-items:center; gap:8px; }
-.room-heading { justify-content:space-between; }
+.room-heading { justify-content:space-between; flex-wrap:wrap; }
+.group-tools { margin:12px 0; flex-wrap:wrap; }
+.group-switch { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin:12px 0; color:var(--soft); }
+.group-switch select {
+  min-width:min(11rem,100%); max-width:min(25rem,100%); min-height:44px; padding:6px 10px;
+  font:inherit; color:var(--ink); background:var(--inset); border:1px solid var(--line-input); border-radius:9px;
+}
 .room-heading h3,.room-section p { margin:0; }
 .room-invite { margin-top:12px; flex-wrap:wrap; }
 .room-invite img { padding:4px; background:white; border-radius:8px; }
@@ -10,6 +16,7 @@
 #room-roster li { padding:6px 0; overflow-wrap:anywhere; }
 #room-roster li+li { border-top: 1px solid var(--line); }
 #room-send { width:min(29rem, calc(100% - 28px)); }
+#room-send-count { overflow-wrap:anywhere; }
 #room-send-peers { min-inline-size:0; margin:0; padding:0; border:0; }
 #room-send-peers legend { color:var(--soft); font-size:.84rem; font-weight:650; margin-bottom:6px; }
 #room-recipient-options { display:grid; gap:6px; }
@@ -200,8 +207,6 @@ button .icon, .action-link .icon { width: 16px; height: 16px; }
 .option-copy small { color: var(--soft); font-size: .83rem; font-weight: 520; }
 .option-arrow { width: 18px; height: 18px; color: var(--accent); }
 .pair-meta { display: flex; align-items: center; justify-content: space-between; gap: 9px; margin-top: 12px; }
-.pair-more { display: inline-flex; gap: 6px; align-items: center; flex: none; font-size: .8rem; }
-.pair-more input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
 .pair-meta { flex-wrap: wrap; }
 .pair-meta .flat { padding-inline: 5px; flex: none; }
 .pair-meta .icon, .dialog-actions .icon, #copy-manual .icon { width: 17px; height: 17px; }

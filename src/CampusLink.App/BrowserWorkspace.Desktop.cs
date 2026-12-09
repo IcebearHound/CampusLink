@@ -14,7 +14,7 @@ internal sealed partial class BrowserWorkspace
     private void DesktopClipboardChanged(RemoteDesktop.Peer peer, bool active)
     {
         if (closed) return;
-        if (active) desktopClipboardRoomPeer = ReadyRoomPeers.FirstOrDefault(p => p.Desktop == peer);
+        if (active) desktopClipboardRoomPeer = AllRoomPeers.FirstOrDefault(p => p.Desktop == peer);
         else if (desktopClipboardRoomPeer?.Desktop == peer) desktopClipboardRoomPeer = null;
         main.RefreshClipboardBinding();
     }
