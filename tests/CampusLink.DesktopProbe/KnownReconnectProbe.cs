@@ -51,12 +51,14 @@ internal static class KnownReconnectProbe
             {Title="CampusLink · 重连提示测试",ShowActivated=false,ShowInTaskbar=false};
         var browser=Field<BrowserWorkspace>(window,"browser");
         using var listening=CancellationTokenSource.CreateLinkedTokenSource(token);
-        Task receiver=Task.CompletedTask;
+        Task receiver=Task.CompletedTask,silentReceiver=Task.CompletedTask;
         try
         {
             // A saved fixture identity has no cloud listener. Use the loopback Worker for the actual relay.
             var store=Field<KnownDevicesStore>(browser,"known");
-            store.Remember(new KnownDevicesStore(Path.Combine(root.FullName,"offline-peer")).Advertise("测试电脑"));
+            var peerStore=new KnownDevicesStore(Path.Combine(root.FullName,"offline-peer"));
+            var peer=peerStore.Advertise("测试电脑");
+            store.Remember(peer);
             var relay=new KnownDeviceRelay(loopback,store.Secret);
             browser.GetType().GetField("knownRelay",BindingFlags.NonPublic|BindingFlags.Instance)!.SetValue(browser,relay);
             browser.GetType().GetMethod("PaintKnownDevices",BindingFlags.NonPublic|BindingFlags.Instance)!.Invoke(browser,null);
@@ -65,7 +67,7 @@ internal static class KnownReconnectProbe
             window.UpdateLayout();
 
             Click(browser.PairingPanel,"连接");
-            await Until(()=>browser.Detail.StartsWith("本机无法连接 Cloudflare 配对服务",StringComparison.Ordinal),token,"local signal timeout");
+            await Until(()=>browser.Detail.StartsWith("本机未能通过 Cloudflare 配对服务交换重连信令",StringComparison.Ordinal),token,"local signal timeout");
             var notice=Field<TextBlock>(browser,"knownNotice");
             if (!notice.IsVisible || notice.Text!=browser.Detail || !notice.Text.Contains("本机开启系统代理",StringComparison.Ordinal) ||
                 !notice.Text.Contains("附近配对",StringComparison.Ordinal) || !notice.Text.Contains("离线配对",StringComparison.Ordinal))
@@ -83,12 +85,29 @@ internal static class KnownReconnectProbe
             await Until(()=>browser.Detail.StartsWith("对方未在线",StringComparison.Ordinal),token,"peer offline");
             if (!notice.IsVisible || notice.Text!=browser.Detail || !notice.Text.Contains("对方电脑上开启系统代理",StringComparison.Ordinal))
                 throw new IOException("The offline peer was not distinguished from the local signal timeout.");
-            Console.WriteLine("PASS trusted reconnect distinguishes local Cloudflare timeout and offline peer in the device page");
+
+            var silent=new KnownDeviceRelay(loopback,peerStore.Secret);
+            var delivered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            silentReceiver=silent.ListenAsync(_=>delivered.TrySetResult(),listening.Token);
+            await silent.WaitAsync(token);
+            var reconnect=browser.GetType().GetMethod("Reconnect",BindingFlags.Instance|BindingFlags.NonPublic,
+                [typeof(string),typeof(bool)])!;
+            var attempt=(Task)reconnect.Invoke(browser,[peer.Mailbox,true])!;
+            await delivered.Task.WaitAsync(token);
+            // The settings shortcut must not cancel an in-flight automatic attempt to the same device.
+            var manual=browser.GetType().GetMethod("Reconnect",BindingFlags.Instance|BindingFlags.NonPublic,[typeof(RememberedDevice)])!;
+            await (Task)manual.Invoke(browser,[store.Find(peer.Mailbox)!])!;
+            using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token);
+            deadline.CancelAfter(TimeSpan.FromSeconds(20));
+            await attempt.WaitAsync(deadline.Token);
+            if (!browser.Detail.StartsWith("重连请求已发出，但对方未及时应答",StringComparison.Ordinal) || browser.Detail.Contains("Cloudflare"))
+                throw new IOException("An unanswered request was reported as a cloud failure, canceled, or took too long.");
+            Console.WriteLine("PASS trusted reconnect distinguishes local signaling timeout, offline peer, and a delivered but unanswered request");
         }
         finally
         {
             listening.Cancel();
-            await receiver;
+            await Task.WhenAll(receiver,silentReceiver);
             browser.Dispose();
             window.Hide();
         }
@@ -275,8 +294,9 @@ internal static class KnownReconnectProbe
                 if (HostWindow("远程协助请求") is not null) throw new IOException("Unexpected desktop confirmation: "+scenario);
                 return (sharing=HostSharing()) is not null;
             },token,scenario);
-            if (!Elements<TextBlock>(sharing!).Any(t=>t.Text.StartsWith("仅观看 · ",StringComparison.Ordinal)))
-                throw new IOException("Automatic desktop consent granted more than screen viewing: "+scenario);
+            if (!Elements<TextBlock>(sharing!).Any(t=>AutomationProperties.GetName(t)
+                .StartsWith("正在共享屏幕 · 仅观看，",StringComparison.Ordinal)))
+                throw new IOException("The sharing indicator did not report view-only access: "+scenario);
             await Until(()=>Application.Current.Windows.OfType<DesktopViewer>().Any(w=>w.IsVisible &&
                 Elements<Image>(w).Any(i=>i.Source is WriteableBitmap) &&
                 !Field<bool>(w,"control")),token,scenario+" draws a view-only frame");

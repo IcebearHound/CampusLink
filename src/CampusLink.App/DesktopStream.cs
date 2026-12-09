@@ -43,8 +43,8 @@ internal sealed class DesktopStream(DesktopVideoFormats formats=DesktopVideoForm
                     capture?.Refresh();
                     captureAt=0;
                 }
-                var plan=pacing.Next(video.Available);
                 int buffered=wire.BufferedBytes;
+                var plan=pacing.Next(video.Available,buffered);
                 if (started>=captureAt && buffered<96*1024)
                 {
                     DesktopInputTarget.CursorPosition(area,cursor);
@@ -116,6 +116,13 @@ internal sealed class DesktopStream(DesktopVideoFormats formats=DesktopVideoForm
                 void Send(DesktopFrame frame,double work,bool motion,bool initial,DesktopVideoSample? observation=null,bool continuation=false,long capturedAt=0,bool stale=false)
                 {
                     lastChange=started;
+                    // The capture or encoder has already advanced its reference frame.
+                    // Wait for byte credit rather than skipping a delta or video reference.
+                    while (!pacing.CanSend(frame.Image.Length))
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        clock.Wait(4);
+                    }
                     ct.ThrowIfCancellationRequested();
                     int sequence=next++;
                     pacing.Sent(sequence,frame.Image.Length,work,motion,initial,observation,continuation,stale ? epoch-1 : epoch);

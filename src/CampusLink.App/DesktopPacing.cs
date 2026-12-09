@@ -39,18 +39,20 @@ internal sealed class DesktopPacing(bool preferVideo=false,TimeProvider? time=nu
         }
     }
 
-    internal Plan Next(DesktopVideoFormats available)
+    internal Plan Next(DesktopVideoFormats available,int buffered=0)
     {
         lock (gate)
         {
             var oldest=(displayEpoch&1)==0 && waiting.TryPeek(out var first) &&
                 first.DisplayEpoch==displayEpoch && !first.Initial ? clock.GetElapsedTime(first.At).TotalMilliseconds : 0;
             bool video=lastVideo is { } last && clock.GetElapsedTime(last).TotalSeconds<1;
-            if (video && (oldest>145 || sendDelay>Math.Max(92,minimumDelay+48))) AdjustBitrate(false);
-            if (oldest>220 && (!video || bitrate<=3_000_000)) Slow(video);
+            bool congested=buffered>=DesktopTransport.FrameQueueBudget-DesktopTransport.MessageLimit;
+            if ((video || preferVideo && congested) && (congested || oldest>145 || sendDelay>Math.Max(92,minimumDelay+48)))
+                AdjustBitrate(false);
+            if ((congested || oldest>220) && (!video || bitrate<=3_000_000)) Slow(video);
             int cadence=video ? Math.Min(fps,60) : fps;
             // Absorb ordinary propagation delay, but drain stale frames before queuing new work.
-            int credits=oldest>180 || sendDelay>130
+            int credits=congested || oldest>180 || sendDelay>130
                 ? 2
                 : Math.Clamp((int)Math.Ceiling(Math.Max(sendDelay,16)*cadence/1000)+2,3,8);
             return new(Edges[level],cadence,quality,credits,codecs.Plan(available,Edges[level],constrained,bitrate));
@@ -60,8 +62,16 @@ internal sealed class DesktopPacing(bool preferVideo=false,TimeProvider? time=nu
     internal bool CanCapture(Plan plan,int buffered)
     {
         lock (gate)
-            return waiting.Count<plan.CreditFrames && outstanding<MaxBytes && buffered<256*1024 &&
+            return waiting.Count<plan.CreditFrames && outstanding<MaxBytes &&
+                buffered<DesktopTransport.FrameQueueBudget-DesktopTransport.MessageLimit &&
                 (!preferVideo || !waiting.TryPeek(out var front) || front.Sequence!=1);
+    }
+
+    internal bool CanSend(int bytes)
+    {
+        lock (gate)
+            // A large initial/full refresh can exceed the window, but must travel alone.
+            return waiting.Count==0 || outstanding+bytes<=MaxBytes;
     }
 
     internal void Sent(int sequence,int bytes,double millis,bool motion,bool initial,DesktopVideoSample? observation=null,bool continuation=false,int? frameEpoch=null)
