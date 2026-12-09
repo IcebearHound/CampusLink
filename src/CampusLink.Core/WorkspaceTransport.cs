@@ -19,6 +19,9 @@ internal interface IWorkspaceTransport : IDisposable
 // The existing workspace messages, framed on the already confirmed Bluetooth TLS stream.
 internal sealed class WorkspaceStreamTransport : IWorkspaceTransport
 {
+    private const int FrameHeaderBytes = sizeof(int);
+    // Fit a full file chunk and its length prefix in one TLS plaintext record.
+    internal const int FileChunk = 16 * 1024 - FrameHeaderBytes;
     private const int TextLimit = 8192;
     private static readonly UTF8Encoding Utf8 = new(false, true);
     private readonly Stream stream;
@@ -44,9 +47,9 @@ internal sealed class WorkspaceStreamTransport : IWorkspaceTransport
     {
         if (payload.Length == 0 || payload.Length > (text ? TextLimit : BrowserClipboard.FrameSize))
             throw new IOException("蓝牙传输消息大小无效。");
-        var frame = new byte[4 + payload.Length];
+        var frame = new byte[FrameHeaderBytes + payload.Length];
         BinaryPrimitives.WriteInt32BigEndian(frame, text ? -payload.Length : payload.Length);
-        payload.CopyTo(frame.AsSpan(4));
+        payload.CopyTo(frame.AsSpan(FrameHeaderBytes));
         if (Closed.IsCancellationRequested || !outbox.Writer.TryWrite(frame))
         {
             Dispose();
@@ -57,7 +60,7 @@ internal sealed class WorkspaceStreamTransport : IWorkspaceTransport
     public async IAsyncEnumerable<(string? Text, byte[]? Data)> ReadAsync([EnumeratorCancellation] CancellationToken token)
     {
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(token, Closed);
-        var header = new byte[4];
+        var header = new byte[FrameHeaderBytes];
         while (!lifetime.IsCancellationRequested)
         {
             byte[] data;

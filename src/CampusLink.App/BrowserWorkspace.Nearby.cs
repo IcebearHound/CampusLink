@@ -160,7 +160,7 @@ internal sealed partial class BrowserWorkspace
             current.Lifetime.CancelAfter(NearbyWindow);
             var token=current.Lifetime.Token;
             active.Target=target;
-            bool preferLan=false;
+            bool preferLan=true;
             Window? verification = null;
             try
             {
@@ -178,22 +178,11 @@ internal sealed partial class BrowserWorkspace
             string name=BrowserInvitation.NameFor(device.Text);
             if (link.Bluetooth)
             {
-                Progress("正在建立蓝牙加密连接…");
+                Progress(preferLan ? "蓝牙配对已确认，正在检查 IPv6 或局域网直连…" : "正在确认两端都选择了蓝牙传文件…");
                 var preference=new NearbyBluetoothSession.Preference(name,preferLan,
                     preferLan ? networks.Take(32).Select(n=>n.Local.ToString()).ToArray() : null);
-                var peer=await NearbyBluetoothSession.ExchangePreferenceAsync(link,preference,token);
-                if (preferLan && peer.PreferLan)
-                {
-                    Progress("正在检查局域网传输路径…");
-                    if (await NearbyBluetoothSession.TryLanAsync(link,host,()=>active.Rtc,networks,peer,token))
-                    {
-                        await Connect(active,peer.Name);
-                        return;
-                    }
-                    active.DisposeRtc();
-                }
-                Progress("正在连接蓝牙传输…");
-                await Connect(active,peer.Name,bluetooth:link.TakeBluetoothTransport());
+                var transfer=await NearbyBluetoothSession.NegotiateAsync(link,host,()=>active.Rtc,networks,preference,token);
+                await Connect(active,transfer.PeerName,bluetooth:transfer.Bluetooth ? link.TakeBluetoothTransport() : null);
                 return;
             }
 
@@ -367,11 +356,11 @@ internal sealed partial class BrowserWorkspace
         var window=requests.Create("核对配对验证码",out var body);
         DeviceRequestAlerts.Detail(body,"请直接核对两台电脑屏幕上的验证码。只有一致时，两边才确认。");
         NearbyNumber(body,code);
-        var preference=new CheckBox {Content="改用局域网传输（双方均需勾选）",IsChecked=false,Margin=new(0,3,0,3)};
+        var bluetoothFiles=new CheckBox {Content="仅用蓝牙传文件（两端都需勾选）",IsChecked=false,Margin=new(0,3,0,3)};
         if (bluetooth)
         {
-            body.Children.Add(preference);
-            Caption(body,"默认使用蓝牙。双方都勾选且局域网可达时才切换。");
+            Caption(body,"默认尝试 IPv6 或局域网直连，支持文件和远程桌面。");
+            body.Children.Add(bluetoothFiles);
         }
         var hint=NearbyHint(body);
         var decision=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -379,8 +368,8 @@ internal sealed partial class BrowserWorkspace
         DeviceRequestAlerts.Button(actions,"不一致，拒绝",()=>decision.TrySetResult(false));
         DeviceRequestAlerts.Button(actions,"一致，允许连接",()=>
         {
-            setLan(preference.IsChecked==true);
-            preference.IsEnabled=false;
+            setLan(bluetoothFiles.IsChecked!=true);
+            bluetoothFiles.IsEnabled=false;
             actions.IsEnabled=false;
             hint.Text="已确认，等待对方确认…";
             decision.TrySetResult(true);

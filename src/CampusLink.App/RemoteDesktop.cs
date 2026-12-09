@@ -127,8 +127,8 @@ internal sealed partial class RemoteDesktop : IDisposable
         }
         if (pendingRepair is { } pending && pending.Peer==peer && clock.GetElapsedTime(pending.At)<RepairTime) return;
         pendingRepair=null;
-        if (streaming && !CanStream(peer))
-        { notify("新版远程桌面需要两端新版 Windows 客户端和 IPv6 或局域网直连。可改用原生远程桌面。"); return; }
+        if (streaming && StreamingBlocker(peer) is { } blocker)
+        { notify(blocker); return; }
         if (peer.Wire.Closed.IsCancellationRequested || peer.NeedsFreshChannel)
         {
             if (retried || !TryRepair(peer,streaming)) notify("远程桌面通道未恢复。请重新连接设备后再试，无需重新配对。");

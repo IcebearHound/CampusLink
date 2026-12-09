@@ -20,6 +20,11 @@ internal static class StreamingDesktopProbe
         Check(RemoteDesktop.StreamAddress(IPAddress.Parse("192.168.4.6"))=="192.168.4.6:47989","LAN endpoint formatting");
         Check(RemoteDesktop.StreamAddress(IPAddress.Parse("198.51.100.20")) is null &&
             RemoteDesktop.StreamAddress(IPAddress.Parse("fe80::1%3")) is null,"Unsupported endpoints must not be launched");
+        CheckBlocker(false,true,true,"192.168.4.6","本机");
+        CheckBlocker(true,false,true,"192.168.4.6","对方未报告串流能力");
+        CheckBlocker(true,true,false,"192.168.4.6","无法验证设备身份");
+        CheckBlocker(true,true,true,"198.51.100.20","当前网络路径");
+        CheckBlocker(true,true,true,"192.168.4.6","通道已断开",closed:true);
         Check(ManagedDesktopHost.DecodePin("0012"u8)=="0012" && ManagedDesktopHost.DecodePin("1 22"u8) is null &&
             ManagedDesktopHost.DecodePin("12345"u8) is null,"Pairing PIN wire parser");
         var command=new ProcessStartInfo(Environment.ProcessPath!) {UseShellExecute=false,CreateNoWindow=true};
@@ -54,10 +59,12 @@ internal static class StreamingDesktopProbe
             peer.RemoteDescription(await local.LocalDescriptionAsync(true,token),true);
             local.RemoteDescription(await peer.LocalDescriptionAsync(false,token),false);
             await Task.WhenAll(localFiles.AttachAsync(local,token),peerFiles.AttachAsync(peer,token));
-            using var remote=new RemoteDesktop(main,_=>{},grants);
+            var notice=new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var remote=new RemoteDesktop(main,message=>notice.TrySetResult(message),grants);
             var tracked=remote.Track(localFiles.Desktop,"流式测试电脑")!;
             var wire=peerFiles.Desktop!;
-            Check(RemoteDesktop.StreamCapable(tracked),"The peer did not negotiate the new capability on the existing link.");
+            Check(BrowserWorkspace.StreamingBlocker(localFiles,tracked) is null,
+                "The peer did not negotiate the new capability on the existing link.");
             var address=RemoteDesktop.StreamAddress(tracked.Wire.SelectedAddresses().Remote);
             Check(address is not null,"The established peer has no usable direct endpoint.");
             await using var inbox=wire.ReadAsync(token).GetAsyncEnumerator();
@@ -95,11 +102,20 @@ internal static class StreamingDesktopProbe
                 DesktopProtocol.TryRead(inbox.Current,out var stop,out var stoppedId) &&
                 stop==DesktopMessage.End && stoppedId==id && localFiles.Peer is not null,
                 "Closing the streaming request must end that session without disconnecting files.");
+
+            remote.Request(tracked,streaming:true);
+            Check(await inbox.MoveNextAsync() &&
+                DesktopProtocol.TryRead(inbox.Current,out var request,out id) && request==DesktopMessage.StreamRequest,
+                "The controller could not resend a streaming request.");
+            DesktopProtocol.Send(wire,DesktopMessage.Decline,id);
+            Check((await notice.Task.WaitAsync(token)).Contains("对方拒绝了请求",StringComparison.Ordinal),
+                "A declined streaming request must not be shown as an unsupported peer.");
+
             remote.Request(tracked);
             Check(await inbox.MoveNextAsync() &&
                 DesktopProtocol.TryRead(inbox.Current,out var native,out _) && native==DesktopMessage.Request,
                 "The original button did not keep the original protocol.");
-            Console.WriteLine("PASS streaming capability and route, scoped device trust, request/receipt and cancellation without disconnecting files");
+            Console.WriteLine("PASS streaming availability guidance, scoped trust, request/receipt, cancel and decline without disconnecting files");
         }
         finally
         {
@@ -107,6 +123,19 @@ internal static class StreamingDesktopProbe
             if (Path.GetDirectoryName(root.FullName)==Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath())))
                 root.Delete(true);
         }
+    }
+
+    private static void CheckBlocker(bool local,bool remote,bool trust,string address,string expected,bool closed=false)
+    {
+        var wire=new DesktopTransport(_=>0,(_,_)=>{},route:()=>(null,IPAddress.Parse(address)))
+        {
+            LocalStreaming=local,RemoteStreaming=remote,LocalFingerprint=new byte[32],RemoteFingerprint=new byte[32],
+            RemoteChallenge=trust ? Guid.NewGuid() : Guid.Empty
+        };
+        if (closed) wire.Stop();
+        var peer=new RemoteDesktop.Peer(wire,"测试电脑",null,null,null,null,null);
+        Check(RemoteDesktop.StreamingBlocker(peer)?.Contains(expected,StringComparison.Ordinal)==true,
+            "Incorrect streaming guidance: "+expected);
     }
 
     private static void Check(bool condition,string message)

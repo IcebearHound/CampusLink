@@ -11,11 +11,20 @@ namespace CampusLink.App;
 
 internal sealed partial class RemoteDesktop
 {
-    internal static bool StreamCapable(Peer peer) =>
-        peer.Wire.LocalStreaming && peer.Wire.RemoteStreaming && peer.Wire.SupportsTrust;
-
-    private static bool CanStream(Peer peer) =>
-        StreamCapable(peer) && (peer.Wire.Closed.IsCancellationRequested || StreamAddress(peer.Wire.SelectedAddresses().Remote) is not null);
+    internal static string? StreamingBlocker(Peer peer)
+    {
+        var wire=peer.Wire;
+        if (!wire.LocalStreaming)
+            return "本机没有启用串流组件。请使用完整的 CampusLink 安装包，或解压完整便携包后重新连接。";
+        if (!wire.RemoteStreaming)
+            return "对方未报告串流能力。请确认对方运行的是含串流组件的完整 Windows 版，再重新连接；也可使用原生远程桌面。";
+        if (!wire.SupportsTrust)
+            return "当前连接无法验证设备身份。请断开后重新连接，再发起新版远程桌面。";
+        if (wire.Closed.IsCancellationRequested)
+            return peer.CanRepair ? null : "远程桌面通道已断开。请重新连接设备，无需重新配对。";
+        return StreamAddress(wire.SelectedAddresses().Remote) is not null ? null :
+            "当前网络路径不能用于串流。请通过可互通的局域网或 IPv6 直连后再试，也可改用原生远程桌面。";
+    }
 
     internal static string? StreamAddress(IPAddress? address)
     {
@@ -54,7 +63,7 @@ internal sealed partial class RemoteDesktop
     {
         if (disposed || peer.Wire.Closed.IsCancellationRequested) return;
         if (session is { } active && active.Id==id && active.Peer==peer) return;
-        if (!CanStream(peer) || WorkspaceOwner is null || !DesktopInputTarget.IsInteractiveDesktop() ||
+        if (StreamingBlocker(peer) is not null || WorkspaceOwner is null || !DesktopInputTarget.IsInteractiveDesktop() ||
             !DesktopInputTarget.CanControl || (session is { } current && !EndIfExpired(current)) ||
             (peer.LastRequest!=0 && System.Diagnostics.Stopwatch.GetElapsedTime(peer.LastRequest)<TimeSpan.FromSeconds(8)))
         { TrySend(peer,id,DesktopMessage.Decline); return; }
@@ -174,7 +183,7 @@ internal sealed partial class RemoteDesktop
             s.StreamPairConfirmation is not null && body.IsEmpty)
             _=CompleteStreamPairing(s);
         else if (kind==DesktopMessage.Decline && s.Phase==Phase.Requesting)
-            End(s,"对方没有开启新版远程桌面。可继续使用原生远程桌面。",send:false);
+            End(s,"对方拒绝了请求，或当前无法共享桌面。请确认对方电脑已解锁且没有其他远程桌面会话，再试一次。",send:false);
         else if (kind==DesktopMessage.End && body.IsEmpty)
             End(s,"对方已结束新版远程桌面。",send:false);
     }

@@ -6,6 +6,7 @@ namespace CampusLink.Core;
 internal static class NearbyBluetoothSession
 {
     internal sealed record Preference(string Name, bool PreferLan, string[]? IPv4 = null);
+    internal sealed record Transfer(string PeerName, bool Bluetooth);
     internal sealed record NetworkPath(string? Sdp);
     private sealed record Ready(bool Lan);
 
@@ -15,7 +16,19 @@ internal static class NearbyBluetoothSession
         return peer with { Name = BrowserInvitation.NameFor(peer.Name) };
     }
 
-    internal static async Task<bool> TryLanAsync(NearbyPairingChannel link, bool host, Func<BrowserRtc> rtc,
+    internal static async Task<Transfer> NegotiateAsync(NearbyPairingChannel link, bool host, Func<BrowserRtc> rtc,
+        IReadOnlyList<NearbySubnet> networks, Preference local, CancellationToken token)
+    {
+        var peer = await ExchangePreferenceAsync(link,local,token).ConfigureAwait(false);
+        if (local.PreferLan != peer.PreferLan)
+            throw new IOException("两端选了不同的传输方式。请重新配对，在两端同时勾选或取消「仅用蓝牙传文件」。若有一端仍默认走蓝牙，请先更新。");
+        if (!local.PreferLan) return new(peer.Name,true);
+        if (!await TryLanAsync(link,host,rtc,networks,peer,token).ConfigureAwait(false))
+            throw new IOException("未建立 IP 直连。请确认两端 IPv6 或局域网可互通。若只传文件，重新配对时请两端都勾选「仅用蓝牙传文件」。");
+        return new(peer.Name,false);
+    }
+
+    private static async Task<bool> TryLanAsync(NearbyPairingChannel link, bool host, Func<BrowserRtc> rtc,
         IReadOnlyList<NearbySubnet> networks, Preference peerPreference, CancellationToken token)
     {
         var peerAddresses=(peerPreference.IPv4 ?? []).Take(32).Select(s=>IPAddress.TryParse(s,out var ip) ? ip : null)
@@ -45,10 +58,10 @@ internal static class NearbyBluetoothSession
                 await rtc().WaitOpenAsync(token,TimeSpan.FromSeconds(7)).ConfigureAwait(false);
                 var pair = rtc().SelectedAddresses();
                 open = pair.Local is { } local && pair.Remote is { } remote &&
-                    (IsInternal(local) && IsInternal(remote) ||
+                    (IsDirectAddress(local) && IsDirectAddress(remote) ||
                     networks.Any(n=>n.Local.Equals(local) && n.ContainsPeer(remote)) && peerAddresses.Contains(remote));
             }
-            catch (IOException) { /* Keep the confirmed Bluetooth stream if ICE cannot connect. */ }
+            catch (IOException) { /* Both sides report failure before closing the pairing channel. */ }
         }
 
         // Both peers must commit to the same transport. A local ICE success alone cannot cut over.
@@ -71,8 +84,8 @@ internal static class NearbyBluetoothSession
 
     private static bool WebRtcUnavailable(Exception ex) => ex is IOException or FormatException or DllNotFoundException or BadImageFormatException;
 
-    // Permit private campus routes and directly shared IPv4 subnets, including publicly
-    // numbered ones. No DNS, STUN or TURN candidates.
+    // Bluetooth authenticates the peer without IP. Let ICE check IPv6 host routes across
+    // subnets, while keeping the existing IPv4 restrictions and excluding STUN/TURN.
     internal static string? LocalCandidates(string sdp,Func<IPAddress,bool>? sharedSubnet=null)
     {
         var lines = sdp.Split('\n');
@@ -85,7 +98,7 @@ internal static class NearbyBluetoothSession
                 var parts = line.TrimEnd('\r').Split(' ',StringSplitOptions.RemoveEmptyEntries);
                 if (parts.Length < 8 || parts[6] != "typ" || parts[7] != "host" ||
                     !IPAddress.TryParse(parts[4],out var address) ||
-                    !IsInternal(address) && sharedSubnet?.Invoke(address)!=true) continue;
+                    !IsDirectAddress(address) && sharedSubnet?.Invoke(address)!=true) continue;
                 any = true;
             }
             kept.Add(line);
@@ -93,7 +106,7 @@ internal static class NearbyBluetoothSession
         return any ? string.Join('\n',kept) : null;
     }
 
-    private static bool IsInternal(IPAddress address)
+    private static bool IsDirectAddress(IPAddress address)
     {
         var bytes = address.GetAddressBytes();
         return address.AddressFamily == AddressFamily.InterNetwork ? bytes[0] switch
@@ -104,6 +117,7 @@ internal static class NearbyBluetoothSession
             172 => bytes[1] is >= 16 and <= 31,
             192 => bytes[1] == 168,
             _ => false
-        } : address.IsIPv6LinkLocal || (bytes[0] & 0xfe) == 0xfc;
+        } : address.IsIPv6LinkLocal || address.ScopeId==0 &&
+            ((bytes[0] & 0xfe) == 0xfc || (bytes[0] & 0xe0) == 0x20);
     }
 }

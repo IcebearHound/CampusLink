@@ -128,9 +128,9 @@ internal static class NearbySmoke
             using var lanOffer=new BrowserRtc(true,useStun:false);
             using var lanAnswer=new BrowserRtc(false,useStun:false);
             Check((await Task.WhenAll(
-                NearbyBluetoothSession.TryLanAsync(server,true,()=>lanOffer,[],new("电脑乙",true),token),
-                NearbyBluetoothSession.TryLanAsync(client,false,()=>lanAnswer,[],new("电脑甲",true),token))).All(ready=>ready),
-                "both peers choose LAN when host-only WebRTC opens on internal addresses");
+                NearbyBluetoothSession.NegotiateAsync(server,true,()=>lanOffer,[],new("电脑甲",true),token),
+                NearbyBluetoothSession.NegotiateAsync(client,false,()=>lanAnswer,[],new("电脑乙",true),token))).All(transfer=>!transfer.Bluetooth),
+                "both peers use IP when host-only WebRTC opens");
         }
     }
 
@@ -157,20 +157,34 @@ internal static class NearbySmoke
             NearbyBluetoothSession.ExchangePreferenceAsync(guest,new("访客",true),token));
         Check(preferences[0].Name=="访客" && preferences[1].Name=="主机" && preferences.All(p=>p.PreferLan),
             "Bluetooth peers exchange names and transfer preferences after approval");
-        var noLan=await Task.WhenAll(
-            NearbyBluetoothSession.TryLanAsync(host,true,()=>throw new IOException("network unavailable"),[],preferences[0],token),
-            NearbyBluetoothSession.TryLanAsync(guest,false,()=>throw new InvalidOperationException("should not start without an offer"),[],preferences[1],token));
-        Check(noLan.All(value=>!value),"unavailable LAN makes both peers retain Bluetooth");
+        await Task.WhenAll(
+            Fail<IOException>(()=>NearbyBluetoothSession.NegotiateAsync(host,true,()=>throw new IOException("network unavailable"),[],new("主机",true),token)),
+            Fail<IOException>(()=>NearbyBluetoothSession.NegotiateAsync(guest,false,DoNotUseIp,[],new("访客",true),token)));
+        Check(true,"failed IP checks end the attempt without switching either peer to Bluetooth files");
+
+        await Task.WhenAll(
+            Fail<IOException>(()=>NearbyBluetoothSession.NegotiateAsync(host,true,DoNotUseIp,[],new("主机",true),token)),
+            Fail<IOException>(()=>NearbyBluetoothSession.NegotiateAsync(guest,false,DoNotUseIp,[],new("访客",false),token)));
+        Check(true,"one peer alone cannot switch a pairing to Bluetooth file transfer");
+
+        var manual=await Task.WhenAll(
+            NearbyBluetoothSession.NegotiateAsync(host,true,DoNotUseIp,[],new("主机",false),token),
+            NearbyBluetoothSession.NegotiateAsync(guest,false,DoNotUseIp,[],new("访客",false),token));
+        Check(manual[0] is { PeerName:"访客",Bluetooth:true } && manual[1] is { PeerName:"主机",Bluetooth:true },
+            "both peers can explicitly opt in to Bluetooth files without an IP path");
 
         const string local="a=candidate:1 1 UDP 1 10.20.30.40 50000 typ host";
         const string ula="a=candidate:2 1 UDP 1 fd00::1234 50001 typ host";
         const string publicHost="a=candidate:3 1 UDP 1 8.8.8.8 50003 typ host";
-        const string publicV6="a=candidate:4 1 UDP 1 2001:4860::1 50004 typ host";
+        const string routedV6A="a=candidate:4 1 UDP 1 2001:db8:10::1 50004 typ host";
+        const string routedV6B="a=candidate:4 1 UDP 1 2001:db8:20::2 50004 typ host";
         const string relay="a=candidate:5 1 UDP 1 192.168.1.4 50005 typ relay";
-        Check(NearbyBluetoothSession.LocalCandidates(string.Join('\n',local,ula,publicHost,publicV6,relay))==string.Join('\n',local,ula) &&
+        const string mapped="a=candidate:6 1 UDP 1 ::ffff:192.168.1.5 50005 typ host";
+        Check(NearbyBluetoothSession.LocalCandidates(string.Join('\n',local,ula,publicHost,routedV6A,routedV6B,relay,mapped))==
+            string.Join('\n',local,ula,routedV6A,routedV6B) &&
             NearbyBluetoothSession.LocalCandidates(publicHost) is null &&
             NearbyBluetoothSession.LocalCandidates(publicHost,address=>address.Equals(IPAddress.Parse("8.8.8.8")))==publicHost,
-            "network upgrade accepts private host candidates and approved on-subnet addresses");
+            "Bluetooth pairing keeps routable IPv6 host candidates in different subnets, without opening public IPv4 or relays");
 
         using var sender=new BrowserTransfers(Path.Combine(sandbox,"radio-sender"),
             workspace:new WorkspaceFiles(Path.Combine(sandbox,"radio-sender-files")));
@@ -197,14 +211,20 @@ internal static class NearbySmoke
         {
             var done=new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
             to.IncomingChanged+=row=>{if(row is {Kind:"file",Status:"done"} && row.Name==name) done.TrySetResult(row.Path);};
+            var checkpoints=new List<long>();
+            from.SentProgress+=(_,offset)=>checkpoints.Add(offset);
             byte[] bytes=new byte[BrowserTransfers.WindowBytes+BrowserTransfers.Chunk+37];
             fill(bytes);
             string source=Path.Combine(sandbox,name);
             await File.WriteAllBytesAsync(source,bytes,token);
             await from.SendAsync(await from.PrepareAsync(source,"file",name,token),false,token);
+            if (!checkpoints.SequenceEqual(new long[] { 0,16*(16*1024-4),bytes.Length }))
+                throw new IOException("Bluetooth file credits did not use whole TLS-sized frames.");
             if (!(await File.ReadAllBytesAsync(await done.Task.WaitAsync(token),token)).AsSpan().SequenceEqual(bytes))
                 throw new IOException("Bluetooth file was not received intact.");
         }
+
+        static BrowserRtc DoNotUseIp() => throw new InvalidOperationException("This negotiation must not start ICE.");
     }
 
     private static void Check(bool condition,string label)

@@ -139,16 +139,26 @@ internal static class NearbyUiProbe
             await Capture(popup,"nearby-confirm-bluetooth.png");
             var preference=Find<CheckBox>(popup).Single();
             Check(popup.ShowInTaskbar && main.Requests.Contains(popup) && preference.IsChecked==false,
-                "Bluetooth verification opens an independent request with Bluetooth selected by default");
+                "Bluetooth verification opens an independent request with IP selected by default");
             Click(popup,"一致，允许连接");
-            Check(await confirm && preferLan==false && !preference.IsEnabled,
-                "Bluetooth-only preference is captured when approving the code");
+            Check(await confirm && preferLan==true && !preference.IsEnabled,
+                "by default Bluetooth verification requests an IP link");
             popup.Close();
             Check(popup.WindowState==WindowState.Minimized && main.Requests.Contains(popup),
                 "an approved code remains accessible while the other device decides");
             pending.Cancel();
             popup.Close();
             Check(!main.Requests.Contains(popup),"the request is removed after the pairing handshake");
+
+            using var manual=CancellationTokenSource.CreateLinkedTokenSource(token);
+            var manualConfirm=BrowserWorkspace.ShowNearbyVerification(main.Requests,"0123 4567",true,
+                value=>preferLan=value,manual.Token,window=>verification=window);
+            popup=verification ?? throw new IOException("Manual Bluetooth verification dialog did not open.");
+            Find<CheckBox>(popup).Single().IsChecked=true;
+            Click(popup,"一致，允许连接");
+            Check(await manualConfirm && preferLan==false,"explicit Bluetooth files are distinct from the default IP mode");
+            manual.Cancel();
+            popup.Close();
         }
         finally
         {
