@@ -71,37 +71,22 @@ internal static class NearbyUiProbe
             join.Close();
 
             Click(main,"附近配对");
-            var options=await Dialog("让对方找到我");
-            if (!Buttons(options).Any(b=>Name(b)=="改用离线链接")) throw new IOException("Missing offline-link fallback.");
-            Check(Find<TextBlock>(options).Any(t=>t.Text.Contains("不要求两台电脑连接同一 Wi-Fi")),
-                "nearby entry explains independent Bluetooth pairing");
-            await Capture(options,"nearby-options.png");
+            var radar=await Dialog("请求连接");
+            await WaitForText(radar,t=>t.StartsWith("正在扫描 · ") && t.EndsWith("可见"));
+            Check(Find<TextBlock>(radar).Any(t=>t.Text.Length==6 && t.Text.All(char.IsAsciiDigit)) &&
+                Find<ListBox>(radar).Any(list=>AutomationProperties.GetName(list)=="附近设备") &&
+                Buttons(radar).All(b=>Name(b)!="查找设备" && Name(b)!="让对方找到我"),
+                "one radar both advertises its number and scans; there is no role chooser");
+            Check(!Buttons(radar).Single(b=>Name(b)=="请求连接").IsEnabled,
+                "without a selected device, nearby pairing cannot start a connection");
+            await Capture(radar,"nearby-radar.png");
+            Click(radar,"关闭");
+            await Until(()=>!main.WebSessionBusy,"radar cancellation");
 
-            Click(options,"让对方找到我");
-            var advertise=await ByText("等待附近的电脑");
-            await Task.Delay(1250,token);
-            var radioStatus=await WaitForText(advertise,t=>t.StartsWith("局域网和蓝牙发现") ||
-                t.StartsWith("正在局域网广播") || t.StartsWith("正在通过蓝牙等待连接"));
-            Check(Find<TextBlock>(advertise).Any(t=>t.Text.Length==6 && t.Text.All(char.IsAsciiDigit)),
-                "advertising UI displays a temporary device number");
-            await Capture(advertise,"nearby-visible.png");
-            Console.WriteLine("HOST "+radioStatus);
-            Click(advertise,"取消配对");
-            await Until(()=>!main.WebSessionBusy,"advertiser cancellation");
-
-            Click(main,"附近配对");
-            Click(await Dialog("查找设备"),"查找设备");
-            var scan=await Dialog("请求连接");
-            Check(!Buttons(scan).Single(b=>Name(b)=="请求连接").IsEnabled,
-                "without a selected device, the scanner cannot start a connection");
-            await Capture(scan,"nearby-search.png");
-            Click(scan,"取消配对");
-            await Until(()=>!main.WebSessionBusy,"scanner cancellation");
-
-            using var check=new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            using var check=new CancellationTokenSource(TimeSpan.FromSeconds(1));
             try { await NearbyDiscovery.ScanAsync(NearbySubnet.Available(),_=>{},check.Token); }
             catch(OperationCanceledException) when(check.IsCancellationRequested) { }
-            Check(!main.DeviceConnected,"offline onboarding, nearby entry, broadcast and scan cancellation, and link fallback");
+            Check(!main.DeviceConnected,"closing the radar releases nearby discovery without starting a connection");
 
             using var pending=CancellationTokenSource.CreateLinkedTokenSource(token);
             Window? verification=null;
@@ -131,7 +116,6 @@ internal static class NearbyUiProbe
         }
 
         Task<Window> Dialog(string button) => WindowMatching(w=>Buttons(w).Any(b=>Name(b)==button),button);
-        Task<Window> ByText(string heading) => WindowMatching(w=>Find<TextBlock>(w).Any(t=>t.Text==heading),heading);
         async Task<Window> WindowMatching(Func<Window,bool> match,string reason)
         {
             Window? result=null;

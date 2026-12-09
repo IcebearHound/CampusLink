@@ -330,7 +330,8 @@ test("Desktop link import uses the existing workspace and protects the active pa
     await expect(host.locator("#connection")).toHaveText(/直连$/,{timeout:35000});
     await expect(peer.locator("#connection")).toHaveText(/直连$/,{timeout:35000});
     await receive(host,workspace + "#code=AAAABBBB");
-    await expect(host.locator("#pair-error")).toContainText("请先结束当前配对或连接");
+    await expect(host.getByRole("dialog",{name:"加入配对"})).toBeVisible();
+    await host.keyboard.press("Escape");
     await expect(host.locator("#connection")).toHaveText(/直连$/);
     await host.locator("#stop").click();
     await host.locator("#disconnect").click();

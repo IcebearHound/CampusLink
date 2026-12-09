@@ -8,7 +8,7 @@ public sealed record MeshTicket(string Code, string Id, string Key, bool Owner, 
 public sealed record MeshMember(string Id, string Name, string? Offer = null, string? Answer = null);
 public sealed record MeshInvite(string InviteCode, int Revision);
 public sealed record MeshSnapshot(int Revision, string State, bool Inviting, MeshMember[] Pending, MeshMember[] Peers,
-    string? InviteCode = null);
+    string? InviteCode = null, string? FirstJoinedName = null);
 public sealed class MeshRequestException(HttpStatusCode status, string message) : IOException(message)
 {
     public HttpStatusCode Status { get; } = status;

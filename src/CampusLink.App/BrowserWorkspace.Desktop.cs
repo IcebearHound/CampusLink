@@ -8,13 +8,17 @@ internal sealed partial class BrowserWorkspace
     internal Window? RemoteViewer => desktop.Viewer;
     private RemoteDesktop.Peer? desktopPeer;
     private RoomPeer? desktopClipboardRoomPeer;
+    private bool desktopClipboardDirect;
     private RoomPeer? DesktopClipboardRoomPeer => desktopClipboardRoomPeer is { Ended:false } peer ? peer : null;
-    private BrowserTransfers ClipboardEngine => DesktopClipboardRoomPeer?.Engine ?? transfers;
+    private RoomPeer? ClipboardRoomPeer => DesktopClipboardRoomPeer ??
+        (!desktopClipboardDirect && ReadyRoomPeers.Take(2).ToArray() is [var peer] && peer.Engine!=transfers ? peer : null);
+    private BrowserTransfers ClipboardEngine => ClipboardRoomPeer?.Engine ?? transfers;
 
     private void DesktopClipboardChanged(RemoteDesktop.Peer peer, bool active)
     {
         if (closed) return;
-        if (active) desktopClipboardRoomPeer = AllRoomPeers.FirstOrDefault(p => p.Desktop == peer);
+        if (peer==desktopPeer) desktopClipboardDirect=active;
+        if (active) desktopClipboardRoomPeer = AllRoomPeers.FirstOrDefault(p => p.Desktop == peer && p.Engine!=transfers);
         else if (desktopClipboardRoomPeer?.Desktop == peer) desktopClipboardRoomPeer = null;
         main.RefreshClipboardBinding();
     }
@@ -56,7 +60,7 @@ internal sealed partial class BrowserWorkspace
         var peers=DesktopPeers.Where(peer=>!streaming || RemoteDesktop.StreamCapable(peer)).ToArray();
         if (peers.Length==0)
         {
-            if (streaming && room is null && !Connected && !PairBusy && known.Devices is { Count:>0 } remembered)
+            if (streaming && room?.Ticket is null && !Connected && !PairBusy && known.Devices is { Count:>0 } remembered)
             {
                 var selected=PickRemoteDevice("新版远程桌面","选择已配对电脑。CampusLink 会先重连，再发起远程桌面。",
                     remembered.Select(device=>device.Device.Name).ToArray(),"连接并发起");
@@ -98,7 +102,7 @@ internal sealed partial class BrowserWorkspace
     private async Task ReconnectForStreaming(RememberedDevice target)
     {
         await Reconnect(target);
-        if (!closed && room is null && desktopPeer is { } peer && peer.AutomaticIdentity?.Mailbox==target.Device.Mailbox)
+        if (!closed && transfers.Peer is not null && desktopPeer is { } peer && peer.AutomaticIdentity?.Mailbox==target.Device.Mailbox)
         {
             if (RemoteDesktop.StreamCapable(peer)) desktop.Request(peer,streaming:true);
             else main.ToastMessage("已连接。对方不支持新版远程桌面，可继续用原生远程桌面。");

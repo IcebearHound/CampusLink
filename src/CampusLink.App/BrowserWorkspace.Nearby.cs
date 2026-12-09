@@ -8,6 +8,12 @@ using System.Security.Cryptography;
 using System.Threading.Channels;
 using System.Windows.Automation;
 using System.Windows.Threading;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Shapes;
+using Color=System.Windows.Media.Color;
+using Brushes=System.Windows.Media.Brushes;
+using ShapePath=System.Windows.Shapes.Path;
 
 namespace CampusLink.App;
 
@@ -15,19 +21,168 @@ internal sealed partial class BrowserWorkspace
 {
     private static readonly TimeSpan NearbyWindow=TimeSpan.FromMinutes(2);
 
-    internal void ShowNearbyOptions(string? failure=null)
+    private CancellationTokenSource? nearbyDiscovery;
+
+    private void ShowNearbyFailure(string message)
     {
-        var body=Present("nearby","附近配对","用蓝牙或可互通的局域网配对。蓝牙配对不要求两台电脑连接同一 Wi-Fi。","link");
-        var actions=Actions(body);
-        DialogButton(actions,"查找设备","history",async ()=>await RunNearby(false),true);
-        DialogButton(actions,"让对方找到我","monitor",async ()=>await RunNearby(true));
-        Caption(body,"一台等待，另一台查找。无需外网，也不用分享邀请。");
-        DialogButton(Actions(body),"改用离线链接","link",async ()=>await ManualOffer())
-            .SetResourceReference(FrameworkElement.StyleProperty,"Quiet");
-        if (failure is not null) Feedback(failure,true);
+        var body=Present("nearby-failed","附近配对未完成",message,"radar");
+        DialogButton(Actions(body),"重新搜索","radar",async ()=>await OpenNearby(),true);
     }
 
-    private async Task RunNearby(bool host)
+    internal async Task OpenNearby()
+    {
+        if (nearbyDiscovery is not null || attempt is not null) return;
+        CancelRecovery();
+        using var lifetime=new CancellationTokenSource(NearbyWindow);
+        nearbyDiscovery=lifetime;
+        var target=room;
+        var body=Present("nearby","附近配对","两台电脑都打开此页面。看到对方的编号后，任意一边点选即可。","radar");
+        var radar=BuildRadar(body);
+        var sources=NearbyHint(body);
+        var list=DeviceChoices("附近设备");
+        body.Children.Add(list);
+        var signals=ObservationChannel();
+        var choice=new TaskCompletionSource<NearbyObservation[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var actions=Actions(body);
+        var connect=DialogButton(actions,"请求连接","arrow",()=>{
+            if (list.SelectedItem is DeviceChoiceItem { Tag:NearbyObservation[] value }) choice.TrySetResult(value);
+        },true);
+        connect.IsEnabled=false;
+        connect.IsDefault=true;
+        list.SelectionChanged+=(_,_)=>connect.IsEnabled=list.SelectedItem is not null && !choice.Task.IsCompleted;
+        DialogButton(actions,"关闭","close",CloseDialog).IsCancel=true;
+        string? failure=null;
+        try
+        {
+            var token=lifetime.Token;
+            var networks=await Task.Run(NearbyNetworks,token);
+            using var identity=await Task.Run(()=>new NearbyPairingIdentity());
+            token.ThrowIfCancellationRequested();
+            radar.Text=NearbyBeacon.Number(identity.Tag);
+            using var radio=NearbyBluetooth.Scan(b=>signals.Writer.TryWrite(new(b.Tag,null,b)));
+            var lan=networks.Length==0 ? Task.CompletedTask :
+                NearbyDiscovery.ScanAsync(networks,b=>signals.Writer.TryWrite(new(b.Tag,b,null)),token);
+            var sightings=new Dictionary<NearbyObservation,long>();
+            var items=new Dictionary<uint,DeviceChoiceItem>();
+            string advertise="正在开启可见性…";
+            var incoming=WaitForNearby(networks,identity,line=>advertise=line,token);
+            Task<NearbyPairingChannel>? outgoing=null;
+            Task<NearbyPairingChannel>? winner=null;
+            try
+            {
+                using var clock=NearbyClock(()=>{
+                    for (int i=0;i<48 && signals.Reader.TryRead(out var seen);i++)
+                        if (seen.Tag!=identity.Tag && (sightings.ContainsKey(seen) || sightings.Count<128))
+                            sightings[seen]=Stopwatch.GetTimestamp();
+                    foreach (var stale in sightings.Where(o=>Stopwatch.GetElapsedTime(o.Value)>TimeSpan.FromSeconds(7)).Select(o=>o.Key).ToArray())
+                        sightings.Remove(stale);
+                    var active=sightings.ToLookup(o=>o.Key.Tag);
+                    foreach (var key in items.Keys.Where(k=>!active.Contains(k)).ToArray())
+                    {
+                        list.Items.Remove(items[key]);
+                        items.Remove(key);
+                    }
+                    foreach (var group in active)
+                    {
+                        if (!items.TryGetValue(group.Key,out var item))
+                        {
+                            item=new DeviceChoiceItem("设备 "+NearbyBeacon.Number(group.Key),"","monitor");
+                            items.Add(group.Key,item);
+                            list.Items.Add(item);
+                        }
+                        var routes=group.OrderByDescending(o=>o.Value).Select(o=>o.Key).ToArray();
+                        var lanRoute=routes.Any(o=>o.Lan is not null);
+                        var radioRoute=routes.Any(o=>o.Radio is not null);
+                        item.Tag=routes;
+                        item.SetDetail(lanRoute && radioRoute ? "局域网 · 蓝牙" : lanRoute ? "局域网" : "蓝牙");
+                    }
+                    Show(list,items.Count>0);
+                    sources.Text=outgoing is not null ? "正在请求连接…" :
+                        items.Count==0 ? "正在扫描 · "+advertise : $"发现 {items.Count} 台设备 · {advertise}";
+                });
+
+                var closed=Task.Delay(Timeout.InfiniteTimeSpan,token);
+                var first=await Task.WhenAny(incoming,choice.Task,closed);
+                if (first==closed) token.ThrowIfCancellationRequested();
+                if (first==choice.Task && !incoming.IsCompleted)
+                {
+                    var selected=await choice.Task;
+                    connect.IsEnabled=false;
+                    list.IsEnabled=false;
+                    // Stagger crossed requests. The other computer can still accept
+                    // an incoming request while its own dial is being prepared.
+                    outgoing=DialNearby(networks,selected,identity.Tag>selected[0].Tag,token);
+                    winner=await Task.WhenAny(incoming,outgoing);
+                    if (winner==incoming && !incoming.IsCompletedSuccessfully) winner=outgoing;
+                    else if (winner==outgoing && !outgoing.IsCompletedSuccessfully && incoming.IsCompletedSuccessfully) winner=incoming;
+                }
+                else winner=incoming;
+                using var link=await winner;
+                lifetime.Cancel();
+                await RunNearby(link,networks,winner==incoming,target);
+            }
+            finally
+            {
+                lifetime.Cancel();
+                await StopNearbyDiscovery(lan);
+                foreach (var other in new[]{incoming,outgoing})
+                {
+                    if (other is null || other==winner) continue;
+                    try { (await other).Dispose(); }
+                    catch (Exception ex) when (Expected(ex) || NearbyPairingChannel.IsLinkError(ex) || NearbyBluetooth.Unavailable(ex)) { }
+                }
+            }
+        }
+        catch (Exception ex) when (Expected(ex) || NearbyPairingChannel.IsLinkError(ex) || NearbyBluetooth.Unavailable(ex))
+        {
+            failure=ex is OperationCanceledException ? "搜索已结束。可以重新开启附近配对。" : Message(ex);
+        }
+        finally
+        {
+            nearbyDiscovery=null;
+            if (!closed && failure is not null && dialog is not null) ShowNearbyFailure(failure);
+        }
+    }
+
+    private static Channel<NearbyObservation> ObservationChannel() =>
+        System.Threading.Channels.Channel.CreateBounded<NearbyObservation>(new BoundedChannelOptions(128)
+        { SingleReader=true, FullMode=BoundedChannelFullMode.DropOldest });
+
+    private static TextBlock BuildRadar(Panel body)
+    {
+        var frame=new Grid { Height=161,ClipToBounds=true, Margin=new(0,0,0,8) };
+        var surface=new Border { CornerRadius=new(16),Child=frame,
+            Background=new LinearGradientBrush(Color.FromRgb(12,26,57),Color.FromRgb(12,51,83),25) };
+        body.Children.Add(surface);
+        var plate=new Canvas { Width=148,Height=148,HorizontalAlignment=HorizontalAlignment.Right,Margin=new(0,0,14,0),VerticalAlignment=VerticalAlignment.Center };
+        frame.Children.Add(plate);
+        var rings=new SolidColorBrush(Color.FromArgb(74,118,216,255));
+        for (int size=36;size<=140;size+=26)
+        {
+            var ring=new Ellipse { Width=size,Height=size,Stroke=rings,StrokeThickness=1 };
+            Canvas.SetLeft(ring,74-size/2d); Canvas.SetTop(ring,74-size/2d); plate.Children.Add(ring);
+        }
+        var sweep=new ShapePath { Data=Geometry.Parse("M74,74 L74,4 A70,70 0 0 1 123.5,24.5 Z"),
+            Fill=new LinearGradientBrush(Color.FromArgb(14,116,255,255),Color.FromArgb(158,116,255,255),0) };
+        var turn=new RotateTransform(0,74,74);
+        sweep.RenderTransform=turn;
+        if (SystemParameters.ClientAreaAnimation)
+            turn.BeginAnimation(RotateTransform.AngleProperty,new DoubleAnimation(360,TimeSpan.FromSeconds(3.5)) { RepeatBehavior=RepeatBehavior.Forever });
+        plate.Children.Add(sweep);
+        var center=new Ellipse {Width=7,Height=7,Fill=Brushes.White};
+        Canvas.SetLeft(center,70.5); Canvas.SetTop(center,70.5); plate.Children.Add(center);
+
+        var copy=new StackPanel { VerticalAlignment=VerticalAlignment.Center,HorizontalAlignment=HorizontalAlignment.Left,Margin=new(17,0,0,0) };
+        frame.Children.Add(copy);
+        copy.Children.Add(new TextBlock { Text="本机发现编号",Foreground=new SolidColorBrush(Color.FromRgb(154,218,245)), FontSize=13 });
+        var code = new TextBlock { Text="····",Foreground=Brushes.White,FontFamily=new("Consolas"),FontSize=36,FontWeight=FontWeights.SemiBold,Margin=new(0,2,0,8) };
+        AutomationProperties.SetName(code,"本机发现编号");
+        copy.Children.Add(code);
+        copy.Children.Add(new TextBlock { Text="只在此窗口打开时可见",Foreground=new SolidColorBrush(Color.FromRgb(194,219,238)), FontSize=12 });
+        return code;
+    }
+
+    private async Task RunNearby(NearbyPairingChannel link, NearbySubnet[] networks, bool host, Room? target)
     {
         Attempt? current=null;
         string? failure=null;
@@ -37,10 +192,7 @@ internal sealed partial class BrowserWorkspace
             current=active;
             current.Lifetime.CancelAfter(NearbyWindow);
             var token=current.Lifetime.Token;
-            var networks=await Task.Run(NearbyNetworks,token);
-            token.ThrowIfCancellationRequested();
-            using var link=host ? await WaitForNearby(networks,token) : await FindNearby(networks,token);
-            current.Lifetime.CancelAfter(NearbyWindow);
+            active.Target=target;
             bool preferLan=true;
             Window? verification = null;
             try
@@ -118,13 +270,9 @@ internal sealed partial class BrowserWorkspace
         catch (NetworkInformationException) { return []; } // Bluetooth does not require an IP adapter.
     }
 
-    private async Task<NearbyPairingChannel> WaitForNearby(NearbySubnet[] networks,CancellationToken token)
+    private static async Task<NearbyPairingChannel> WaitForNearby(NearbySubnet[] networks,NearbyPairingIdentity identity,
+        Action<string> status,CancellationToken token)
     {
-        using var identity=await Task.Run(()=>new NearbyPairingIdentity(),CancellationToken.None);
-        token.ThrowIfCancellationRequested();
-        var body=Present("nearby-host","等待附近的电脑","让对方打开「附近配对 → 查找设备」，选择下面的设备编号。","monitor");
-        NearbyNumber(body,NearbyBeacon.Number(identity.Tag));
-        var sources=NearbyHint(body);
         using var lifetime=CancellationTokenSource.CreateLinkedTokenSource(token);
         var listen=lifetime.Token;
         int radio=0;
@@ -137,13 +285,13 @@ internal sealed partial class BrowserWorkspace
         {
             bool announcing=broadcasts.Any(t=>!t.IsCompleted);
             bool bluetoothActive=Volatile.Read(ref radio)==1;
-            sources.Text=(announcing,bluetoothActive) switch
+            status((announcing,bluetoothActive) switch
             {
-                (true,true) => "局域网和蓝牙发现已开启。",
-                (true,false) => "正在局域网广播。蓝牙未开启或仍在启动。",
-                (false,true) => "正在通过蓝牙等待连接，不需要 Wi-Fi。",
-                _ => "正在启动附近发现…"
-            };
+                (true,true) => "局域网与蓝牙可见",
+                (true,false) => "局域网可见",
+                (false,true) => "蓝牙可见",
+                _ => "正在开启可见性…"
+            });
         });
         try
         {
@@ -205,91 +353,11 @@ internal sealed partial class BrowserWorkspace
 
     private sealed record NearbyObservation(uint Tag,NearbyBeacon? Lan,NearbyBluetooth.Route? Radio);
 
-    private async Task<NearbyPairingChannel> FindNearby(NearbySubnet[] networks,CancellationToken token)
+    private static async Task<NearbyPairingChannel> DialNearby(NearbySubnet[] networks,NearbyObservation[] selected,
+        bool stagger,CancellationToken token)
     {
-        var signals=System.Threading.Channels.Channel.CreateBounded<NearbyObservation>(new BoundedChannelOptions(48)
-        { SingleReader=true, FullMode=BoundedChannelFullMode.DropOldest });
-        NearbyObservation[] selected;
-        using (var discovery=CancellationTokenSource.CreateLinkedTokenSource(token))
-        using (var radio=NearbyBluetooth.Scan(b=>signals.Writer.TryWrite(new(b.Tag,null,b))))
-        {
-            var lan=networks.Length==0 ? Task.CompletedTask :
-                NearbyDiscovery.ScanAsync(networks,b=>signals.Writer.TryWrite(new(b.Tag,b,null)),discovery.Token);
-            var body=Present("nearby-scan","查找附近的电脑","选择与对方屏幕相同的编号。若显示两条连接方式，任选一条即可。","history");
-            var sources=NearbyHint(body);
-            var list=DeviceChoices("附近设备");
-            list.Visibility=Visibility.Collapsed;
-            body.Children.Add(list);
-            var choice=new TaskCompletionSource<NearbyObservation[]>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var connect=DialogButton(Actions(body),"请求连接","arrow",()=>
-            {
-                if (list.SelectedItem is ListBoxItem { Tag:NearbyObservation[] value }) choice.TrySetResult(value);
-            },true);
-            connect.IsEnabled=false;
-            connect.IsDefault=true;
-            list.SelectionChanged+=(_,_)=>connect.IsEnabled=list.SelectedItem is not null;
-
-            var sightings=new Dictionary<NearbyObservation,long>();
-            var items=new Dictionary<(uint,bool),DeviceChoiceItem>();
-            try
-            {
-                using var clock=NearbyClock(() =>
-                {
-                    for (int i=0;i<48 && signals.Reader.TryRead(out var seen);i++)
-                        if (sightings.ContainsKey(seen) || sightings.Count<32)
-                            sightings[seen]=Stopwatch.GetTimestamp();
-                    foreach (var stale in sightings.Where(p=>Stopwatch.GetElapsedTime(p.Value)>TimeSpan.FromSeconds(7)).Select(p=>p.Key).ToArray())
-                        sightings.Remove(stale);
-                    var active=sightings.ToLookup(o=>(o.Key.Tag,o.Key.Radio is not null));
-                    foreach (var key in items.Keys.Where(k=>!active.Contains(k)).ToArray())
-                    {
-                        list.Items.Remove(items[key]);
-                        items.Remove(key);
-                    }
-                    foreach (var group in active.OrderBy(g=>g.Key.Item2))
-                    {
-                        if (!items.TryGetValue(group.Key,out var item))
-                        {
-                            string method=group.Key.Item2 ? "蓝牙" : "局域网";
-                            string title=$"设备 {NearbyBeacon.Number(group.Key.Tag)}";
-                            item=new DeviceChoiceItem(title,method,group.Key.Item2 ? "monitor" : "link");
-                            AutomationProperties.SetName(item,$"{title}，{method}");
-                            items.Add(group.Key,item);
-                            list.Items.Add(item);
-                        }
-                        item.Tag=group.OrderByDescending(s=>s.Value).Take(3).Select(s=>s.Key).ToArray();
-                    }
-                    Show(list,items.Count>0);
-                    sources.Text=items.Count>0 ? $"找到 {items.Keys.Select(k=>k.Item1).Distinct().Count()} 台设备" :
-                        (!lan.IsCompleted,radio?.Active==true) switch
-                        {
-                            (true,true) => "正在通过局域网和蓝牙查找…",
-                            (true,false) => "正在通过局域网查找…",
-                            (false,true) => "正在通过蓝牙查找…",
-                            _ => "没有可用的发现方式。请打开蓝牙或接入局域网。"
-                        };
-                });
-                selected=await choice.Task.WaitAsync(token);
-            }
-            finally
-            {
-                discovery.Cancel();
-                await StopNearbyDiscovery(lan);
-            }
-        }
-
-        if (selected[0].Radio is { } bluetooth)
-        {
-            Progress("正在通过蓝牙连接附近的电脑…");
-            using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token);
-            deadline.CancelAfter(TimeSpan.FromSeconds(35));
-            try { return await NearbyBluetooth.ConnectAsync(bluetooth,deadline.Token); }
-            catch (Exception ex) when (!token.IsCancellationRequested && (NearbyPairingChannel.IsLinkError(ex) || NearbyBluetooth.Unavailable(ex)))
-            { throw new IOException("蓝牙连接未建立。请靠近对方、检查 Windows 蓝牙权限，再重新查找。",ex); }
-        }
-
-        Progress("正在通过局域网连接附近的电脑…");
-        foreach (var route in selected.Select(o=>o.Lan!)
+        if (stagger) await Task.Delay(650,token);
+        foreach (var route in selected.Where(o=>o.Lan is not null).Select(o=>o.Lan!)
             .SelectMany(b=>networks.Where(n=>n.ContainsPeer(b.Address)).Select(n=>(Beacon:b, Network:n))).Take(3))
         {
             using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -297,8 +365,16 @@ internal sealed partial class BrowserWorkspace
             try { return await NearbyPairingChannel.ConnectAsync(route.Beacon,route.Network,deadline.Token); }
             catch (Exception ex) when (!token.IsCancellationRequested && NearbyPairingChannel.IsLinkError(ex)) { }
         }
+        if (selected.FirstOrDefault(o=>o.Radio is not null)?.Radio is { } bluetooth)
+        {
+            using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token);
+            deadline.CancelAfter(TimeSpan.FromSeconds(35));
+            try { return await NearbyBluetooth.ConnectAsync(bluetooth,deadline.Token); }
+            catch (Exception ex) when (!token.IsCancellationRequested && (NearbyPairingChannel.IsLinkError(ex) || NearbyBluetooth.Unavailable(ex)))
+            { throw new IOException("蓝牙连接未建立。请靠近对方，检查蓝牙权限，再试一次。",ex); }
+        }
         token.ThrowIfCancellationRequested();
-        throw new IOException("局域网连接未建立。请确认设备之间能互通，或重新查找并选择蓝牙。");
+        throw new IOException("局域网连接未建立。请确认两台设备可以互通，或打开蓝牙。");
     }
 
     internal static Task<bool> ShowNearbyVerification(DeviceRequestAlerts requests,string code,bool bluetooth,

@@ -19,7 +19,9 @@
 #room-send-count { overflow-wrap:anywhere; }
 #room-send-peers { min-inline-size:0; margin:0; padding:0; border:0; }
 #room-send-peers legend { color:var(--soft); font-size:.84rem; font-weight:650; margin-bottom:6px; }
-#room-recipient-options { display:grid; gap:6px; }
+#room-recipient-options,#group-options { display:grid; gap:6px; max-height:38vh; overflow:auto; padding:3px; }
+#group-name { display:block; width:100%; margin-top:6px; }
+#group-editor .dialog-actions { flex-wrap:wrap; }
 .recipient-option {
   display:grid; grid-template-columns: auto minmax(0,1fr) auto; align-items:center; gap:10px;
   min-height:58px; padding:8px 11px; cursor:pointer;
@@ -34,7 +36,6 @@
 .recipient-option strong,.recipient-option small { display:block; overflow-wrap:anywhere; }
 .recipient-option strong { font-size:.93rem; color:var(--ink); }
 .recipient-option small { font-size:.8rem; font-weight:500; }
-.recipient-option[data-all] { margin-top:4px; }
 #workspace-tools[data-room] .workspace-column { display:contents; }
 :root {
   color-scheme: light;
@@ -206,7 +207,7 @@ button .icon, .action-link .icon { width: 16px; height: 16px; }
 .option-copy strong { font-size: 1rem; }
 .option-copy small { color: var(--soft); font-size: .83rem; font-weight: 520; }
 .option-arrow { width: 18px; height: 18px; color: var(--accent); }
-.pair-meta { display: flex; align-items: center; justify-content: space-between; gap: 9px; margin-top: 12px; }
+.pair-meta { display: flex; align-items: center; justify-content: flex-end; gap: 9px; margin-top: 12px; }
 .pair-meta { flex-wrap: wrap; }
 .pair-meta .flat { padding-inline: 5px; flex: none; }
 .pair-meta .icon, .dialog-actions .icon, #copy-manual .icon { width: 17px; height: 17px; }

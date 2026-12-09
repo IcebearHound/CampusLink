@@ -134,7 +134,6 @@ export function pairingScanner({ onFound, onManual }) {
     void start();
   };
   $("scan-open").addEventListener("click",open);
-  $("scan-group").addEventListener("click",open);
   $("close-scan").addEventListener("click",close);
   retry.addEventListener("click",start);
   $("scan-photo").addEventListener("click",() => {

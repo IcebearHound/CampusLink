@@ -114,7 +114,7 @@ public partial class FirstRunGuide : UserControl
         pairActions.Children.Clear();
         StepBody.Children.Add(pairActions);
         if (route) Button(pairActions, "创建配对", "qr", browser.GuideCreate, true);
-        Button(pairActions, "附近配对", "link", () => browser.ShowNearbyOptions(), !route);
+        Button(pairActions, "附近配对", "radar", () => _ = browser.OpenNearby(), !route);
         Button(pairActions, "加入配对", "enter", browser.GuideJoin);
         Button(pairActions, "离线配对", "link", browser.GuideOffline);
         if (!route) Button(pairActions, "打开代理设置", "external", () =>
