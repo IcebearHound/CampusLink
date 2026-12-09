@@ -22,6 +22,55 @@
   <Setter Property="CornerRadius" Value="10"/><Setter Property="Padding" Value="11"/>
  </Style>
 
+ <Style TargetType="ScrollViewer" x:Key="PageScroller">
+  <Style.Resources>
+   <Style TargetType="RepeatButton" x:Key="ScrollPageButton">
+    <Setter Property="Focusable" Value="False"/>
+    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RepeatButton">
+     <Border Background="Transparent"/>
+    </ControlTemplate></Setter.Value></Setter>
+   </Style>
+  </Style.Resources>
+  <Setter Property="VerticalScrollBarVisibility" Value="Auto"/>
+  <Setter Property="HorizontalScrollBarVisibility" Value="Disabled"/>
+  <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollViewer">
+   <Grid Background="{TemplateBinding Background}">
+    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+    <ScrollContentPresenter x:Name="PART_ScrollContentPresenter" ContentSource="Content"
+     CanContentScroll="{TemplateBinding CanContentScroll}"/>
+    <!-- The scrollbar handles input inside the chrome, leaving only the outer rim and bottom corner for resizing. -->
+    <ScrollBar x:Name="PART_VerticalScrollBar" Grid.Column="1" Orientation="Vertical" Width="16" Margin="0,4,3,7"
+     shell:WindowChrome.IsHitTestVisibleInChrome="True"
+     Visibility="{TemplateBinding ComputedVerticalScrollBarVisibility}" Maximum="{TemplateBinding ScrollableHeight}"
+     ViewportSize="{TemplateBinding ViewportHeight}" Value="{Binding VerticalOffset, RelativeSource={RelativeSource TemplatedParent}, Mode=OneWay}">
+     <ScrollBar.Template><ControlTemplate TargetType="ScrollBar">
+      <Track x:Name="PART_Track" IsDirectionReversed="True">
+       <Track.DecreaseRepeatButton><RepeatButton Style="{StaticResource ScrollPageButton}" Command="{x:Static ScrollBar.PageUpCommand}"/></Track.DecreaseRepeatButton>
+       <Track.IncreaseRepeatButton><RepeatButton Style="{StaticResource ScrollPageButton}" Command="{x:Static ScrollBar.PageDownCommand}"/></Track.IncreaseRepeatButton>
+       <Track.Thumb><Thumb>
+        <Thumb.Template><ControlTemplate TargetType="Thumb">
+         <Grid Background="Transparent">
+          <Border x:Name="Pill" Width="6" HorizontalAlignment="Right" CornerRadius="4" Background="{DynamicResource InputLine}"/>
+         </Grid>
+         <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True">
+           <Setter TargetName="Pill" Property="Width" Value="8"/>
+           <Setter TargetName="Pill" Property="Background" Value="{DynamicResource Soft}"/>
+          </Trigger>
+          <Trigger Property="IsDragging" Value="True">
+           <Setter TargetName="Pill" Property="Width" Value="8"/>
+           <Setter TargetName="Pill" Property="Background" Value="{DynamicResource Accent}"/>
+          </Trigger>
+         </ControlTemplate.Triggers>
+        </ControlTemplate></Thumb.Template>
+       </Thumb></Track.Thumb>
+      </Track>
+     </ControlTemplate></ScrollBar.Template>
+    </ScrollBar>
+   </Grid>
+  </ControlTemplate></Setter.Value></Setter>
+ </Style>
+
  <Style TargetType="Border" x:Key="IconTile">
   <Setter Property="Width" Value="36"/><Setter Property="Height" Value="36"/>
   <Setter Property="Background" Value="{DynamicResource Tint}"/><Setter Property="CornerRadius" Value="10"/>

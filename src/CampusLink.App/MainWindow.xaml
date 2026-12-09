@@ -49,7 +49,7 @@
      </StackPanel>
     </DockPanel>
    </Border>
-   <ScrollViewer x:Name="PageScroll" Grid.Column="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+   <ScrollViewer x:Name="PageScroll" Grid.Column="1" Style="{StaticResource PageScroller}">
     <StackPanel Margin="30,25,30,28" MaxWidth="1190">
      <DockPanel Margin="0,0,0,21">
       <Border x:Name="ConnectionBadge" DockPanel.Dock="Right" CornerRadius="20" Padding="11,6" VerticalAlignment="Center" Background="{DynamicResource Inset}" BorderBrush="{DynamicResource Line}" BorderThickness="1">
