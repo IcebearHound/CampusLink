@@ -31,9 +31,7 @@ internal sealed class ManagedDesktopHost : IDisposable
         string config=Path.Combine(folder,"sunshine.conf");
         string cert=Path.Combine(folder,"host.pem");
         string auth=Path.Combine(folder,"local-auth.token");
-        string apps=Path.Combine(folder,"apps.json");
-        await File.WriteAllTextAsync(apps,"{\"apps\":[{\"name\":\"Desktop\"}]}",token);
-        await File.WriteAllTextAsync(config,Configuration(folder),token);
+        await WriteConfigurationAsync(folder,token);
         token.ThrowIfCancellationRequested();
         var command=MoonlightStream.OpenClient(executable);
         command.CreateNoWindow=true;
@@ -79,7 +77,16 @@ internal sealed class ManagedDesktopHost : IDisposable
         catch { process.Dispose(); throw; }
     }
 
-    internal static string Configuration(string folder)
+    internal static async Task WriteConfigurationAsync(string folder,CancellationToken token)
+    {
+        // Foundation requires an env node even with no overrides. Suppress its Big Screen
+        // migration: this isolated host should offer only the desktop, with no launch commands.
+        await File.WriteAllTextAsync(Path.Combine(folder,"apps.json"),
+            $$"""{"env":{},"apps":[{"name":"{{MoonlightStream.DesktopAppName}}"}],"default-apps-seen":["big-screen"]}""",token);
+        await File.WriteAllTextAsync(Path.Combine(folder,"sunshine.conf"),Configuration(folder),token);
+    }
+
+    private static string Configuration(string folder)
     {
         string FileIn(string name)=>Path.Combine(folder,name).Replace('\\','/');
         return $"""

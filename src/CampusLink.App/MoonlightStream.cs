@@ -87,6 +87,7 @@ internal enum MoonlightQuality { Stable, Sharp, Smooth, ClientSettings, Adaptive
 
 internal static class MoonlightStream
 {
+    internal const string DesktopAppName="Desktop";
     private const string SettingsOrganization="Moonlight Game Streaming Project";
     private const string AbrSetting="sunshineabr";
 
@@ -158,7 +159,7 @@ internal static class MoonlightStream
             start.ArgumentList.Add(statistics ? "--performance-overlay" : "--no-performance-overlay");
         }
         start.ArgumentList.Add(address);
-        if (!pair) start.ArgumentList.Add("Desktop");
+        if (!pair) start.ArgumentList.Add(DesktopAppName);
         return start;
     }
 }

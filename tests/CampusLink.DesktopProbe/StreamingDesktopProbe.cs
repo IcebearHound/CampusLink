@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -43,6 +44,7 @@ internal static class StreamingDesktopProbe
         var main=new Window {Width=360,Height=175};
         try
         {
+            await CheckAppCatalogAsync(root.FullName,token);
             var grants=new DesktopTrustedDevices(root.FullName);
             grants.Trust(new("device","设备","screen",false));
             Check(grants.StreamGrants.Count==0,"Native view-only trust automatically granted streaming control");
@@ -136,6 +138,34 @@ internal static class StreamingDesktopProbe
         var peer=new RemoteDesktop.Peer(wire,"测试电脑",null,null,null,null,null);
         Check(RemoteDesktop.StreamingBlocker(peer)?.Contains(expected,StringComparison.Ordinal)==true,
             "Incorrect streaming guidance: "+expected);
+    }
+
+    private static async Task CheckAppCatalogAsync(string root,CancellationToken token)
+    {
+        string folder=Directory.CreateDirectory(Path.Combine(root,"existing-stream-host")).FullName;
+        string catalog=Path.Combine(folder,"apps.json");
+        string clients=Path.Combine(folder,"clients.json");
+        await File.WriteAllTextAsync(catalog,"""{"apps":[{"name":"Desktop"}]}""",token);
+        await File.WriteAllTextAsync(clients,"existing pairings",token);
+        await ManagedDesktopHost.WriteConfigurationAsync(folder,token);
+
+        using var document=JsonDocument.Parse(await File.ReadAllTextAsync(catalog,token));
+        var json=document.RootElement;
+        Check(json.GetProperty("env").ValueKind==JsonValueKind.Object,
+            "Foundation Sunshine cannot load the applications without an env object.");
+        var apps=json.GetProperty("apps");
+        var command=MoonlightStream.Command(Path.Combine(folder,"Moonlight.exe"),"192.168.1.2:47989",
+            pair:false,MoonlightQuality.Adaptive,statistics:false);
+        Check(apps.GetArrayLength()==1 && apps[0].GetProperty("name").GetString()==command.ArgumentList.Last() &&
+            !apps[0].TryGetProperty("cmd",out _) && !apps[0].TryGetProperty("detached",out _) &&
+            json.GetProperty("default-apps-seen").EnumerateArray().Any(item=>item.GetString()=="big-screen"),
+            "The managed host must expose only the desktop Moonlight requests, without a launch command.");
+        Check(await File.ReadAllTextAsync(clients,token)=="existing pairings",
+            "Repairing the catalog must not replace existing pairings.");
+        var config=await File.ReadAllLinesAsync(Path.Combine(folder,"sunshine.conf"),token);
+        Check(config.Contains("file_apps = "+catalog.Replace('\\','/')),
+            "Sunshine must load the repaired catalog.");
+        Console.WriteLine("PASS Sunshine desktop app catalog matches Moonlight and preserves existing pairings");
     }
 
     private static void Check(bool condition,string message)
