@@ -28,6 +28,7 @@ internal sealed partial class BrowserWorkspace
     {
         currentPair.Children.Add(trustCurrent);
         knownNotice.SetResourceReference(FrameworkElement.StyleProperty,"Low");
+        System.Windows.Automation.AutomationProperties.SetLiveSetting(knownNotice,System.Windows.Automation.AutomationLiveSetting.Polite);
         root.Children.Add(knownNotice);
         root.Children.Add(stopRecovery);
         root.Children.Add(knownList);
@@ -58,7 +59,7 @@ internal sealed partial class BrowserWorkspace
             Button(Actions(trustCurrent),"打开工作台",main.ShowWorkspaceAfterPairing,"arrow");
         }
         if (items.Count==0) Caption(card,"首次与另一台 Windows 电脑配对后，可以允许它自动重连。");
-        else Caption(card,"连接已配对的设备不需要配对码。对方未授权自动重连时，仍需确认。");
+        else Caption(card,"点击连接后，如果对方未在线，CampusLink 会尝试局域网唤醒。未获重连信任时，仍需对方确认。");
 
         foreach (var item in items)
         {
@@ -73,6 +74,8 @@ internal sealed partial class BrowserWorkspace
             identity.Children.Add(row);
             var connect=Button(row,"连接",()=>Reconnect(item),"enter");
             knownConnectButtons.Add(connect);
+            if (item is {WakeLogin:true,Device.RdpPort:>0})
+                Button(row,"Windows 登录…",()=>OpenKnownWindowsLogin(item.Device.Mailbox),"monitor");
             var forget=Button(row,"忘记",()=>ForgetKnown(item),"trash");
             forget.SetResourceReference(FrameworkElement.StyleProperty,"Caution");
             System.Windows.Automation.AutomationProperties.SetHelpText(forget,"忘记后需要重新配对。");
@@ -86,6 +89,27 @@ internal sealed partial class BrowserWorkspace
                 TrustToggle(line,item);
         }
         RefreshKnownControls();
+    }
+
+    private void ShowSavedDevices()
+    {
+        main.ShowDevicePage();
+        knownList.BringIntoView();
+    }
+
+    private void OpenKnownWindowsLogin(string mailbox)
+    {
+        try
+        {
+            if (known.Find(mailbox) is not {WakeLogin:true,Device.RdpPort:>0} item) return;
+            var device=item.Device;
+            string host=LocalWake.NearbyAddress(device.Networks)?.ToString() ?? device.Computer;
+            if (host.Length==0) { main.ToastMessage("没有可用的 Windows 登录地址，请先连接设备以刷新资料。"); return; }
+            WindowsRemoteLogin.Show(main,$"{host}:{device.RdpPort}",device.Networks.Length==0 ? null :
+                ct=>LocalWake.WakeKnownAsync(device.Networks,ct));
+        }
+        catch (Exception ex) when (ex is IOException or System.Net.NetworkInformation.NetworkInformationException)
+        { main.ToastMessage(ex.Message); }
     }
 
     private void RefreshKnownControls()
@@ -170,7 +194,7 @@ internal sealed partial class BrowserWorkspace
         try
         {
             known.Forget(item.Device.Mailbox);
-            CancelIncoming(item.Device.Mailbox);
+            if (attempt is { SavedDevice:{ } target } && target.Mailbox==item.Device.Mailbox) Stop();
             desktop.RevokeAutomatic(item.Device.Mailbox);
             if (rememberedLink is { } live && live.Peer.Mailbox==item.Device.Mailbox)
             {
@@ -208,7 +232,7 @@ internal sealed partial class BrowserWorkspace
     private void ReceiveWakeGrant(bool allow)
     {
         if (rememberedLink is not { } peer || !ReferenceEquals(peer.Link,transfers.Connection)) return;
-        try { known.SetWakeLogin(peer.Peer.Mailbox,allow); }
+        try { known.SetWakeLogin(peer.Peer.Mailbox,allow); PaintKnownDevices(); }
         catch (IOException ex) { main.ToastMessage(ex.Message); }
     }
 
@@ -260,11 +284,9 @@ internal sealed partial class BrowserWorkspace
         }
     }
 
-    // The remote-access shortcut shares the saved-device path; it still asks if the peer has not granted trust.
     private async Task Reconnect(RememberedDevice selected)
     {
-        // The remote-access shortcut can still be clicked while the device page is
-        // waiting. Don't cancel the active automatic attempt only to find PairBusy.
+        // An explicit request to the same device should not interrupt an in-flight recovery.
         if (attempt is { KnownAutomatic:true,SavedDevice:{ } active } && active.Mailbox==selected.Device.Mailbox)
             return;
         CancelRecovery();
@@ -292,9 +314,13 @@ internal sealed partial class BrowserWorkspace
             current.SavedDevice=target;
             current.KnownAutomatic=automatic;
             current.SavedRequest=Guid.NewGuid();
-            current.KnownExpires=DateTimeOffset.UtcNow.AddSeconds(50).ToUnixTimeMilliseconds();
+            // Background recovery never wakes a computer that may have been put to sleep intentionally.
+            bool canWake=!automatic && target.Networks.Length>0;
+            var limit=TimeSpan.FromSeconds(canWake ? 95 : 50);
+            current.KnownExpires=DateTimeOffset.UtcNow.Add(limit).ToUnixTimeMilliseconds();
             current.KnownReply=new(TaskCreationOptions.RunContinuationsAsynchronously);
-            current.Lifetime.CancelAfter(TimeSpan.FromSeconds(50));
+            current.KnownReached=new(TaskCreationOptions.RunContinuationsAsynchronously);
+            current.Lifetime.CancelAfter(limit);
             var ct=current.Lifetime.Token;
             if (!automatic || knownNotice.Text.Length==0) KnownStatus($"正在联系「{target.Name}」…");
             relayOperation=true;
@@ -302,9 +328,19 @@ internal sealed partial class BrowserWorkspace
             relayOperation=false;
             var sdp=await current.Rtc.LocalDescriptionAsync(true,ct);
             relayOperation=true;
-            await SendKnown(target,new(current.SavedRequest,"offer",current.KnownExpires,sdp,Automatic:automatic),ct);
+            bool expectsReceipt=canWake && target.ReconnectReceipt;
+            var offer=new KnownSignal(current.SavedRequest,"offer",current.KnownExpires,sdp,Automatic:automatic,Receipt:expectsReceipt);
+            await KnownDeviceDial.SendAsync(async token=>{
+                await SendKnown(target,offer,token);
+                posted=true;
+            },current.KnownReached.Task,canWake ? async token=>{
+                await LocalWake.WakeKnownAsync(target.Networks,token);
+                KnownStatus($"已向「{target.Name}」发送唤醒信号，正在等待上线…");
+            } : null,expectsReceipt,ct);
             relayOperation=false;
-            posted=true;
+            // Keep the usual consent window, even though a waking peer gets additional time to come online.
+            if (canWake && current.KnownExpires-DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()>50_000)
+                current.Lifetime.CancelAfter(TimeSpan.FromSeconds(50));
             KnownStatus(automatic ? $"已发出重连请求，等待「{target.Name}」应答…" : $"等待「{target.Name}」接受连接…");
             waitingForPeer=true;
             var reply=automatic
@@ -354,13 +390,25 @@ internal sealed partial class BrowserWorkspace
                 if (attempt is not { SavedDevice: { } active } a ||
                     active.Mailbox!=peer.Device.Mailbox || a.SavedRequest!=msg.Id || a.KnownExpires!=msg.Expires) return;
                 if (msg.Kind=="cancel" && a.KnownIncoming) { a.Canceled=true; a.Lifetime.Cancel(); }
-                else if (msg.Kind is "answer" or "busy" or "deny") a.KnownReply?.TrySetResult(msg);
+                else if (!a.KnownIncoming && msg.Kind is ("received" or "answer" or "busy" or "deny"))
+                {
+                    a.KnownReached?.TrySetResult();
+                    if (msg.Kind!="received") a.KnownReply?.TrySetResult(msg);
+                }
                 return;
             }
             var id=(envelope.From,msg.Id);
             long now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             foreach (var expired in seenKnown.Where(row=>row.Value<now).Select(row=>row.Key).ToArray()) seenKnown.Remove(expired);
-            if (seenKnown.Count>=96 || !seenKnown.TryAdd(id,msg.Expires)) return;
+            if (seenKnown.TryGetValue(id,out var expires))
+            {
+                // A retry can recover a lost receipt but must never open a second request.
+                if (expires==msg.Expires && msg.Receipt && attempt is {KnownIncoming:true} receiving && receiving.SavedRequest==msg.Id)
+                    _=TrySendKnown(peer.Device,msg with {Kind="received",Sdp=null});
+                return;
+            }
+            if (seenKnown.Count>=96) return;
+            seenKnown.Add(id,msg.Expires);
             if (msg.Automatic && !peer.AutoConnect) { _=TrySendKnown(peer.Device,msg with {Kind="deny",Sdp=null}); return; }
             if (attempt is { SavedDevice: { } other,KnownIncoming:false } crossed && other.Mailbox==peer.Device.Mailbox)
             {
@@ -370,6 +418,7 @@ internal sealed partial class BrowserWorkspace
                 await Finish(crossed,null);
             }
             if (PairBusy) { _=TrySendKnown(peer.Device,msg with {Kind="busy",Sdp=null}); return; }
+            if (msg.Receipt) _=TrySendKnown(peer.Device,msg with {Kind="received",Sdp=null});
             await AcceptKnown(peer,msg);
         }
         catch (Exception ex) when (Expected(ex) || ex is CryptographicException) { }

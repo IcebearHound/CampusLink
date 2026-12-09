@@ -43,6 +43,8 @@ try
         return;
     }
     KnownDeviceSmoke.Crypto();
+    await KnownDeviceDialSmoke.RunAsync(ct);
+    if (args is ["--wake-flow"]) return;
     if (args is ["--known-relay",var origin])
     {
         await KnownDeviceSmoke.RelayAsync(new Uri(origin),sandbox,ct);

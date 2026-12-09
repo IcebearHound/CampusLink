@@ -94,7 +94,7 @@ internal static class KnownReconnectProbe
                 [typeof(string),typeof(bool)])!;
             var attempt=(Task)reconnect.Invoke(browser,[peer.Mailbox,true])!;
             await delivered.Task.WaitAsync(token);
-            // The settings shortcut must not cancel an in-flight automatic attempt to the same device.
+            // An explicit connection must not cancel in-flight automatic recovery to the same device.
             var manual=browser.GetType().GetMethod("Reconnect",BindingFlags.Instance|BindingFlags.NonPublic,[typeof(RememberedDevice)])!;
             await (Task)manual.Invoke(browser,[store.Find(peer.Mailbox)!])!;
             using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -200,9 +200,10 @@ internal static class KnownReconnectProbe
                 [typeof(string),typeof(bool)])!;
             string target=new KnownDevicesStore(leftProfile.Root).Devices.Single().Device.Mailbox;
             await (Task)reconnect.Invoke(left,[target,true])!;
-            if (!left.Detail.Contains("对方未允许",StringComparison.Ordinal) || left.Connected || right.Connected ||
+            var reconnectNotice=Field<TextBlock>(left,"knownNotice");
+            if (!reconnectNotice.Text.Contains("对方未允许",StringComparison.Ordinal) || left.Connected || right.Connected ||
                 Application.Current.Windows.OfType<Window>().Any(w=>w.Owner==b && w.IsVisible))
-                throw new IOException("A revoked peer was admitted or prompted on an automatic attempt.");
+                throw new IOException($"A revoked automatic attempt was not denied without prompting. Status: {reconnectNotice.Text}");
 
             await CheckManualReconnectAndRemote();
             Console.WriteLine("PASS Windows trusted reconnect and remote desktop: explicit opt-in, hidden receiver, view-only sharing, revocation, and manual compatibility");
@@ -322,9 +323,9 @@ internal static class KnownReconnectProbe
     private static T Field<T>(object obj,string name) =>
         (T)obj.GetType().GetField(name,BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(obj)!;
     private static CheckBox? Trust(Window window) =>
-        Elements<CheckBox>(window).FirstOrDefault(b=>b.IsVisible && Equals(b.Content,"信任此设备并自动重连"));
+        Elements<CheckBox>(window).FirstOrDefault(b=>b.IsVisible && AutomationProperties.GetName(b).EndsWith("并自动重连",StringComparison.Ordinal));
     private static CheckBox? AllowRemote(Window window) =>
-        Elements<CheckBox>(window).FirstOrDefault(b=>b.IsVisible && Equals(b.Content,"同时自动同意远程桌面（仅观看主屏幕）"));
+        Elements<CheckBox>(window).FirstOrDefault(b=>b.IsVisible && AutomationProperties.GetName(b).EndsWith("的远程桌面请求（仅观看主屏幕）",StringComparison.Ordinal));
     private static void SetRemote(Window window,bool allow)
     {
         var toggle=AllowRemote(window) ?? throw new IOException("Automatic remote control missing.");

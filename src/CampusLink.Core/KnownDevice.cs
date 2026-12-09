@@ -8,7 +8,7 @@ using System.Text.Json;
 namespace CampusLink.Core;
 
 public sealed record DeviceNetwork(string Address,string Mac);
-public sealed record KnownDevice(string Name,string Computer,string Mailbox,string PublicKey,int RdpPort,DeviceNetwork[] Networks)
+public sealed record KnownDevice(string Name,string Computer,string Mailbox,string PublicKey,int RdpPort,DeviceNetwork[] Networks,bool ReconnectReceipt=false)
 {
     public bool IsValid() => Name is {Length:>0 and <=48} && Name==BrowserInvitation.NameFor(Name) &&
         Computer is {Length:<=253} && (Computer.Length==0 || string.Equals(Computer,NormalizeComputer(Computer),StringComparison.OrdinalIgnoreCase)) &&
@@ -31,12 +31,12 @@ public sealed record KnownDevice(string Name,string Computer,string Mailbox,stri
     }
 }
 
-public sealed record KnownSignal(Guid Id,string Kind,long Expires,string? Sdp=null,bool Automatic=false)
+public sealed record KnownSignal(Guid Id,string Kind,long Expires,string? Sdp=null,bool Automatic=false,bool Receipt=false)
 {
     public bool IsValid(long now) =>
         Id!=Guid.Empty && Expires>=now && Expires<=now+120_000 &&
         (Kind is "offer" or "answer" ? Sdp is not null && WebInvitationLink.IsDataDescription(Sdp) :
-            Kind is "deny" or "busy" or "cancel" && Sdp is null);
+            Kind is "deny" or "busy" or "cancel" or "received" && Sdp is null);
 }
 public sealed record KnownEnvelope(string From,string Sealed);
 

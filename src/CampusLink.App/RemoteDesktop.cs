@@ -594,11 +594,11 @@ internal sealed partial class RemoteDesktop : IDisposable
             Margin=new(0,0,0,8),Visibility=Trusted is not null && key is not null ? Visibility.Visible : Visibility.Collapsed };
         remember.SetResourceReference(Control.ForegroundProperty,"Ink");
         body.Children.Add(remember);
-        var wake=new CheckBox {Content="允许唤醒后进入 Windows 登录",Margin=new(24,0,0,4),Visibility=Visibility.Collapsed};
+        var wake=new CheckBox {Content="允许此设备从 CampusLink 打开 Windows 登录",Margin=new(24,0,0,4),Visibility=Visibility.Collapsed};
         remember.Checked+=(_,_)=>wake.Visibility=Visibility.Visible;
         remember.Unchecked+=(_,_)=>{ wake.IsChecked=false; wake.Visibility=Visibility.Collapsed; };
         body.Children.Add(wake);
-        Caption(body,"唤醒需目标网卡支持且在同一局域网；登录密码由 Windows 验证。");
+        Caption(body,"Windows 登录仍由 Windows 验证。");
         var buttons=Buttons(body);
         ActionButton(buttons,"拒绝",()=>End(s,decline:true));
         var accept=ActionButton(buttons,"开始共享",()=>

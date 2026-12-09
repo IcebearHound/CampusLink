@@ -71,6 +71,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
         public Guid SavedRequest;
         public long KnownExpires;
         public TaskCompletionSource<KnownSignal>? KnownReply;
+        public TaskCompletionSource? KnownReached;
         public bool OwnsTicket, Attached, Canceled, Offline, SwitchOffline, KnownIncoming, KnownAutomatic;
     }
     private bool PairBusy => attempt is not null || transfers.Peer is not null || sending is not null;
@@ -996,6 +997,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
 
     public void Dispose()
     {
+        if (closed) return;
         closed=true; knownLifetime.Cancel(); nearbyDiscovery?.Cancel(); desktop.Dispose();
         cloudProbeTimer?.Stop();
         cloudProbeLifetime.Cancel();

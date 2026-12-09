@@ -22,6 +22,11 @@ internal static class KnownDeviceSmoke
             KnownDeviceCrypto.Open(b,first,first.Mailbox,envelope,now) is not null ||
             KnownDeviceCrypto.Open(b,second,second.Mailbox,envelope,now) is not null)
             throw new IOException("Known device signal is not pinned to a known peer, recipient and expiry.");
+        var receipt=message with {Kind="received",Sdp=null};
+        var sealedReceipt=KnownDeviceCrypto.Seal(b,first,second.Mailbox,receipt);
+        if (KnownDeviceCrypto.Open(a,second,first.Mailbox,new(second.Mailbox,sealedReceipt),now)!=receipt ||
+            (receipt with {Sdp=Fixture}).IsValid(now))
+            throw new IOException("A reconnect receipt must be authenticated and distinct from a WebRTC answer.");
         byte[] tampered=Convert.FromBase64String(sealedOffer);
         tampered[^1]^=1;
         if (KnownDeviceCrypto.Open(b,first,second.Mailbox,envelope with {Sealed=Convert.ToBase64String(tampered)},now) is not null)

@@ -113,7 +113,8 @@ public partial class MainWindow : Window
 
     private void Navigate(object sender, RoutedEventArgs e)
     { if (sender is FrameworkElement { Tag: string name }) Switch(name); }
-    private void GoConnect(object sender, RoutedEventArgs e) => Switch("Connect");
+    internal void ShowDevicePage() => Switch("Connect");
+    private void GoConnect(object sender, RoutedEventArgs e) => ShowDevicePage();
     private void OpenDesktop(object sender, RoutedEventArgs e) => browser.OpenDesktop();
     private void OpenStreamDesktop(object sender, RoutedEventArgs e) => browser.OpenDesktop(streaming:true);
     private void OpenRemoteApp(object sender, RoutedEventArgs e) => browser.OpenRemoteApp();

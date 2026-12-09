@@ -5,6 +5,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Automation;
+using System.Text.Json;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -30,40 +32,62 @@ internal static class KnownSettingsProbe
             store.SetWakeLogin(peer.Mailbox,true);
             var restarted=new KnownDevicesStore(receiver);
             if (store.Mailbox!=restarted.Mailbox || restarted.Find(peer.Mailbox) is not {AutoConnect:true, WakeLogin:true} saved ||
-                saved.Device.Name!=peer.Name || saved.Device.RdpPort!=3390 || saved.Device.Networks.Single()!=peer.Networks.Single())
+                saved.Device.Name!=peer.Name || !saved.Device.ReconnectReceipt || saved.Device.RdpPort!=3390 || saved.Device.Networks.Single()!=peer.Networks.Single())
                 throw new IOException("Restart lost the approved peer identity or automatically learned remote-access information.");
 
             fixture.Show();
             using var desktop=new RemoteDesktop(fixture,_=>{});
-            RememberedDevice? clicked=null;
-            var flow=fixture.Dispatcher.InvokeAsync(()=>new RemoteAccessSettings(fixture,receiver,desktop,restarted.Devices,device=>clicked=device).Show());
+            string targets=Path.Combine(receiver,"remote-computers.json");
+            File.WriteAllBytes(targets,JsonSerializer.SerializeToUtf8Bytes(new[]{new RemoteComputer("旧电脑","lab-pc:3390","24D09B19AB04")}));
+            bool openedDevices=false;
+            var flow=fixture.Dispatcher.InvokeAsync(()=>new RemoteAccessSettings(fixture,receiver,desktop,restarted.Devices,()=>openedDevices=true).Show());
             Window dialog;
             while (Application.Current.Windows.Cast<Window>().SingleOrDefault(w=>w.Title=="远程访问 · CampusLink" && w.IsVisible) is not { } open)
                 await Task.Delay(15,ct);
             dialog=Application.Current.Windows.Cast<Window>().Single(w=>w.Title=="远程访问 · CampusLink" && w.IsVisible);
-            var selection=Find<ComboBox>(dialog).Single(c=>c.IsVisible);
-            if (selection.SelectedItem is not RememberedDevice selected || selected.Device.Mailbox!=peer.Mailbox ||
-                Find<TextBox>(dialog).Any(t=>t.IsVisible) ||
-                !Find<Button>(dialog).Any(p=>p.IsVisible && p.IsEnabled && (string)p.Content=="唤醒并登录") ||
-                Find<Button>(dialog).Any(p=>p.IsVisible && (string)p.Content=="Windows 登录"))
-                throw new IOException("The selected known device did not offer remote actions without asking for technical fields.");
-            if (capture is not null)
+            var advanced=Find<Expander>(dialog).Single();
+            if (advanced.IsExpanded || Find<TextBox>(dialog).Any(t=>t.IsVisible) ||
+                Find<Button>(dialog).Any(p=>p.IsVisible && p.Content is ("连接" or "唤醒" or "唤醒并登录" or "IPv6 串流…")) ||
+                !Find<TextBlock>(dialog).Any(t=>t.IsVisible && t.Text=="已配对 1 台  ·  已获取 1 台的唤醒资料"))
+                throw new IOException("Default settings must show automatic discovery without manual fields or connection actions.");
+            await Capture(capture);
+            advanced.IsExpanded=true;
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            var inputs=Find<TextBox>(dialog).Where(t=>t.IsVisible).ToArray();
+            if (inputs.Length!=3 || inputs.Single(t=>AutomationProperties.GetName(t).StartsWith("远程桌面地址")).Text!="lab-pc:3390" ||
+                !Find<Button>(dialog).Any(b=>b.IsVisible && Equals(b.Content,"IPv6 串流…")) ||
+                !Find<Button>(dialog).Any(b=>b.IsVisible && Equals(b.Content,"打开 Windows 登录")))
+                throw new IOException("Advanced must reveal legacy values, native sign-in and manual streaming.");
+            await Capture(capture is null ? null : Path.ChangeExtension(capture,"advanced.png"));
+            var address=inputs.Single(t=>AutomationProperties.GetName(t).StartsWith("远程桌面地址",StringComparison.Ordinal));
+            address.Text="invalid /admin";
+            Find<Button>(dialog).Single(p=>p.IsVisible && Equals(p.Content,"打开 Windows 登录")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (!Find<TextBlock>(dialog).Any(t=>t.IsVisible && t.Text=="请输入有效的 Windows 远程桌面地址。"))
+                throw new IOException("Manual sign-in should validate the address before attempting a connection.");
+            address.Text="lab-pc:3389";
+            Find<Button>(dialog).Single(p=>p.IsVisible && Equals(p.Content,"保存")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (JsonSerializer.Deserialize<RemoteComputer[]>(File.ReadAllBytes(targets))?.Single().Host!="lab-pc:3389")
+                throw new IOException("An existing manual target could not be updated and saved.");
+            advanced.IsExpanded=false;
+            Find<Button>(dialog).Single(p=>p.IsVisible && Equals(p.Content,"查看已配对设备")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await flow.Task.WaitAsync(ct);
+            if (!openedDevices) throw new IOException("The overview did not navigate to saved devices.");
+
+            async Task Capture(string? destination)
             {
+                if (destination is null) return;
                 await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
                 var image=new RenderTargetBitmap((int)dialog.ActualWidth,(int)dialog.ActualHeight,96,96,PixelFormats.Pbgra32);
                 image.Render(dialog);
                 var png=new PngBitmapEncoder();
                 png.Frames.Add(BitmapFrame.Create(image));
-                using var output=File.Create(capture);
+                using var output=File.Create(destination);
                 png.Save(output);
             }
-            Find<Button>(dialog).Single(p=>p.IsVisible && (string)p.Content=="连接").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            await flow.Task.WaitAsync(ct);
-            if (clicked?.Device.Mailbox!=peer.Mailbox) throw new IOException("Connect did not use the selected saved identity.");
             restarted.Forget(peer.Mailbox);
             if (new KnownDevicesStore(receiver).Find(peer.Mailbox) is not null)
                 throw new IOException("The forgotten peer remained eligible to reconnect.");
-            Console.WriteLine("PASS persisted peer identity and auto-connect consent, prefilled wake/login actions, one-click connection selection, and durable forget");
+            Console.WriteLine("PASS saved identity and learned wake details, collapsed settings, advanced controls, devices navigation, and durable forget");
         }
         finally
         {
@@ -71,6 +95,7 @@ internal static class KnownSettingsProbe
             foreach (string dir in new[] {receiver,sender})
                 if (Directory.Exists(dir))
                 {
+                    File.Delete(Path.Combine(dir,"remote-computers.json"));
                     File.Delete(Path.Combine(dir,"paired-devices.dat"));
                     File.Delete(Path.Combine(dir,"paired-devices.dat.tmp"));
                     Directory.Delete(dir);

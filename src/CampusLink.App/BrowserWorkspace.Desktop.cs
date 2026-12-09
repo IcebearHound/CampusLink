@@ -47,7 +47,7 @@ internal sealed partial class BrowserWorkspace
 
     internal void OpenRemoteAccessSettings()
     {
-        try { new RemoteAccessSettings(main,main.LocalProfilePath,desktop,known.Devices,peer=>_ = Reconnect(peer)).Show(); }
+        try { new RemoteAccessSettings(main,main.LocalProfilePath,desktop,known.Devices,ShowSavedDevices).Show(); }
         catch (IOException ex) { main.ToastMessage(ex.Message); }
     }
 
@@ -74,7 +74,7 @@ internal sealed partial class BrowserWorkspace
         {
             if (streaming && room?.Ticket is null && !Connected && !PairBusy && known.Devices is { Count:>0 } remembered)
             {
-                var selected=PickRemoteDevice("新版远程桌面","选择已配对电脑。CampusLink 会先重连，再发起远程桌面。",
+                var selected=PickRemoteDevice("新版远程桌面","选择已配对电脑。若目标未在线，将先尝试局域网唤醒，上线后继续发起远程桌面。",
                     remembered.Select(device=>device.Device.Name).ToArray(),"连接并发起");
                 if (selected>=0) _=ReconnectForStreaming(remembered[selected]);
                 return;
@@ -116,7 +116,10 @@ internal sealed partial class BrowserWorkspace
 
     private async Task ReconnectForStreaming(RememberedDevice target)
     {
-        await Reconnect(target);
+        ShowSavedDevices();
+        var connection=Reconnect(target);
+        knownNotice.BringIntoView();
+        await connection;
         if (!closed && transfers.Peer is not null && desktopPeer is { } peer && peer.AutomaticIdentity?.Mailbox==target.Device.Mailbox)
             desktop.Request(peer,streaming:true);
     }

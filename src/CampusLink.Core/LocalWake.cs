@@ -35,18 +35,23 @@ public static class LocalWake
     /// <summary>Use the saved MAC of the remote adapter only on the corresponding local subnet.</summary>
     public static async Task WakeKnownAsync(IReadOnlyList<DeviceNetwork> networks,CancellationToken ct)
     {
+        bool sent=false;
+        var tried=new HashSet<(IPAddress Source,string Mac)>();
         foreach (var (binding,_,saved) in OnLocalSubnet(networks))
         {
+            ct.ThrowIfCancellationRequested();
+            if (!tried.Add((binding.Address,saved.Mac))) continue;
             if (!TryMac(saved.Mac,out var mac)) continue;
             try
             {
                 using var socket=new UdpClient(new IPEndPoint(binding.Address,0)) {EnableBroadcast=true};
                 await socket.SendAsync(Packet(mac),new IPEndPoint(Broadcast(binding.Address,binding.IPv4Mask),9),ct).ConfigureAwait(false);
-                return;
+                sent=true;
             }
             catch (SocketException) { }
+            if (tried.Count>=6) break;
         }
-        throw new IOException("没有与目标唤醒网卡同网段的连接。请接入相同局域网后重试。");
+        if (!sent) throw new IOException("无法通过匹配的网卡发送唤醒信号。请接入相同局域网后重试。");
     }
 
     public static IPAddress? NearbyAddress(IReadOnlyList<DeviceNetwork> networks) =>

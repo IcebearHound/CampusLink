@@ -547,18 +547,20 @@ internal static partial class Program
             }
             else Console.WriteLine("SKIP real keyboard injection: run the probe without administrator privileges");
 
-            if (!RemoteAccessSettings.TryAddress("LAB-PC:3390",out var custom) || custom!="lab-pc:3390" ||
-                !RemoteAccessSettings.TryAddress("fd00::7",out var ip) || ip!="[fd00::7]" ||
-                RemoteAccessSettings.TryAddress("host /admin",out _) || RemoteAccessSettings.TryAddress("host:66000",out _))
+            if (!WindowsRemoteLogin.TryAddress("LAB-PC:3390",out var custom) || custom!="lab-pc:3390" ||
+                !WindowsRemoteLogin.TryAddress("fd00::7",out var ip) || ip!="[fd00::7]" ||
+                WindowsRemoteLogin.TryAddress("host /admin",out _) || WindowsRemoteLogin.TryAddress("host:66000",out _))
                 throw new IOException("Windows Remote Desktop target validation failed.");
             _=fixture.Dispatcher.InvokeAsync(()=>new RemoteAccessSettings(fixture,root.FullName,remote).Show());
             var settings=await WaitWindow("远程访问 · CampusLink",token);
-            Elements<Expander>(settings).Single(e=>(string)e.Header=="高级 · 手动配置").IsExpanded=true;
+            var advanced=Elements<Expander>(settings).Single();
+            if (advanced.IsExpanded || Elements<TextBox>(settings).Any(t=>t.IsVisible))
+                throw new IOException("Manual remote-access options should be collapsed by default.");
+            advanced.IsExpanded=true;
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
-            var wake=Elements<Button>(settings).Single(b=>Equals(b.Content,"唤醒"));
-            var login=Elements<CheckBox>(settings).Single(b=>Equals(b.Content,"唤醒后进入 Windows 登录"));
-            login.IsChecked=true;
-            if (!Equals(wake.Content,"唤醒并登录")) throw new IOException("Manual wake does not reflect the Windows sign-in option.");
+            if (!Elements<Button>(settings).Any(b=>b.IsVisible && Equals(b.Content,"打开 Windows 登录")) ||
+                Elements<Button>(settings).Any(b=>b.IsVisible && Equals(b.Content,"唤醒")))
+                throw new IOException("Windows sign-in must remain available without a standalone wake action.");
             if (preview is not null)
             {
                 await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);

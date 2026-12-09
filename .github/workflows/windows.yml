@@ -40,6 +40,8 @@ jobs:
         run: dotnet run --project tests/CampusLink.DesktopProbe -c Release --no-build -- --viewer-window-layout
       - name: Check desktop relaunch during an active remote session
         run: dotnet run --project tests/CampusLink.DesktopProbe -c Release --no-build -- --tray
+      - name: Check the remote-access panel and advanced settings
+        run: dotnet run --project tests/CampusLink.DesktopProbe -c Release --no-build -- --known-settings
       - name: Check IPv6 Sunshine reachability and Moonlight handoff
         run: dotnet run --project tests/CampusLink.DesktopProbe -c Release --no-build -- --moonlight
       - name: Check managed streaming consent, routing and cancellation
