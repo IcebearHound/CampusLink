@@ -183,10 +183,17 @@
     <div id="pair-progress" class="pair-progress" aria-hidden="true" hidden></div>
     <div id="cloud-alternative" class="dialog-actions" hidden><button type="button" id="cloud-offline"><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg>改用离线配对</button></div>
     <form id="join-form" hidden>
-      <label>对方的配对码或链接<input id="code" placeholder="输入 8 位码，或粘贴链接" maxlength="46000" spellcheck="false" autocomplete="off" autocapitalize="off"></label>
+      <label for="code">8 位配对码或邀请链接</label>
+      <div class="pair-code" id="pair-code">
+        <div class="code-slots" id="code-slots" aria-hidden="true">
+          <span class="code-slot"></span><span class="code-slot"></span><span class="code-slot"></span><span class="code-slot"></span>
+          <span class="code-slot"></span><span class="code-slot"></span><span class="code-slot"></span><span class="code-slot"></span>
+        </div>
+        <input id="code" maxlength="46000" spellcheck="false" autocomplete="off" autocapitalize="off" enterkeyhint="go">
+      </div>
       <p id="target-hint" class="notice" role="status" hidden></p>
       <div class="dialog-actions"><button type="button" id="paste-target"><svg class="icon" aria-hidden="true"><use href="#i-clipboard"/></svg>粘贴</button>
-        <button type="submit" class="primary" id="join">加入 <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></button></div>
+        <button type="submit" class="primary" id="join" disabled>加入 <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></button></div>
     </form>
     <div id="ticket" hidden>
       <div class="qr-frame"><img id="qr" alt="扫码打开 CampusLink 配对邀请" width="148" height="148"></div>
@@ -263,8 +270,11 @@
   </dialog>
   <footer class="wrap"><span>CampusLink <span class="version">__VERSION__</span></span><a href="https://github.com/IcebearHound/CampusLink">GitHub <span aria-hidden="true">↗</span></a></footer>
 <dialog id="room-send" class="modal" aria-labelledby="room-send-title">
-  <h2 id="room-send-title">发送文件</h2><p id="room-send-count" class="pair-message"></p>
-  <label class="room-recipient">发送给<select id="room-send-peers" aria-label="发送给"></select></label>
+  <div class="dialog-head"><span class="tile dialog-tile"><svg class="icon" aria-hidden="true"><use href="#i-transfer"/></svg></span></div>
+  <h2 id="room-send-title" tabindex="-1">选择接收设备</h2>
+  <p id="room-send-count" class="pair-message"></p>
+  <fieldset id="room-send-peers"><legend>发送给</legend><div id="room-recipient-options"></div></fieldset>
+  <p id="room-recipient-status" class="pair-message" role="status" hidden></p>
   <div class="dialog-actions">
     <form method="dialog"><button type="submit" class="flat">取消</button></form>
     <button type="button" class="primary" id="room-send-confirm">发送</button>

@@ -297,24 +297,30 @@ internal sealed partial class BrowserWorkspace
         // Snapshot device identities before the modal is shown. Never broaden a
         // chosen recipient if a new device joins while the dialog is open.
         var peers=ReadyRoomPeers.ToArray();
-        var recipients=new ComboBox { Margin=new(0,12,0,8), MinWidth=250 };
-        AutomationProperties.SetName(recipients,"发送给");
-        recipients.Items.Add("选择接收设备");
-        recipients.Items.Add($"发给全部已直连设备（{peers.Length} 台）");
-        foreach (var p in peers) recipients.Items.Add(p.Member.Name);
-        recipients.SelectedIndex=0;
+        if (peers.Length==0) return;
+        var recipients=DeviceChoices("发送给");
+        foreach (var peer in peers)
+        {
+            var item=new DeviceChoiceItem(peer.Member.Name,"已直连","monitor");
+            item.Tag=new RoomPeer[] { peer };
+            recipients.Items.Add(item);
+        }
+        var all=new DeviceChoiceItem("发给全部已直连设备",$"{peers.Length} 台设备","transfer");
+        all.Tag=peers;
+        recipients.Items.Add(all);
         var body=new StackPanel { Margin=new(20,8,20,20) };
+        body.Children.Add(MainWindow.CardHeading("选择接收设备","transfer"));
         Caption(body,sources.Count==1 ? sources[0].Relative : $"{sources.Count} 个文件");
         body.Children.Add(recipients);
-        var picker=new PopupWindow("发送文件",390,owner ?? main) { Content=body };
+        var picker=new PopupWindow("发送文件",420,owner ?? main) { Content=body };
         var actions=Actions(body);
+        actions.HorizontalAlignment=HorizontalAlignment.Right;
         Button(actions,"取消",()=>picker.DialogResult=false).IsCancel=true;
-        var send=Button(actions,"发送",()=>picker.DialogResult=true,"transfer");
+        var send=DialogButton(actions,"发送","transfer",()=>picker.DialogResult=true,true);
         send.IsDefault=true;
         send.IsEnabled=false;
-        recipients.SelectionChanged+=(_,_)=>send.IsEnabled=recipients.SelectedIndex>0;
-        if (picker.ShowDialog()!=true || room!=current) return;
-        var targets=recipients.SelectedIndex==1 ? peers : [peers[recipients.SelectedIndex-2]];
+        recipients.SelectionChanged+=(_,_)=>send.IsEnabled=recipients.SelectedItem is not null;
+        if (picker.ShowDialog()!=true || room!=current || recipients.SelectedItem is not ListBoxItem { Tag:RoomPeer[] targets }) return;
         await SendToRoomPeers(sources,targets);
     }
 

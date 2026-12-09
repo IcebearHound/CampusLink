@@ -193,8 +193,11 @@ internal sealed partial class BrowserWorkspace
 
     private void OpenJoin()
     {
-        var body=Present("join","加入配对","输入另一台设备上的配对码，或粘贴对方发来的链接。","enter");
-        var input=PairField(body,"对方的配对码或链接");
+        var body=Present("join","加入配对","输入对方屏幕上的 8 位配对码，或粘贴对方发来的邀请链接。","enter");
+        Caption(body,"8 位配对码或邀请链接");
+        var code=new PairCodeInput();
+        body.Children.Add(code);
+        var input=code.Editor;
         var actions=Actions(body);
         actions.HorizontalAlignment=HorizontalAlignment.Right;
         DialogButton(actions,"粘贴","copy",()=>Paste(input));

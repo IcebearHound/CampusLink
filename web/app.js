@@ -4,6 +4,7 @@ import { icon } from "./icons.js";
 import { confirmAction } from "./confirm.js";
 import { Pairing } from "./pairing.js";
 import { pairingScanner } from "./qr-scanner.js";
+import { pairCodeField } from "./pair-code.js";
 import { cleanName, codePattern, confirmationBytes, inviteUrl, largeClipboard, maxFile, packFolder, pairingTarget, parseInvite } from "./protocol.js";
 import { droppedFiles, listFiles, localPath, removeFile, saveFile } from "./workspace.js";
 import { bytes, Transfers } from "./transfers.js";
@@ -36,6 +37,12 @@ const workState = () => {
   clipboard.changed();
 };
 const dialog = $("pair-dialog");
+const codeField = $("code");
+const paintCode = pairCodeField(codeField,$("code-slots"));
+function refreshCode() {
+  paintCode();
+  $("join").disabled = !codeField.value.trim();
+}
 let scene = "", ticketTimer, opener, manualLink = "";
 let offlineAttempt = false;
 const dialogParts = ["join-form","ticket","ticket-link-field","approval","manual","disconnect-actions","failure-actions","pair-progress","dialog-foot","cloud-alternative"];
@@ -74,6 +81,7 @@ function closePair() {
   manualLink = "";
   $("code").value = $("manual-output").value = $("manual-input").value = $("ticket-link").value = "";
   $("qr").removeAttribute("src");
+  refreshCode();
   targetHint("");
   if (dialog.open) dialog.close();
   if (opener?.getClientRects().length) opener.focus();
@@ -89,8 +97,10 @@ function pairLive(message,canSwitchOffline = false) {
 function openJoin(value = "", hint = "") {
   if (mesh.room) { error("请先离开房间。"); return; }
   $("code").value = value;
+  $("code").setSelectionRange(value.length,value.length);
+  refreshCode();
   targetHint(hint);
-  renderPair("join","加入配对","输入另一台设备上的配对码，或粘贴对方发来的链接。","enter",["join-form"]);
+  renderPair("join","加入配对","输入对方屏幕上的 8 位配对码，或粘贴对方发来的邀请链接。","enter",["join-form"]);
 }
 // iPad can identify as macOS; its touch capability still exposes the scanner.
 const touch = navigator.maxTouchPoints > 0 || matchMedia("(any-pointer: coarse)").matches;
@@ -183,7 +193,7 @@ const mesh = new Mesh(renderRoom,paint,async (row,blob) => {
   workspace.set(file.pathKey,file);
   scheduleWorkspace();
 },receiveStore);
-let roomFiles = [], roomOpener;
+let roomFiles = [], roomOpener, recipientSnapshot, recipientSignature;
 const usablePeers = () => [...(mesh.room?.peers.values() ?? [])].filter(p=>!p.ended && p.engine.link?.peer);
 const roomDialog = $("room-send");
 function renderRoom(message) {
@@ -241,24 +251,64 @@ function renderRoom(message) {
   paint();
 }
 function openRoomSend(files,opener) {
-  if (!usablePeers().length || !files.length) return;
+  const peers = usablePeers();
+  if (!peers.length || !files.length) return;
   roomFiles = files; roomOpener = opener;
-  $("room-send-peers").value = "";
+  // A peer that joins while the picker is open is not part of this send.
+  recipientSnapshot = new Set(peers.map(p=>p.id));
+  recipientSignature = undefined;
+  $("room-recipient-options").replaceChildren();
   text("room-send-count",files.length === 1 ? files[0].path : files.length+" 个文件");
   renderRecipients();
   roomDialog.showModal();
+  $("room-send-title").focus();
 }
+const eligibleRecipients = () => usablePeers().filter(p=>recipientSnapshot?.has(p.id));
+const selectedRecipient = () => $("room-recipient-options").querySelector("input:checked")?.value;
 function renderRecipients() {
-  const list = $("room-send-peers");
-  const peers = usablePeers();
-  const old = list.value;
-  list.replaceChildren(new Option("发给全部已直连设备（"+peers.length+" 台）","all"));
-  for (const p of peers) list.append(new Option(p.name,p.id));
-  list.prepend(new Option("选择接收设备",""));
-  list.value = [...list.options].some(o=>o.value===old) ? old : "";
-  $("room-send-confirm").disabled = !peers.length || !list.value;
+  const list = $("room-recipient-options");
+  const peers = eligibleRecipients();
+  const signature = JSON.stringify(peers.map(p=>[p.id,p.name]));
+  if (signature === recipientSignature) return;
+  recipientSignature = signature;
+  const old = selectedRecipient();
+  const focused = list.contains(document.activeElement) ? document.activeElement.value : undefined;
+  list.replaceChildren();
+  function option(id,title,detail,all = false) {
+    const row = document.createElement("label");
+    row.className = "recipient-option";
+    row.toggleAttribute("data-all",all);
+    const tile = document.createElement("span"), copy = document.createElement("span");
+    const name = document.createElement("strong"), hint = document.createElement("small");
+    const radio = document.createElement("input");
+    tile.className = "tile";
+    tile.append(icon(all ? "transfer" : "monitor"));
+    name.id = "recipient-name-" + list.children.length;
+    name.textContent = title;
+    hint.textContent = detail;
+    copy.append(name,hint);
+    radio.type = "radio";
+    radio.name = "room-recipient";
+    radio.value = id;
+    radio.checked = old === id;
+    radio.setAttribute("aria-labelledby",name.id);
+    row.append(tile,copy,radio);
+    list.append(row);
+    if (focused === id) radio.focus();
+  }
+  for (const p of peers) option(p.id,p.name,"已直连");
+  if (peers.length) option("all","发给全部已直连设备",peers.length+" 台设备",true);
+  if (focused && !list.contains(document.activeElement)) $("room-send-title").focus();
+  const lost = old && !selectedRecipient();
+  text("room-recipient-status",peers.length ? (lost ? "所选设备已断开，请重新选择。" : "") : "没有可发送的直连设备。");
+  hidden("room-recipient-status",peers.length>0 && !lost);
+  $("room-send-confirm").disabled = !selectedRecipient();
 }
-roomDialog.addEventListener("close",()=>roomOpener?.focus());
+roomDialog.addEventListener("close",()=>{
+  roomOpener?.focus();
+  roomFiles = [];
+  recipientSnapshot = undefined;
+});
 let lastImported = [];
 const workspace = new Map();
 const workspacePageSize = 60;
@@ -435,7 +485,7 @@ handle("join-form",e => {
   offlineAttempt = true;
   return pairing.manual(deviceName(),target.invite);
 },"submit");
-$("code").addEventListener("input",() => { targetHint(""); error(""); feedback(""); });
+codeField.addEventListener("input",() => { refreshCode(); targetHint(""); error(""); feedback(""); });
 $("manual-input").addEventListener("input",() => { error(""); feedback(""); });
 handle("approve",() => pairing.decide(true));
 handle("deny",() => pairing.decide(false));
@@ -488,7 +538,7 @@ async function pasteInto(id) {
   if (!value) { feedback("剪贴板里没有文字。"); return; }
   if (value.length > field.maxLength) { error("内容太长，请只粘贴一条配对链接。"); return; }
   field.value = value;
-  if (id === "code") targetHint("");
+  if (id === "code") { refreshCode(); targetHint(""); }
 }
 async function copyPair(value, field, label) {
   const current = scene;
@@ -757,10 +807,13 @@ handle("room-copy",async ()=>{
 });
 handle("room-leave",()=>mesh.stop());
 handle("room-import-send",e=>openRoomSend(lastImported,e.currentTarget));
-handle("room-send-peers",e=>{ $("room-send-confirm").disabled = !e.target.value; },"change");
+handle("room-send-peers",()=>{
+  $("room-send-confirm").disabled = !selectedRecipient();
+  hidden("room-recipient-status",true);
+},"change");
 handle("room-send-confirm",async ()=>{
-  const selected = $("room-send-peers").value;
-  const targets = usablePeers().filter(p=>selected==="all" || p.id===selected);
+  const selected = selectedRecipient();
+  const targets = eligibleRecipients().filter(p=>selected==="all" || p.id===selected);
   if (!targets.length) { renderRecipients(); return; }
   const files = roomFiles;
   roomDialog.close();

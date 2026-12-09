@@ -136,11 +136,8 @@ internal sealed partial class BrowserWorkspace
             var lan=NearbyDiscovery.ScanAsync(networks,b=>Found(b,false),discovery.Token);
             var body=Present("nearby-scan","查找附近的电脑","请对方打开「附近配对 → 让对方找到我」，再选择相同的设备编号。","history");
             var sources=NearbyHint(body);
-            var list=new ListBox { MaxHeight=180,Margin=new(0,6,0,8),Visibility=Visibility.Collapsed };
-            list.SetResourceReference(Control.BackgroundProperty,"Inset");
-            list.SetResourceReference(Control.ForegroundProperty,"Ink");
-            list.SetResourceReference(Control.BorderBrushProperty,"Line");
-            AutomationProperties.SetName(list,"附近设备");
+            var list=DeviceChoices("附近设备");
+            list.Visibility=Visibility.Collapsed;
             body.Children.Add(list);
             var choice=new TaskCompletionSource<NearbySelection[]>(TaskCreationOptions.RunContinuationsAsynchronously);
             var connect=DialogButton(Actions(body),"请求连接","arrow",()=>
@@ -149,10 +146,11 @@ internal sealed partial class BrowserWorkspace
                 choice.TrySetResult(value);
             },true);
             connect.IsEnabled=false;
+            connect.IsDefault=true;
             list.SelectionChanged+=(_,_)=>connect.IsEnabled=list.SelectedItem is not null;
 
             var sightings=new Dictionary<(NearbyBeacon Beacon,bool Bluetooth),NearbyObservation>();
-            var items=new Dictionary<uint,ListBoxItem>();
+            var items=new Dictionary<uint,DeviceChoiceItem>();
             try
             {
                 using var clock=NearbyClock(() =>
@@ -181,12 +179,11 @@ internal sealed partial class BrowserWorkspace
                         string methods=bluetooth && local ? "局域网 + 蓝牙" : bluetooth ? "蓝牙" : "局域网";
                         if (!items.TryGetValue(group.Key,out var item))
                         {
-                            item=new ListBoxItem { Padding=new(10,7,10,7) };
+                            item=new DeviceChoiceItem($"设备 {routes[0].Beacon.DeviceNumber}",methods,"monitor");
                             items.Add(group.Key,item);
                             list.Items.Add(item);
                         }
-                        string label=$"设备  {routes[0].Beacon.DeviceNumber}   ·   {methods}";
-                        if (!Equals(item.Content,label)) item.Content=label;
+                        else item.SetDetail(methods);
                         item.Tag=routes;
                     }
                     Show(list,items.Count>0);

@@ -9,6 +9,7 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using Ellipse=System.Windows.Shapes.Ellipse;
 using CampusLink.App;
 using CampusLink.Core;
 
@@ -48,10 +49,25 @@ internal static class NearbyUiProbe
             main.UpdateLayout();
             Click(main,"先继续，稍后检查");
             main.UpdateLayout();
+            if (output is not null) Directory.CreateDirectory(output);
+            Click(main,"加入配对");
+            var join=await Dialog("加入");
+            var code=Find<PairCodeInput>(join).Single();
+            Check(Find<Ellipse>(code).Count(e=>e.IsVisible)==8,"join shows eight empty code dots");
+            await Capture(join,"pair-code-empty.png");
+            code.Editor.Text="o123-abcd";
+            code.Editor.CaretIndex=code.Editor.Text.Length;
+            Check(string.Concat(Find<TextBlock>(code).Where(t=>t.IsVisible).Select(t=>t.Text))=="0123ABCD",
+                "one editor displays all eight normalized characters");
+            await Capture(join,"pair-code-filled.png");
+            code.Editor.Text="https://icebearhound.github.io/CampusLink/#room=0123ABCD";
+            Check(Find<Ellipse>(code).All(e=>!e.IsVisible) && code.Editor.IsVisible &&
+                Buttons(join).Single(b=>Name(b)=="加入").IsEnabled,"pasted invitations use the regular editable input");
+            join.Close();
+
             Click(main,"附近配对");
             var options=await Dialog("让对方找到我");
             if (!Buttons(options).Any(b=>Name(b)=="改用离线链接")) throw new IOException("Missing offline-link fallback.");
-            if (output is not null) Directory.CreateDirectory(output);
             await Capture(options,"nearby-options.png");
 
             Click(options,"让对方找到我");

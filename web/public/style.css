@@ -4,17 +4,30 @@
 .room-heading h3,.room-section p { margin:0; }
 .room-invite { margin-top:12px; flex-wrap:wrap; }
 .room-invite img { padding:4px; background:white; border-radius:8px; }
-.room-invite span,.room-invite strong,.room-recipient select { display:block; }
+.room-invite span,.room-invite strong { display:block; }
 .room-invite strong { font:600 1.25rem ui-monospace,monospace; }
 #room-roster { padding:0; list-style:none; }
 #room-roster li { padding:6px 0; overflow-wrap:anywhere; }
 #room-roster li+li { border-top: 1px solid var(--line); }
-#room-send { width:min(26rem, calc(100% - 2rem)); padding:1.25rem; }
-#room-send p { overflow-wrap:anywhere; }
-.room-recipient select {
-  font:inherit; margin-top:6px; width:100%; min-height:44px; padding:6px 10px;
-  color:var(--ink); background:var(--inset); border:1px solid var(--line-input); border-radius:9px;
+#room-send { width:min(29rem, calc(100% - 28px)); }
+#room-send-peers { min-inline-size:0; margin:0; padding:0; border:0; }
+#room-send-peers legend { color:var(--soft); font-size:.84rem; font-weight:650; margin-bottom:6px; }
+#room-recipient-options { display:grid; gap:6px; }
+.recipient-option {
+  display:grid; grid-template-columns: auto minmax(0,1fr) auto; align-items:center; gap:10px;
+  min-height:58px; padding:8px 11px; cursor:pointer;
+  border:1px solid var(--line); border-radius:10px; background:var(--inset);
 }
+.recipient-option:hover { background:var(--hover); }
+.recipient-option:has(:checked) { border-color:var(--accent); background:var(--tint); }
+.recipient-option:has(:focus-visible) { outline:2px solid var(--accent); outline-offset:2px; }
+.recipient-option input { margin:0; width:18px; height:18px; accent-color:var(--accent); outline:none; }
+.recipient-option .tile { width:34px; height:34px; border-radius:8px; }
+.recipient-option .tile .icon { width:18px; height:18px; }
+.recipient-option strong,.recipient-option small { display:block; overflow-wrap:anywhere; }
+.recipient-option strong { font-size:.93rem; color:var(--ink); }
+.recipient-option small { font-size:.8rem; font-weight:500; }
+.recipient-option[data-all] { margin-top:4px; }
 #workspace-tools[data-room] .workspace-column { display:contents; }
 :root {
   color-scheme: light;
@@ -213,6 +226,32 @@ button .icon, .action-link .icon { width: 16px; height: 16px; }
 .modal h2 { font-size: 1.62rem; line-height: 1.22; letter-spacing: -.035em; }
 .modal h2:focus { outline: none; }
 .pair-message { color: var(--soft); margin: 6px 0 15px; font-size: .92rem; overflow-wrap: anywhere; }
+.pair-code { position:relative; margin-top:6px; }
+.pair-code input { margin:0; height:50px; }
+.code-slots {
+  height:50px; display:grid; grid-template-columns:repeat(8,minmax(0,1fr));
+  gap:clamp(3px,1.25vw,7px); pointer-events:none;
+}
+.code-slot {
+  display:grid; place-items:center; border:1px solid var(--line); background:var(--inset);
+  border-radius:8px; color:var(--ink); font:700 clamp(1rem,4vw,1.25rem)/1 ui-monospace,monospace;
+}
+.code-slot:nth-child(4) { margin-inline-end:2px; }
+.code-slot:nth-child(5) { margin-inline-start:2px; }
+.code-slot:empty::before { content:""; width:6px; height:6px; border-radius:50%; background:var(--line-input); }
+.code-slot:not(:empty) { background:var(--tint); }
+.pair-code:focus-within .code-slot[data-active] { border-color:var(--accent); box-shadow:inset 0 0 0 1px var(--accent); }
+.pair-code:focus-within .code-slot[data-selected] { background:var(--accent); color:var(--accent-ink); }
+.pair-code[data-slots] input {
+  position:absolute; inset:0; padding:0; border:0; background:transparent; outline:none;
+  color:transparent; caret-color:transparent; forced-color-adjust:none;
+}
+.pair-code[data-slots] input::selection { color:transparent; background:transparent; }
+@media (forced-colors: active) {
+  .code-slot:empty::before { background:CanvasText; }
+  .pair-code:focus-within .code-slot[data-active] { border:2px solid Highlight; }
+  .pair-code:focus-within .code-slot[data-selected] { forced-color-adjust:none; background:Highlight; color:HighlightText; }
+}
 .dialog-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 13px; }
 .dialog-foot { display: flex; justify-content: space-between; align-items: center; gap: 6px; border-top: 1px solid var(--line); margin-top: 15px; padding-top: 8px; color: var(--soft); font-size: .78rem; }
 .dialog-foot > span, .ticket-time { display: flex; align-items: center; gap: 5px; }

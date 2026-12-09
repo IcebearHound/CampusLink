@@ -203,6 +203,43 @@
    </ControlTemplate.Triggers>
   </ControlTemplate></Setter.Value></Setter>
  </Style>
+ <Style TargetType="TextBox" x:Key="PairCodeEditor" BasedOn="{StaticResource {x:Type TextBox}}">
+  <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TextBox">
+   <Border Background="Transparent"><ScrollViewer x:Name="PART_ContentHost" Opacity="0"/></Border>
+  </ControlTemplate></Setter.Value></Setter>
+ </Style>
+ <Style TargetType="ListBoxItem" x:Key="DeviceChoiceItem">
+  <Setter Property="Margin" Value="0,0,0,5"/><Setter Property="Cursor" Value="Hand"/>
+  <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+  <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
+   <Border x:Name="Row" Background="{DynamicResource Inset}" BorderBrush="{DynamicResource Line}"
+           BorderThickness="1" CornerRadius="10" Padding="9,7" MinHeight="53">
+    <DockPanel>
+     <Border x:Name="Selection" DockPanel.Dock="Right" Width="18" Height="18" CornerRadius="9"
+             BorderBrush="{DynamicResource InputLine}" BorderThickness="1" Margin="9,0,1,0" VerticalAlignment="Center">
+      <ui:Glyph x:Name="SelectedCheck" Kind="check" Width="13" Height="13" Foreground="{DynamicResource AccentInk}"
+                Visibility="Collapsed"/>
+     </Border>
+     <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"/>
+    </DockPanel>
+   </Border>
+   <ControlTemplate.Triggers>
+    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Row" Property="Background" Value="{DynamicResource Hover}"/></Trigger>
+    <Trigger Property="IsSelected" Value="True">
+     <Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource Accent}"/>
+     <Setter TargetName="Row" Property="Background" Value="{DynamicResource Tint}"/>
+     <Setter TargetName="Selection" Property="Background" Value="{DynamicResource Accent}"/>
+     <Setter TargetName="Selection" Property="BorderBrush" Value="{DynamicResource Accent}"/>
+     <Setter TargetName="SelectedCheck" Property="Visibility" Value="Visible"/>
+    </Trigger>
+    <Trigger Property="IsKeyboardFocused" Value="True">
+     <Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource Accent}"/>
+     <Setter TargetName="Row" Property="BorderThickness" Value="2"/>
+     <Setter TargetName="Row" Property="Padding" Value="8,6"/>
+    </Trigger>
+   </ControlTemplate.Triggers>
+  </ControlTemplate></Setter.Value></Setter>
+ </Style>
  <Style TargetType="ComboBox">
   <Setter Property="Foreground" Value="{DynamicResource Ink}"/><Setter Property="MinHeight" Value="35"/><Setter Property="FontFamily" Value="{StaticResource BodyFont}"/>
   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ComboBox">

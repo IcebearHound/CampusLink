@@ -20,10 +20,12 @@ test("three web room members connect directly, send to one, broadcast, and survi
   const send=async (page,name,body,target)=>{
     await page.locator("#files").setInputFiles({name,mimeType:"text/plain",buffer:Buffer.from(body)});
     await page.getByRole("button",{name:"发送刚添加的文件…"}).click();
-    const d=page.getByRole("dialog",{name:"发送文件"});
-    if (target) await d.getByLabel("发送给").selectOption({label:target});
-    else await d.getByLabel("发送给").selectOption("all");
-    await d.getByRole("button",{name:"发送",exact:true}).click();
+    const d=page.getByRole("dialog",{name:"选择接收设备"});
+    const confirm=d.getByRole("button",{name:"发送",exact:true});
+    await expect(confirm).toBeDisabled();
+    await d.getByRole("radio",{name:target ?? "发给全部已直连设备",exact:true}).check();
+    await expect(confirm).toBeEnabled();
+    await confirm.click();
   };
   const accept=async (page,name,body)=>{
     const row=page.locator("#transfers li").filter({hasText:name});
@@ -59,8 +61,12 @@ test("three web room members connect directly, send to one, broadcast, and survi
       input.dispatchEvent(new Event("change",{bubbles:true}));
     });
     await host.getByRole("button",{name:"发送刚添加的文件…"}).click();
-    const d=host.getByRole("dialog",{name:"发送文件"});
-    await d.getByLabel("发送给").selectOption("all");
+    const d=host.getByRole("dialog",{name:"选择接收设备"});
+    const recipients=d.getByRole("radio");
+    await recipients.first().focus();
+    await recipients.first().press("ArrowRight");
+    await expect(recipients.nth(1)).toBeChecked();
+    await d.getByRole("radio",{name:"发给全部已直连设备",exact:true}).check();
     await d.getByRole("button",{name:"发送",exact:true}).click();
     const offered = p => p.locator("#transfers li").filter({hasText:"首项：first.bin"});
     for (const p of [first,second]) await expect(offered(p).getByRole("button",{name:"接收文件夹"})).toBeVisible({timeout:15000});
@@ -73,8 +79,16 @@ test("three web room members connect directly, send to one, broadcast, and survi
     await paused.getByRole("button",{name:"继续",exact:true}).click();
     await expect(offered(second).getByRole("button",{name:"接收文件夹"})).toBeVisible();
     await offered(second).getByRole("button",{name:"拒绝",exact:true}).click();
+    await first.locator("#files").setInputFiles({name:"不发送.txt",mimeType:"text/plain",buffer:Buffer.from("not sent")});
+    await first.getByRole("button",{name:"发送刚添加的文件…"}).click();
+    const pending=first.getByRole("dialog",{name:"选择接收设备"});
+    await pending.getByRole("radio",{name:"甲电脑",exact:true}).check();
     await host.getByRole("button",{name:"离开房间",exact:true}).click();
     for (const p of [first,second]) await expect(p.locator("#connection")).toHaveText("房间 · 1 台已直连");
+    await expect(pending.getByRole("radio",{name:"甲电脑",exact:true})).toHaveCount(0);
+    await expect(pending.getByRole("button",{name:"发送",exact:true})).toBeDisabled();
+    await expect(pending.getByRole("status")).toHaveText("所选设备已断开，请重新选择。");
+    await pending.getByRole("button",{name:"取消",exact:true}).click();
     await send(second,"房主离开后.txt","C to B still direct","乙手机");
     await accept(first,"房主离开后.txt","C to B still direct");
   } finally { await Promise.all([a,b,c].map(({context})=>context.close())); }
