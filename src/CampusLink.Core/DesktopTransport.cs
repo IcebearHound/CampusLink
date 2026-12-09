@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Net;
 using System.Threading.Channels;
 
 namespace CampusLink.Core;
@@ -14,14 +15,17 @@ public sealed class DesktopTransport
     private readonly CancellationTokenSource closed = new();
     private readonly Func<int, int> buffered;
     private readonly SendPacket send;
+    private readonly Func<(IPAddress? Local,IPAddress? Remote)>? route;
     private int id = -1;
 
     internal delegate void SendPacket(int channel, ReadOnlySpan<byte> bytes);
 
-    internal DesktopTransport(Func<int, int> buffered, SendPacket send, int generation=0, Guid? challenge=null)
+    internal DesktopTransport(Func<int, int> buffered, SendPacket send, int generation=0, Guid? challenge=null,
+        Func<(IPAddress? Local,IPAddress? Remote)>? route=null)
     {
         this.buffered = buffered;
         this.send = send;
+        this.route=route;
         Closed = closed.Token;
         Generation=generation;
         LocalChallenge=challenge ?? Guid.NewGuid();
@@ -31,10 +35,11 @@ public sealed class DesktopTransport
     public bool SupportsTextInput { get; internal set; }
     public bool SupportsRequestReceipt { get; internal set; }
     internal int Generation { get; }
-    internal DesktopTransport Next(int generation) => new(buffered,send,generation,LocalChallenge)
+    internal DesktopTransport Next(int generation) => new(buffered,send,generation,LocalChallenge,route)
     {
         LocalVideo=LocalVideo,RemoteVideo=RemoteVideo,SupportsTextInput=SupportsTextInput,
         LocalScroll=LocalScroll,RemoteScroll=RemoteScroll,
+        LocalStreaming=LocalStreaming,RemoteStreaming=RemoteStreaming,
         SupportsRequestReceipt=SupportsRequestReceipt,LocalFingerprint=LocalFingerprint,
         RemoteFingerprint=RemoteFingerprint,RemoteChallenge=RemoteChallenge
     };
@@ -42,17 +47,20 @@ public sealed class DesktopTransport
     public DesktopVideoFormats RemoteVideo { get; internal set; }
     public bool LocalScroll { get; init; }
     public bool RemoteScroll { get; internal set; }
+    public bool LocalStreaming { get; init; }
+    public bool RemoteStreaming { get; internal set; }
+    public (IPAddress? Local,IPAddress? Remote) SelectedAddresses() => Closed.IsCancellationRequested ? default : route?.Invoke() ?? default;
 
     internal byte[]? LocalFingerprint,RemoteFingerprint;
     internal Guid LocalChallenge { get; }
     internal Guid RemoteChallenge;
     public bool SupportsTrust => LocalFingerprint is not null && RemoteFingerprint is not null && RemoteChallenge!=Guid.Empty;
 
-    public byte[]? CreateTrustProof(Guid request,ECDsa key) =>
-        request!=Guid.Empty && SupportsTrust ? DesktopTrustProof.Sign(key,RemoteChallenge,request,LocalFingerprint!,RemoteFingerprint!) : null;
+    public byte[]? CreateTrustProof(Guid request,ECDsa key,bool streaming=false) =>
+        request!=Guid.Empty && SupportsTrust ? DesktopTrustProof.Sign(key,RemoteChallenge,request,LocalFingerprint!,RemoteFingerprint!,streaming) : null;
 
-    public string? VerifyTrustProof(Guid request,ReadOnlySpan<byte> proof) =>
-        request!=Guid.Empty && SupportsTrust ? DesktopTrustProof.Verify(proof,LocalChallenge,request,RemoteFingerprint!,LocalFingerprint!) : null;
+    public string? VerifyTrustProof(Guid request,ReadOnlySpan<byte> proof,bool streaming=false) =>
+        request!=Guid.Empty && SupportsTrust ? DesktopTrustProof.Verify(proof,LocalChallenge,request,RemoteFingerprint!,LocalFingerprint!,streaming) : null;
     public Task WaitReadyAsync(CancellationToken ct) => ready.Task.WaitAsync(TimeSpan.FromSeconds(8), ct);
     public IAsyncEnumerable<byte[]> ReadAsync(CancellationToken ct) => inbox.Reader.ReadAllAsync(ct);
     public int BufferedBytes => ready.Task.IsCompletedSuccessfully && !Closed.IsCancellationRequested &&
