@@ -28,13 +28,13 @@ internal sealed partial class RemoteDesktop : IDisposable
     }
 
     private enum Phase { Requesting, Approval, Viewing, Hosting }
-    private sealed class Session(Peer peer, Guid id, Phase phase)
+    private sealed class Session(Peer peer, Guid id, Phase phase, long started)
     {
         public readonly Peer Peer = peer;
         public readonly Guid Id = id;
         public readonly CancellationTokenSource Life = CancellationTokenSource.CreateLinkedTokenSource(peer.Wire.Closed);
-        public readonly long Started = Stopwatch.GetTimestamp();
-        public long LastHeard = Stopwatch.GetTimestamp();
+        public readonly long Started = started;
+        public long LastHeard = started;
         public volatile Phase Phase = phase;
         public Window? Window;
         public DesktopViewer? Viewer;
@@ -53,6 +53,7 @@ internal sealed partial class RemoteDesktop : IDisposable
     }
 
     private readonly Window main;
+    private readonly TimeProvider clock;
     private MainWindow? WorkspaceOwner => main as MainWindow;
     private readonly Action<string> notify;
     private readonly Func<KnownDevice,bool>? allowAutomatic;
@@ -62,11 +63,13 @@ internal sealed partial class RemoteDesktop : IDisposable
     internal DesktopViewer? Viewer => session?.Viewer;
     private bool disposed;
     private static readonly TimeSpan ConsentTime = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan SilenceTime = TimeSpan.FromSeconds(6);
     private const int StopHotkey = 0x3a19;
 
-    internal RemoteDesktop(Window main,Action<string> notify,DesktopTrustedDevices? trusted=null,Func<KnownDevice,bool>? allowAutomatic=null)
+    internal RemoteDesktop(Window main,Action<string> notify,DesktopTrustedDevices? trusted=null,Func<KnownDevice,bool>? allowAutomatic=null,TimeProvider? clock=null)
     {
         this.main = main;
+        this.clock = clock ?? TimeProvider.System;
         this.notify = notify;
         Trusted=trusted;
         this.allowAutomatic=allowAutomatic;
@@ -84,7 +87,7 @@ internal sealed partial class RemoteDesktop : IDisposable
 
     internal void Request(Peer peer)
     {
-        if (session is { } current)
+        if (session is { } current && !EndIfExpired(current))
         {
             if (current.Window is { } window) { if (window.WindowState == WindowState.Minimized) window.WindowState=WindowState.Normal; window.Activate(); }
             notify("请先结束当前的远程桌面会话。");
@@ -92,7 +95,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         }
         if (peer.Wire.Closed.IsCancellationRequested) { notify("远程桌面通道已断开，请重新配对。"); return; }
         peer.WakeOffered=null;
-        var s=session=new(peer,Guid.NewGuid(),Phase.Requesting);
+        var s=session=new(peer,Guid.NewGuid(),Phase.Requesting,clock.GetTimestamp());
         var viewer=new DesktopViewer(peer.Name,input=>SendInput(s,input),text=>SendText(s,text),()=>End(s),
             folder=>RequestWorkspace(s,folder),path=>RequestFile(s,path),enabled=>SetClipboard(s,enabled));
         s.Window=s.Viewer=viewer;
@@ -131,31 +134,34 @@ internal sealed partial class RemoteDesktop : IDisposable
             using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
             while (await timer.WaitForNextTickAsync(ct))
             {
-                if (session!=s) return;
-                if (s.Phase is Phase.Approval or Phase.Requesting)
+                if (session!=s || EndIfExpired(s)) return;
+                if (s.Phase is Phase.Approval or Phase.Requesting || s.Peer.Wire.BufferedBytes >= 384 * 1024) continue;
+                if (Send(s,DesktopMessage.Pulse) && s.Phase==Phase.Viewing)
                 {
-                    if (Stopwatch.GetElapsedTime(s.Started) >= ConsentTime)
-                    { End(s,"远程桌面请求已超时。"); return; }
-                }
-                else
-                {
-                    if (Stopwatch.GetElapsedTime(Interlocked.Read(ref s.LastHeard)) > TimeSpan.FromSeconds(6))
-                    { End(s,"远程桌面连接超时，已结束。"); return; }
-                    if (s.Peer.Wire.BufferedBytes < 384 * 1024)
-                    {
-                        Send(s,DesktopMessage.Pulse);
-                        if (s.Phase==Phase.Viewing)
-                        {
-                            s.LastProbe=Stopwatch.GetTimestamp();
-                            var probe=new byte[8];
-                            BinaryPrimitives.WriteInt64LittleEndian(probe,s.LastProbe);
-                            TrySend(s.Peer,s.Id,DesktopMessage.Probe,probe);
-                        }
-                    }
+                    s.LastProbe=Stopwatch.GetTimestamp();
+                    var probe=new byte[8];
+                    BinaryPrimitives.WriteInt64LittleEndian(probe,s.LastProbe);
+                    TrySend(s.Peer,s.Id,DesktopMessage.Probe,probe);
                 }
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+    }
+
+    // A retry or incoming request can run before the watchdog's next dispatcher tick.
+    private bool EndIfExpired(Session s)
+    {
+        if (s.Peer.Wire.Closed.IsCancellationRequested)
+            End(s,"设备连接已断开，远程桌面已结束。",send:false);
+        else if (s.Phase is Phase.Approval or Phase.Requesting)
+        {
+            if (clock.GetElapsedTime(s.Started)<ConsentTime) return false;
+            End(s,"远程桌面请求已超时。");
+        }
+        else if (clock.GetElapsedTime(Interlocked.Read(ref s.LastHeard))>SilenceTime)
+            End(s,"远程桌面连接超时（超过 6 秒未收到对方响应），已结束。");
+        else return false;
+        return true;
     }
 
     private async Task ReadAsync(Peer peer)
@@ -182,12 +188,12 @@ internal sealed partial class RemoteDesktop : IDisposable
                     if (kind==DesktopMessage.Pulse)
                     {
                         if (body.IsEmpty && s.Phase is Phase.Hosting or Phase.Viewing)
-                            Interlocked.Exchange(ref s.LastHeard,Stopwatch.GetTimestamp());
+                            Interlocked.Exchange(ref s.LastHeard,clock.GetTimestamp());
                     }
                     else if (kind==DesktopMessage.Presented && body.Length==4 && s.Phase==Phase.Hosting)
                     {
                         s.Stream?.Presented(BinaryPrimitives.ReadInt32LittleEndian(body.Span));
-                        Interlocked.Exchange(ref s.LastHeard,Stopwatch.GetTimestamp());
+                        Interlocked.Exchange(ref s.LastHeard,clock.GetTimestamp());
                     }
                     else if (kind==DesktopMessage.VideoFallback && s.Phase==Phase.Hosting && body.Length==1 &&
                         body.Span[0] is (byte)DesktopVideoFormats.H264 or (byte)DesktopVideoFormats.Av1)
@@ -273,7 +279,7 @@ internal sealed partial class RemoteDesktop : IDisposable
                 BitmapSource bgr=decoded.Format==PixelFormats.Bgr32 ? decoded : new FormatConvertedBitmap(decoded,PixelFormats.Bgr32,null,0);
                 bgr.CopyPixels(pixels,region.RegionWidth*4,0);
             }
-            Interlocked.Exchange(ref s.LastHeard,Stopwatch.GetTimestamp());
+            Interlocked.Exchange(ref s.LastHeard,clock.GetTimestamp());
             bool drawn=await main.Dispatcher.InvokeAsync(() =>
             {
                 if (session!=s || s.Peer.Wire.Closed.IsCancellationRequested || s.Viewer is null) return false;
@@ -304,7 +310,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         if (kind==DesktopMessage.Accept && s.Phase==Phase.Requesting && body.Length==1 && body.Span[0]<=1)
         {
             s.Control=body.Span[0]==1;
-            Interlocked.Exchange(ref s.LastHeard,Stopwatch.GetTimestamp());
+            Interlocked.Exchange(ref s.LastHeard,clock.GetTimestamp());
             s.Phase=Phase.Viewing;
             s.Clipboard=s.Peer.Clipboard is not null;
             if (s.Clipboard) SetClipboardSession(s,true);
@@ -325,11 +331,12 @@ internal sealed partial class RemoteDesktop : IDisposable
     {
         if (disposed || peer.Wire.Closed.IsCancellationRequested) return;
         if (session is { Peer: var existing,Id: var activeId } && existing==peer && activeId==id) return;
-        if (session is not null || (peer.LastRequest!=0 && Stopwatch.GetElapsedTime(peer.LastRequest)<TimeSpan.FromSeconds(8)))
+        if ((session is { } current && !EndIfExpired(current)) ||
+            (peer.LastRequest!=0 && Stopwatch.GetElapsedTime(peer.LastRequest)<TimeSpan.FromSeconds(8)))
         { TrySend(peer,id,DesktopMessage.Decline); return; }
         peer.LastRequest=Stopwatch.GetTimestamp();
         if (!DesktopInputTarget.IsInteractiveDesktop()) { TrySend(peer,id,DesktopMessage.Decline); return; }
-        var s=session=new(peer,id,Phase.Approval) { VerifiedKey=key };
+        var s=session=new(peer,id,Phase.Approval,clock.GetTimestamp()) { VerifiedKey=key };
         var monitors=Forms.Screen.AllScreens;
         DesktopGrant? grant=null;
         Forms.Screen? automaticScreen=null;
@@ -457,7 +464,7 @@ internal sealed partial class RemoteDesktop : IDisposable
 
         s.Stream=new DesktopStream(s.Peer.Wire.RemoteVideo);
         s.Control=allow;
-        Interlocked.Exchange(ref s.LastHeard,Stopwatch.GetTimestamp());
+        Interlocked.Exchange(ref s.LastHeard,clock.GetTimestamp());
         s.Phase=Phase.Hosting;
         // Throttle repeated unanswered or rejected prompts, not a new request after sharing.
         s.Peer.LastRequest=0;

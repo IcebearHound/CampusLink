@@ -20,3 +20,5 @@ jobs:
       - run: ./scripts/get-libdatachannel.ps1
       - run: dotnet build CampusLink.sln -c Release
       - run: dotnet run --project tests/CampusLink.Smoke -c Release --no-build
+      - name: Check that expired remote desktop sessions can be retried
+        run: dotnet run --project tests/CampusLink.DesktopProbe -c Release --no-build -- --desktop-timeout-retry
