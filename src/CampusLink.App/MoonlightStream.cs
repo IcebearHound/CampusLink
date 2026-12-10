@@ -88,6 +88,8 @@ internal readonly record struct SunshineTarget(string Host,int Port)
 
 internal enum MoonlightQuality { Stable, Sharp, Smooth, ClientSettings, Adaptive }
 
+internal readonly record struct MoonlightDisplay(PixelSize Size,uint RefreshHz);
+
 internal static class MoonlightStream
 {
     internal const string DesktopAppName="Desktop";
@@ -140,13 +142,28 @@ internal static class MoonlightStream
     internal static ProcessStartInfo OpenClient(string executable) =>
         new(executable) { UseShellExecute=false,WorkingDirectory=Path.GetDirectoryName(executable)! };
 
-    internal static PixelSize DisplaySize(Window? window)
+    internal static MoonlightDisplay DisplayMode(Window? window)
     {
         if (window is null) return default;
         var handle=new WindowInteropHelper(window).Handle;
+        if (handle==IntPtr.Zero) return default;
         // The per-monitor-DPI-aware app gets physical pixels from the screen, unlike WPF window sizes.
-        return handle==IntPtr.Zero ? default : Forms.Screen.FromHandle(handle).Bounds.Size;
+        var screen=Forms.Screen.FromHandle(handle);
+        var mode=new DisplaySettings { Size=(ushort)Marshal.SizeOf<DisplaySettings>() };
+        uint refresh=EnumDisplaySettings(screen.DeviceName,-1,ref mode) ? mode.Frequency : 0; // ENUM_CURRENT_SETTINGS
+        return new(screen.Bounds.Size,refresh);
     }
+
+    // Only the dmSize and dmDisplayFrequency fields of the native DEVMODEW are needed.
+    [StructLayout(LayoutKind.Explicit,Size=220)]
+    private struct DisplaySettings
+    {
+        [FieldOffset(68)] public ushort Size;
+        [FieldOffset(184)] public uint Frequency;
+    }
+
+    [DllImport("user32.dll",EntryPoint="EnumDisplaySettingsW",CharSet=CharSet.Unicode,ExactSpelling=true)]
+    private static extern bool EnumDisplaySettings(string device,int index,ref DisplaySettings mode);
 
     private static string? AutomaticResolution(PixelSize display)
     {
@@ -160,7 +177,7 @@ internal static class MoonlightStream
     }
 
     internal static ProcessStartInfo Command(string executable,string address,bool pair,MoonlightQuality quality,bool statistics,
-        PixelSize displaySize=default)
+        MoonlightDisplay display=default,int? adaptiveFps=null)
     {
         var start=OpenClient(executable);
         start.ArgumentList.Add(pair ? "pair" : "stream");
@@ -177,11 +194,17 @@ internal static class MoonlightStream
             if (settings.Length>0)
                 foreach (string setting in new[] { "--video-codec","auto","--video-decoder","hardware",
                     "--vsync","--frame-pacing","--no-hdr","--no-yuv444" }) start.ArgumentList.Add(setting);
-            else if (quality==MoonlightQuality.Adaptive && AutomaticResolution(displaySize) is { } resolution)
+            else if (quality==MoonlightQuality.Adaptive)
             {
-                // V+ recalculates the recommended bitrate for --resolution when no bitrate is forced.
-                start.ArgumentList.Add("--resolution");
-                start.ArgumentList.Add(resolution);
+                // V+ recalculates the bitrate recommendation for these dimensions and FPS.
+                if (AutomaticResolution(display.Size) is { } resolution)
+                {
+                    start.ArgumentList.Add("--resolution");
+                    start.ArgumentList.Add(resolution);
+                }
+                int fps=adaptiveFps ?? MoonlightFrameRate.Initial(display.RefreshHz);
+                start.ArgumentList.Add("--fps");
+                start.ArgumentList.Add(fps.ToString(CultureInfo.InvariantCulture));
             }
             start.ArgumentList.Add("--absolute-mouse");
             start.ArgumentList.Add("--no-quit-after");

@@ -58,7 +58,7 @@ internal sealed class MoonlightWindow
         example.Margin=new(0,4,0,6);
         form.Children.Add(example);
         Field("串流画质",quality);
-        modeHint=Label("连接时按本机屏幕选择分辨率（最高 4K），串流中随网络调节码率。需要 Foundation Sunshine 和 Moonlight V+。",true);
+        modeHint=Label("连接时按本机屏幕选择分辨率（最高 4K）和目标帧率，串流中随网络调节码率。需要 Foundation Sunshine 和 Moonlight V+。",true);
         modeHint.Margin=new(0,4,0,0);
         form.Children.Add(modeHint);
         form.Children.Add(statistics);
@@ -277,8 +277,8 @@ internal sealed class MoonlightWindow
             }
             await target.CheckControlPortAsync(ip,timeout.Token);
             if (closing.IsCancellationRequested) return;
-            using var launched=Process.Start(MoonlightStream.Command(path,target.MoonlightAddress(ip),pair,preset,overlay,
-                MoonlightStream.DisplaySize(Window)));
+            var display=!pair && Adaptive ? MoonlightStream.DisplayMode(Window) : default;
+            using var launched=Process.Start(MoonlightStream.Command(path,target.MoonlightAddress(ip),pair,preset,overlay,display));
             string result=pair ? "请在 Sunshine 管理页输入 Moonlight 显示的 PIN；成功后回来开始串流。" :
                 preset==MoonlightQuality.Adaptive ? "已打开 Moonlight V+。实际分辨率和码率可在串流统计中查看。" :
                 "已打开 Moonlight。连接进度、画质统计和错误将显示在 Moonlight 中。";

@@ -193,6 +193,7 @@ internal static partial class Program
 
             var id=Guid.NewGuid();
             DesktopProtocol.Send(peer,DesktopMessage.Request,id);
+            Verify(await Next(),id,DesktopMessage.RequestReceived);
             var consent=await WaitWindow("远程协助请求",token);
             var checkbox=Elements<CheckBox>(consent).Single(b=>((string)b.Content).StartsWith("同时",StringComparison.Ordinal));
             if (checkbox.IsChecked==true) throw new IOException("Keyboard/mouse permission was enabled by default.");
@@ -229,12 +230,25 @@ internal static partial class Program
                 throw new IOException("The sharing status is not inset from the upper-right work area.");
             InvokeButton(sharing,"收起为小图标");
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            double dockedRight=SystemParameters.WorkArea.Right;
             if (Math.Abs(sharing.ActualWidth-44)>1 || Math.Abs(sharing.ActualHeight-44)>1 ||
-                Math.Abs(sharing.Left+sharing.ActualWidth-right)>1 || Math.Abs(sharing.Top-top)>1 ||
+                Math.Abs(sharing.Left+sharing.ActualWidth-dockedRight)>1 || Math.Abs(sharing.Top-top)>1 ||
                 sharing.WindowState!=WindowState.Normal || !sharing.ShowInTaskbar || !sharing.Topmost ||
                 new WindowInteropHelper(sharing).Handle!=sharingHandle)
-                throw new IOException($"The sharing icon did not stay visible in place: {sharing.ActualWidth} × {sharing.ActualHeight}, at {sharing.Left}, {sharing.Top} (desired width {sharing.Width}).");
-            CheckSharingHit(sharing,FindNamedButton(sharing,"正在共享屏幕，展开共享提示"));
+                throw new IOException($"The sharing icon did not dock to the nearest edge: {sharing.ActualWidth} × {sharing.ActualHeight}, at {sharing.Left}, {sharing.Top}.");
+            var secondary=new Rect(-1600,20,1600,860);
+            if (RemoteDesktop.SharingPosition(new(-1596,250,44,44),secondary,true)!=new Point(-1600,250) ||
+                RemoteDesktop.SharingPosition(new(-54,250,44,44),secondary,true)!=new Point(-44,250) ||
+                RemoteDesktop.SharingPosition(new(-800,26,44,44),secondary,true)!=new Point(-800,20) ||
+                RemoteDesktop.SharingPosition(new(-800,830,44,44),secondary,true)!=new Point(-800,836) ||
+                RemoteDesktop.SharingPosition(new(-1780,250,232,44),secondary,false)!=new Point(-1600,250))
+                throw new IOException("The compact sharing window must dock to any edge and expand inside the same monitor.");
+            const string expandSharing="正在共享屏幕 · 仅观看，展开共享提示";
+            var compactIcon=FindNamedButton(sharing,expandSharing);
+            CheckSharingHit(sharing,compactIcon);
+            if (statusOnly) await DragSharingIcon(sharing,compactIcon,token);
+            double expandedLeft=Math.Max(SystemParameters.WorkArea.Left,sharing.Left+sharing.ActualWidth-fullWidth);
+            double expandedTop=sharing.Top;
             if (preview is not null) await SaveWindow(sharing,Path.ChangeExtension(preview,".sharing-icon.png"));
             var animation=((Grid)fixture.Content).Children.OfType<Border>().Last();
             int samples=0;
@@ -295,11 +309,11 @@ internal static partial class Program
                 }
             }
             finally { CompositionTarget.Rendering-=tick; }
-            InvokeButton(sharing,"正在共享屏幕，展开共享提示");
+            InvokeButton(sharing,expandSharing);
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
-            if (Math.Abs(sharing.ActualWidth-fullWidth)>1 || Math.Abs(sharing.Left+sharing.ActualWidth-right)>1 ||
-                Math.Abs(sharing.Top-top)>1)
-                throw new IOException($"The sharing panel did not restore its position and stop action: {sharing.ActualWidth} × {sharing.ActualHeight} at {sharing.Left}, {sharing.Top}, expected {fullWidth} wide and right edge {right}.");
+            if (Math.Abs(sharing.ActualWidth-fullWidth)>1 || Math.Abs(sharing.Left-expandedLeft)>1 ||
+                Math.Abs(sharing.Top-expandedTop)>1)
+                throw new IOException($"The sharing panel did not expand at its docked position: {sharing.ActualWidth} × {sharing.ActualHeight} at {sharing.Left}, {sharing.Top}.");
             InvokeButton(sharing,"最小化到任务栏");
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             if (sharing.WindowState!=WindowState.Minimized)
@@ -328,17 +342,19 @@ internal static partial class Program
                 var message=await Next();
                 if (DesktopProtocol.TryRead(message,out var m,out var s) && m==DesktopMessage.End && s==id) break;
             }
-            Console.WriteLine("PASS one-line sharing strip, icon hit testing, collapse with live capture, expand, minimize and stop");
+            Console.WriteLine("PASS sharing strip, compact docking, expand, minimize and stop"+(statusOnly ? ", including mouse drag" : ""));
 
             if (statusOnly)
             {
                 var retry=Guid.NewGuid();
                 DesktopProtocol.Send(peer,DesktopMessage.Request,retry);
+                Verify(await Next(),retry,DesktopMessage.RequestReceived);
                 var nextConsent=await WaitWindow("远程协助请求",token);
                 CloseFromChrome(nextConsent);
                 // The consent form is not a passive indicator: × must still decline the request.
                 Verify(await Next(),retry,DesktopMessage.Decline);
                 Console.WriteLine("PASS immediate retry on the same connection shows a fresh consent prompt; consent × declines");
+                return;
             }
 
             async Task<DesktopFrame> ReadFrame()
@@ -663,6 +679,41 @@ internal static partial class Program
         var hit=SendMessage(new WindowInteropHelper(window).Handle,0x84,0,screenPoint); // WM_NCHITTEST / HTCLIENT
         if (hit!=1)
             throw new IOException($"Window chrome intercepted clicks on {AutomationProperties.GetName(button)} at {center} (hit {hit}).");
+    }
+
+    private static async Task DragSharingIcon(Window window,Button icon,CancellationToken token)
+    {
+        window.Activate();
+        var hwnd=new WindowInteropHelper(window).Handle;
+        var area=System.Windows.Forms.Screen.FromHandle(hwnd).WorkingArea;
+        var start=icon.PointToScreen(new Point(icon.ActualWidth/2,icon.ActualHeight/2));
+        var end=new Point(area.Left+24,area.Top+area.Height/2);
+        if (!ReadGroupProbeCursor(out var saved)) throw new IOException("Cannot read the probe cursor.");
+        await Task.Run(async ()=>
+        {
+            try
+            {
+                SetGroupProbeCursor((int)start.X,(int)start.Y);
+                await Task.Delay(60,token);
+                GroupProbeMouse(0x0002,0,0,0,0);
+                for (int step=1;step<=12;step++)
+                {
+                    await Task.Delay(35,token);
+                    var point=start+(end-start)*(step/12d);
+                    SetGroupProbeCursor((int)point.X,(int)point.Y);
+                }
+            }
+            finally
+            {
+                GroupProbeMouse(0x0004,0,0,0,0);
+                await Task.Delay(80);
+                SetGroupProbeCursor(saved.X,saved.Y);
+            }
+        },token);
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        if (!icon.IsVisible || Math.Abs(window.Left-SystemParameters.WorkArea.Left)>1 ||
+            window.Top<SystemParameters.WorkArea.Top+SystemParameters.WorkArea.Height/3)
+            throw new IOException($"The compact sharing icon did not drag and dock without expanding: {window.Left}, {window.Top}.");
     }
 
     private static async Task MinimizeFromClose(Window window)

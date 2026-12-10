@@ -226,6 +226,13 @@ internal static class StreamingDesktopProbe
             Check(!stopped && buttons[2].IsVisible,"Cancelling close must keep the stream and its controls.");
             await ConfirmCloseAsync(true);
             Check(stopped,"Confirming close must end the CampusLink session.");
+            var state=viewer.CaptureView();
+            stopped=false;
+            Check(state.Fullscreen && state.Placement.Length>0 && viewer.RequestStreamClose(),
+                "A tier change must save the viewer layout and request a graceful close of the actual stream.");
+            viewer.Dismiss();
+            await fixture.Process.WaitForExitAsync(token);
+            Check(!stopped,"Dismissing the viewer during a tier change must keep the CampusLink session alive.");
 
             void Press(string name) => hud.Menu.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,name))
                 .RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));

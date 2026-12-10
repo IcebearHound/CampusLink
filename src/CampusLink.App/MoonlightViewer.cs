@@ -23,10 +23,11 @@ internal sealed partial class MoonlightViewer : Window
     private DesktopDisplayPower? power;
     private WindowPlacement placement;
     private int originalStyle;
-    private bool fullscreen, focused, closed;
+    private bool fullscreen, focused, closed, dismissed;
 
     internal MoonlightViewer(nint stream,string title,bool clipboard,Action<bool> syncClipboard,
-        Action<bool> focusChanged,Action stop,Action displayOff,WindowState initialState=WindowState.Normal)
+        Action<bool> focusChanged,Action stop,Action displayOff,WindowState initialState=WindowState.Normal,
+        ViewState? priorView=null,bool clipboardEnabled=true)
     {
         this.stream=stream;
         this.focusChanged=focusChanged;
@@ -42,25 +43,29 @@ internal sealed partial class MoonlightViewer : Window
         new WindowInteropHelper(this).Owner=stream;
         _=SetWindowText(stream,title);
         EnsureWindowedFrame();
-        if (initialState==WindowState.Maximized) _=ShowWindow(stream,3); // SW_MAXIMIZE
+        if (priorView is { } prior && prior.Placement.Length!=0) _=SetWindowPlacement(stream,prior.Placement);
+        else if (initialState==WindowState.Maximized) _=ShowWindow(stream,3); // SW_MAXIMIZE
         else if (initialState==WindowState.Minimized) MinimizeStream();
         hud.Text="已连接 · 等待画面…";
+        hud.More.ToolTip="远程桌面设置 · Ctrl+Alt+Shift+S 切换实时串流统计";
         UpdateLink(default);
         hud.ShowSignal();
         if (clipboard)
         {
-            bool enabled=true;
+            bool enabled=clipboardEnabled;
             MenuItem item=null!;
-            item=hud.Action("暂停剪贴板同步","clipboard",()=>
+            string Label()=>enabled ? "暂停剪贴板同步" : "恢复剪贴板同步";
+            item=hud.Action(Label(),"clipboard",()=>
             {
                 enabled=!enabled;
                 syncClipboard(enabled);
-                item.Header=enabled ? "暂停剪贴板同步" : "恢复剪贴板同步";
+                item.Header=Label();
             });
         }
         full=hud.Action("全屏","maximize",ToggleFullscreen);
         full.InputGestureText="F11";
         hud.Action("最小化","minimize",MinimizeStream);
+        hud.MonitorVisible=priorView?.MonitorVisible ?? true;
         hud.AddMonitorAction(initiallyVisible:true);
         hud.Menu.Items.Add(new Separator());
         hud.Action("结束会话","close",stop);
@@ -89,9 +94,10 @@ internal sealed partial class MoonlightViewer : Window
             keys.Dispose();
             power?.Dispose();
             if (focused) focusChanged(false);
-            _=Dispatcher.InvokeAsync(stop);
+            if (!dismissed) _=Dispatcher.InvokeAsync(stop);
         };
         Show();
+        if (priorView is { Fullscreen:true }) ToggleFullscreen();
         TrackWindow();
         keys.TryInstall();
         tracking.Start();
@@ -132,8 +138,22 @@ internal sealed partial class MoonlightViewer : Window
 
     internal void Dismiss()
     {
-        if (!closed) Close();
+        if (closed) return;
+        dismissed=true;
+        Close();
     }
+
+    internal bool CanChangeRate => !closed && focused && !hud.Menu.IsOpen &&
+        (IsActive || GetForegroundWindow()==stream);
+
+    internal ViewState CaptureView()
+    {
+        if (fullscreen) return new(placement,true,hud.MonitorVisible);
+        WindowPlacement state=new() { Length=Marshal.SizeOf<WindowPlacement>() };
+        return new(GetWindowPlacement(stream,ref state) ? state : default,false,hud.MonitorVisible);
+    }
+
+    internal bool RequestStreamClose() => PostMessage(stream,0x0010,0,0); // WM_CLOSE
 
     private void MinimizeStream() => ShowWindow(stream,6); // SW_MINIMIZE
 
@@ -220,16 +240,17 @@ internal sealed partial class MoonlightViewer : Window
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    private readonly record struct NativeRect(int Left,int Top,int Right,int Bottom);
+    internal readonly record struct NativeRect(int Left,int Top,int Right,int Bottom);
     [StructLayout(LayoutKind.Sequential)]
-    private struct NativePoint { public int X,Y; }
+    internal struct NativePoint { public int X,Y; }
     [StructLayout(LayoutKind.Sequential)]
-    private struct WindowPlacement
+    internal struct WindowPlacement
     {
         public int Length,Flags,ShowCommand;
         public NativePoint Min,Max;
         public NativeRect Restore;
     }
+    internal readonly record struct ViewState(WindowPlacement Placement,bool Fullscreen,bool MonitorVisible);
 
     private delegate bool WindowEnumerator(nint hwnd,nint data);
     [DllImport("user32.dll")] private static extern bool EnumWindows(WindowEnumerator callback,nint data);
@@ -250,4 +271,5 @@ internal sealed partial class MoonlightViewer : Window
     [DllImport("user32.dll")] private static extern bool GetWindowPlacement(nint hwnd,ref WindowPlacement placement);
     [DllImport("user32.dll")] private static extern bool SetWindowPlacement(nint hwnd,in WindowPlacement placement);
     [DllImport("user32.dll")] private static extern bool SetWindowPos(nint hwnd,nint after,int x,int y,int width,int height,uint flags);
+    [DllImport("user32.dll",EntryPoint="PostMessageW")] private static extern bool PostMessage(nint hwnd,uint message,nint wParam,nint lParam);
 }

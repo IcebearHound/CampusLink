@@ -733,10 +733,26 @@ internal sealed partial class RemoteDesktop : IDisposable
             BorderThickness=new(1),Child=body };
         panel.SetResourceReference(Border.BackgroundProperty,"Panel");
         panel.SetResourceReference(Border.BorderBrushProperty,"Line");
-        var icon=new Button { Width=iconSize,Height=iconSize,Padding=new(0),ToolTip=status+" · 点击展开" };
+        var icon=new Button { Width=iconSize,Height=iconSize,Padding=new(0),ToolTip=status+" · 点击展开，拖动移动" };
         icon.SetResourceReference(FrameworkElement.StyleProperty,"Primary");
         Glyph.SetIcon(icon,s.App ? "window" : "monitor");
         AutomationProperties.SetName(icon,status+"，展开共享提示");
+        Point? dragOrigin=null;
+        icon.PreviewMouseLeftButtonDown+=(_,e)=>dragOrigin=e.GetPosition(icon);
+        icon.PreviewMouseLeftButtonUp+=(_,_)=>dragOrigin=null;
+        icon.LostMouseCapture+=(_,_)=>dragOrigin=null;
+        icon.PreviewMouseMove+=(_,e)=>
+        {
+            if (dragOrigin is not { } start || e.LeftButton!=MouseButtonState.Pressed) return;
+            var delta=e.GetPosition(icon)-start;
+            if (Math.Abs(delta.X)<SystemParameters.MinimumHorizontalDragDistance &&
+                Math.Abs(delta.Y)<SystemParameters.MinimumVerticalDragDistance) return;
+            e.Handled=true;
+            dragOrigin=null;
+            icon.ReleaseMouseCapture();
+            window.DragMove();
+            PlaceStatus(iconSize,window.Left,snap:true);
+        };
         // Use the same window (and HWND) so the stop shortcut and taskbar entry stay registered.
         collapse.Click+=(_,_)=>ShowStatus(compact:true);
         icon.Click+=(_,_)=>ShowStatus(compact:false);
@@ -746,8 +762,21 @@ internal sealed partial class RemoteDesktop : IDisposable
             double right=window.Left+(compact ? panelWidth : iconSize);
             window.SetResourceReference(Control.BackgroundProperty,compact ? "Accent" : "Line");
             window.Content=compact ? icon : panel;
-            window.Left=right-width;
+            PlaceStatus(width,right-width,snap:compact);
             (compact ? icon : collapse).Focus();
+        }
+        void PlaceStatus(double width,double left,bool snap)
+        {
+            var area=SystemParameters.WorkArea;
+            if (PresentationSource.FromVisual(window) is HwndSource { CompositionTarget: { } target } source)
+            {
+                var work=Forms.Screen.FromHandle(source.Handle).WorkingArea;
+                var transform=target.TransformFromDevice;
+                area=new(transform.Transform(new Point(work.Left,work.Top)),transform.Transform(new Point(work.Right,work.Bottom)));
+            }
+            var position=SharingPosition(new Rect(left,window.Top,width,iconSize),area,snap);
+            window.Left=position.X;
+            window.Top=position.Y;
         }
         window.SetResourceReference(Control.BackgroundProperty,"Line");
         window.ClearValue(FrameworkElement.WidthProperty);
@@ -756,6 +785,19 @@ internal sealed partial class RemoteDesktop : IDisposable
         window.Show();  // Remains available from the taskbar, even if the main window is hidden.
 
         return true;
+    }
+
+    internal static Point SharingPosition(Rect window,Rect workArea,bool snap)
+    {
+        double maxX=Math.Max(workArea.Left,workArea.Right-window.Width);
+        double maxY=Math.Max(workArea.Top,workArea.Bottom-window.Height);
+        double x=Math.Clamp(window.Left,workArea.Left,maxX), y=Math.Clamp(window.Top,workArea.Top,maxY);
+        if (!snap) return new(x,y);
+
+        double left=x-workArea.Left, right=maxX-x, top=y-workArea.Top, bottom=maxY-y;
+        if (Math.Min(left,right)<=Math.Min(top,bottom))
+            return new(left<=right ? workArea.Left : maxX,y);
+        return new(x,top<=bottom ? workArea.Top : maxY);
     }
 
     private static Button StatusButton(string label,string? glyph=null)

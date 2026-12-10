@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -126,8 +127,8 @@ internal static class MoonlightProbe
 
         string path=Path.Combine(Path.GetTempPath(),"Moonlight Fixture","Moonlight.exe");
         string target=loopback.MoonlightAddress(resolved!);
-        var displaySize=new System.Drawing.Size(2560,1600);
-        var pair=MoonlightStream.Command(path,target,true,MoonlightQuality.Adaptive,true,displaySize);
+        var display=new MoonlightDisplay(new(2560,1600),165);
+        var pair=MoonlightStream.Command(path,target,true,MoonlightQuality.Adaptive,true,display);
         Check(!pair.UseShellExecute && pair.FileName==path && pair.WorkingDirectory==Path.GetDirectoryName(path) &&
             pair.ArgumentList.SequenceEqual(new[] { "pair",$"[::1]:{ep.Port}" }),"Pair command altered its executable or target");
         foreach (var (preset,resolution,fps,bitrate) in new[]
@@ -136,17 +137,17 @@ internal static class MoonlightProbe
             (MoonlightQuality.Smooth,"--1440","120","50000")
         })
         {
-            var info=MoonlightStream.Command(path,target,false,preset,true,displaySize);
+            var info=MoonlightStream.Command(path,target,false,preset,true,display);
             Check(info.ArgumentList.SequenceEqual(new[] { "stream",resolution,"--fps",fps,"--bitrate",bitrate,
                 "--video-codec","auto","--video-decoder","hardware","--vsync","--frame-pacing","--no-hdr","--no-yuv444",
                 "--absolute-mouse","--no-quit-after","--performance-overlay",target,"Desktop" }),$"Incorrect {preset} arguments");
         }
-        Check(MoonlightStream.Command(path,target,false,MoonlightQuality.ClientSettings,false,displaySize).ArgumentList.SequenceEqual(
+        Check(MoonlightStream.Command(path,target,false,MoonlightQuality.ClientSettings,false,display).ArgumentList.SequenceEqual(
             new[] { "stream","--absolute-mouse","--no-quit-after","--no-performance-overlay",target,"Desktop" }),
             "Custom mode overrode Moonlight's video settings.");
         Check(MoonlightStream.Command(path,target,false,MoonlightQuality.Adaptive,true).ArgumentList.SequenceEqual(
-            new[] { "stream","--absolute-mouse","--no-quit-after","--performance-overlay",target,"Desktop" }),
-            "Adaptive mode must use Moonlight's settings if no display size is available.");
+            new[] { "stream","--fps","60","--absolute-mouse","--no-quit-after","--performance-overlay",target,"Desktop" }),
+            "Adaptive mode must use a 60 FPS tier and preserve Moonlight's resolution if no display mode is available.");
         foreach (var (width,height,resolution) in new[]
         {
             (1920,1080,"1920x1080"),(2560,1600,"2560x1600"),(3440,1440,"3440x1440"),
@@ -154,14 +155,31 @@ internal static class MoonlightProbe
             (1365,767,"1364x766")
         })
         {
-            var command=MoonlightStream.Command(path,target,false,MoonlightQuality.Adaptive,true,new(width,height));
-            Check(command.ArgumentList.SequenceEqual(new[] { "stream","--resolution",resolution,
+            var command=MoonlightStream.Command(path,target,false,MoonlightQuality.Adaptive,true,new(new(width,height),0));
+            Check(command.ArgumentList.SequenceEqual(new[] { "stream","--resolution",resolution,"--fps","60",
                 "--absolute-mouse","--no-quit-after","--performance-overlay",target,"Desktop" }),
                 $"Automatic settings for {width}x{height} did not match the display or overrode bitrate.");
         }
+        foreach (var (refresh,fps) in new[] {
+            (1u,"60"),(24u,"30"),(48u,"30"),(59u,"60"),(75u,"60"),(100u,"90"),(119u,"120"),
+            (144u,"144"),(150u,"150"),(165u,"165"),(180u,"180"),(240u,"240"),(500u,"240")
+        })
+        {
+            var command=MoonlightStream.Command(path,target,false,MoonlightQuality.Adaptive,true,display with { RefreshHz=refresh });
+            Check(command.ArgumentList.SequenceEqual(new[] { "stream","--resolution","2560x1600","--fps",fps,
+                "--absolute-mouse","--no-quit-after","--performance-overlay",target,"Desktop" }),
+                $"Automatic frame rate for {refresh} Hz did not match the display or overrode bitrate.");
+        }
+        Check(MoonlightStream.Command(path,target,false,MoonlightQuality.Adaptive,true,display,adaptiveFps:150).ArgumentList
+            .SequenceEqual(new[] { "stream","--resolution","2560x1600","--fps","150",
+                "--absolute-mouse","--no-quit-after","--performance-overlay",target,"Desktop" }),
+            "Reconnecting at a lower FPS must keep the chosen resolution and automatic bitrate.");
         CheckAdaptiveSettings();
 
         var window=new MoonlightWindow(null,Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N"))).Window;
+        _=new WindowInteropHelper(window).EnsureHandle();
+        var currentDisplay=MoonlightStream.DisplayMode(window);
+        Check(currentDisplay.Size.Width>0 && currentDisplay.Size.Height>0,"The current display mode did not identify the window's monitor.");
         var root=(ScrollViewer)window.Content;
         root.Measure(new Size(525,450));
         root.Arrange(new Rect(0,0,525,450));
@@ -179,7 +197,8 @@ internal static class MoonlightProbe
             await CaptureAsync(window,preview);
         }
         window.Close();
-        Console.WriteLine("PASS IPv6-only control hop, Moonlight handoff, automatic resolution and V+ ABR opt-in");
+        Console.WriteLine($"PASS IPv6-only control hop, Moonlight handoff, automatic video mode and V+ ABR opt-in " +
+            $"(current display: {currentDisplay.Size.Width}×{currentDisplay.Size.Height}, {currentDisplay.RefreshHz} Hz)");
     }
 
     private static async Task CaptureAsync(Window window,string preview)

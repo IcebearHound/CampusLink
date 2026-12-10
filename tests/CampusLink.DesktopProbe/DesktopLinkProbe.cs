@@ -83,5 +83,49 @@ internal static partial class Program
         link.Tick(0);
         Check(link.Snapshot() is { Bars:0,TimeoutCount:1,ProbeCount:1 },"a never-confirmed peer must stay gray");
         Console.WriteLine("PASS link-quality policy: latency, jitter, timeout, local/host backlog, expiry, legacy probes and recovery.");
+        CheckStreamingFrameRate();
+    }
+
+    private static void CheckStreamingFrameRate()
+    {
+        var clock=new LinkClock();
+        var rate=new MoonlightFrameRate(165,clock);
+        void Check(bool ok,string what)
+        {
+            if (!ok) throw new IOException("Streaming FPS policy: "+what);
+        }
+
+        Check(MoonlightFrameRate.PoorConnection("00:00:12 - SDL Info (0): Connection status update: 1")==true &&
+            MoonlightFrameRate.PoorConnection("00:00:22 - SDL Info (0): Connection status update: 0")==false &&
+            MoonlightFrameRate.PoorConnection("Stream discussion: Connection status update: 1") is null,"unexpected loss status");
+        clock.Step(30_000);
+        rate.ConnectionChanged(true);
+        clock.Step(9000);
+        Check(!rate.TryChange() && rate.Current==165,"brief congestion should stay at the current tier");
+        rate.ConnectionChanged(false);
+        rate.ConnectionChanged(true);
+        clock.Step(10_000);
+        Check(rate.TryChange() && rate.Current==150,"sustained loss should lower one tier");
+        rate.ConnectionChanged(true);
+        clock.Step(29_000);
+        Check(!rate.TryChange(),"a downgrade must wait for the dwell period");
+        clock.Step(1000);
+        Check(rate.TryChange() && rate.Current==144,"continued loss should lower the next tier after the dwell");
+        clock.Step(89_000);
+        Check(!rate.TryChange(),"recovery should require 90 seconds");
+        clock.Step(1000);
+        Check(rate.TryChange() && rate.Current==150,"a stable stream should recover one tier");
+        rate.ConnectionChanged(true);
+        clock.Step(30_000);
+        Check(rate.TryChange() && rate.Current==144,"loss after a raise should lower the rate again");
+        clock.Step(179_000);
+        Check(!rate.TryChange(),"a failed raise must increase the recovery wait");
+        clock.Step(1000);
+        Check(rate.TryChange() && rate.Current==150,"the doubled recovery wait should expire");
+        clock.Step(180_000);
+        Check(rate.TryChange() && rate.Current==165,"should recover to the display's original tier");
+        clock.Step(180_000);
+        Check(!rate.TryChange(),"must never raise above the display's original tier");
+        Console.WriteLine("PASS streaming FPS tiers, sustained loss, cooldown and recovery backoff");
     }
 }

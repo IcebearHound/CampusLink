@@ -38,11 +38,12 @@ internal sealed partial class RemoteDesktop
         return local ? FormattableString.Invariant($"{address}:{SunshineTarget.DefaultPort}") : null;
     }
 
-    private void ShowStreamRequest(Session s)
+    private void ShowStreamRequest(Session s,string? status=null)
     {
         var window=new DesktopViewer(s.Peer.Name,_=>{},_=>false,()=>End(s),_=>{},_=>{},_=>{})
-        { Title="新版远程桌面 · "+s.Peer.Name };
+        { Title="新版远程桌面 · "+s.Peer.Name,ShowActivated=status is null };
         window.UseNativeFrame();
+        if (status is not null) window.SetPending(status);
         s.Window=s.Viewer=window;
         ConfirmViewerClose(s,window);
         window.DisplayPowerChanged+=awake=>
@@ -228,73 +229,125 @@ internal sealed partial class RemoteDesktop
             s.Viewer?.SetPending(firstPair ? "首次配对：请在 Moonlight 中确认…" : "正在打开串流…");
             string path=await new BundledStreaming(workspace.LocalProfilePath).PrepareAsync(BundledStreaming.Client,token,managedClient:true);
             token.ThrowIfCancellationRequested();
-            var command=MoonlightStream.Command(path,endpoint,firstPair,MoonlightQuality.Adaptive,false,
-                MoonlightStream.DisplaySize(s.Window));
-            command.Environment.Remove("MOONLIGHT_CLIPBOARD_HELPER");
-            string? pin=null;
-            if (firstPair)
-            {
-                pin=RandomNumberGenerator.GetInt32(10000).ToString("D4",CultureInfo.InvariantCulture);
-                command.ArgumentList.Add("--pin");
-                command.ArgumentList.Add(pin);
-            }
-            else
-            {
-                command.ArgumentList.Add("--display-mode");
-                command.ArgumentList.Add("windowed");
-                command.RedirectStandardError=true;
-            }
-            var process=ManagedDesktopProcess.Start(command);
-            s.StreamProcess=process;
-            s.AwaitingPin=firstPair;
-            if (pin is not null && !Send(s,DesktopMessage.StreamPin,Encoding.ASCII.GetBytes(pin))) return;
             if (!firstPair)
             {
-                process.Process.ErrorDataReceived+=(_,e)=>
-                {
-                    if (e.Data is not { } line || MoonlightViewer.VideoDescription(line) is not { } video) return;
-                    _=main.Dispatcher.InvokeAsync(()=>
-                    {
-                        if (session!=s) return;
-                        s.StreamVideo=video;
-                        s.StreamViewer?.SetVideo(video);
-                    });
-                };
-                process.Process.BeginErrorReadLine();
-                var start=System.Diagnostics.Stopwatch.GetTimestamp();
-                nint stream=0;
-                while (!process.Process.HasExited && System.Diagnostics.Stopwatch.GetElapsedTime(start)<TimeSpan.FromSeconds(30))
-                {
-                    stream=MoonlightViewer.FindStreamWindow(process.Process.Id);
-                    if (stream!=0) break;
-                    await Task.Delay(60,token);
-                }
-                if (stream==0) throw new IOException("Moonlight 未能打开串流画面。请检查目标显示器和网络后重试。");
-                var viewer=new MoonlightViewer(stream,"新版远程桌面 · "+s.Peer.Name,s.Clipboard,enabled=>SetClipboard(s,enabled),
-                    focused=>workspace.SetRemoteViewFocus(focused),()=>End(s),
-                    ()=>End(s,"本机显示器已关闭，新版远程桌面已结束。"),s.Viewer?.WindowState ?? WindowState.Normal);
-                if (session!=s) { viewer.Dismiss(); return; }
-                s.StreamViewer=viewer;
-                if (s.StreamVideo is { } video) viewer.SetVideo(video);
-                if (s.PeerReportsQueue) s.Link=new();
-                var request=s.Viewer;
-                s.Window=s.Viewer=null;
-                request?.Close();
-                if (s.Clipboard) SetClipboardSession(s,true);
+                await RunManagedStream(s,workspace,path,endpoint,token);
+                return;
             }
+
+            var command=MoonlightStream.Command(path,endpoint,pair:true,MoonlightQuality.Adaptive,statistics:false);
+            command.Environment.Remove("MOONLIGHT_CLIPBOARD_HELPER");
+            string pin=RandomNumberGenerator.GetInt32(10000).ToString("D4",CultureInfo.InvariantCulture);
+            command.ArgumentList.Add("--pin");
+            command.ArgumentList.Add(pin);
+            using var process=ManagedDesktopProcess.Start(command);
+            s.StreamProcess=process;
+            s.AwaitingPin=true;
+            if (!Send(s,DesktopMessage.StreamPin,Encoding.ASCII.GetBytes(pin))) return;
             await process.Process.WaitForExitAsync(token);
             if (session!=s) return;
-            int exitCode=process.Process.ExitCode;
             s.StreamProcess=null;
-            process.Dispose();
             s.LaunchingStream=false;
-            if (firstPair && exitCode==0) Send(s,DesktopMessage.StreamPaired);
-            else if (firstPair) End(s,"首次 Moonlight 配对未完成，请重试。");
-            else End(s);
+            if (process.Process.ExitCode==0) Send(s,DesktopMessage.StreamPaired);
+            else End(s,"首次 Moonlight 配对未完成，请重试。");
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex) when (StreamFailure(ex))
         { if (session==s) End(s,ex is IOException ? ex.Message : "无法启动内置 Moonlight。"); }
+    }
+
+    private async Task RunManagedStream(Session s,MainWindow workspace,string path,string endpoint,CancellationToken token)
+    {
+        var display=MoonlightStream.DisplayMode(s.Window);
+        var rate=new MoonlightFrameRate(display.RefreshHz,clock);
+        MoonlightViewer.ViewState? viewState=null;
+        bool clipboardEnabled=true,showStats=true;
+        s.AwaitingPin=false;
+        while (session==s)
+        {
+            token.ThrowIfCancellationRequested();
+            var command=MoonlightStream.Command(path,endpoint,pair:false,MoonlightQuality.Adaptive,
+                statistics:showStats,display,rate.Current);
+            command.Environment.Remove("MOONLIGHT_CLIPBOARD_HELPER");
+            command.ArgumentList.Add("--display-mode");
+            command.ArgumentList.Add("windowed");
+            command.RedirectStandardError=true;
+            using var process=ManagedDesktopProcess.Start(command);
+            rate.Started();
+            s.StreamVideo=null;
+            s.StreamProcess=process;
+            process.Process.ErrorDataReceived+=(_,e)=>
+            {
+                if (e.Data is not { } line) return;
+                var video=MoonlightViewer.VideoDescription(line);
+                var poor=MoonlightFrameRate.PoorConnection(line);
+                bool statsToggled=line.EndsWith(" - SDL Info (0): Detected stats toggle combo",StringComparison.Ordinal) ||
+                    line.EndsWith(" - SDL Info (0): Detected stats toggle gamepad combo",StringComparison.Ordinal);
+                if (video is null && poor is null && !statsToggled) return;
+                _=main.Dispatcher.InvokeAsync(()=>
+                {
+                    if (session!=s || s.StreamProcess!=process) return;
+                    if (poor is { } state) rate.ConnectionChanged(state);
+                    if (statsToggled) showStats=!showStats;
+                    if (video is not null)
+                    {
+                        s.StreamVideo=video;
+                        s.StreamViewer?.SetVideo(video);
+                    }
+                });
+            };
+            process.Process.BeginErrorReadLine();
+            var start=System.Diagnostics.Stopwatch.GetTimestamp();
+            nint stream=0;
+            while (!process.Process.HasExited && System.Diagnostics.Stopwatch.GetElapsedTime(start)<TimeSpan.FromSeconds(30))
+            {
+                stream=MoonlightViewer.FindStreamWindow(process.Process.Id);
+                if (stream!=0) break;
+                await Task.Delay(60,token);
+            }
+            if (stream==0) throw new IOException("Moonlight 未能打开串流画面。请检查目标显示器和网络后重试。");
+            var viewer=new MoonlightViewer(stream,"新版远程桌面 · "+s.Peer.Name,s.Clipboard,enabled=>
+            {
+                clipboardEnabled=enabled;
+                SetClipboard(s,enabled);
+            }, focused=>workspace.SetRemoteViewFocus(focused),()=>End(s),
+                ()=>End(s,"本机显示器已关闭，新版远程桌面已结束。"),
+                s.Viewer?.WindowState ?? WindowState.Normal,viewState,clipboardEnabled);
+            if (session!=s) { viewer.Dismiss(); return; }
+            s.StreamViewer=viewer;
+            if (s.StreamVideo is { } video) viewer.SetVideo(video);
+            if (s.PeerReportsQueue) s.Link??=new();
+            var request=s.Viewer;
+            s.Window=s.Viewer=null;
+            request?.Close();
+            if (viewState is null && s.Clipboard) SetClipboardSession(s,true);
+
+            var exit=process.Process.WaitForExitAsync(token);
+            using var timer=new PeriodicTimer(TimeSpan.FromSeconds(1));
+            bool changing=false;
+            while (await Task.WhenAny(exit,timer.WaitForNextTickAsync(token).AsTask())!=exit)
+            {
+                token.ThrowIfCancellationRequested();
+                if (exit.IsCompleted || !viewer.CanChangeRate || !rate.TryChange()) continue;
+                viewState=viewer.CaptureView();
+                if (!viewer.RequestStreamClose()) break;
+                changing=true;
+                s.StreamViewer=null;
+                viewer.Dismiss();
+                ShowStreamRequest(s,$"正在切换至 {rate.Current} FPS…");
+                break;
+            }
+
+            if (!changing)
+            {
+                End(s);
+                return;
+            }
+            // Let Moonlight release input and end its media connection before resuming at the new rate.
+            try { await exit.WaitAsync(TimeSpan.FromSeconds(8),token); }
+            catch (TimeoutException) { throw new IOException("Moonlight 未能结束原串流，无法切换帧率。"); }
+            s.StreamProcess=null;
+        }
     }
 
     internal void RevokeStreamTrust(string key)

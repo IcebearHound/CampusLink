@@ -28,6 +28,11 @@ internal sealed class DesktopHud : Border
         Background=Brushes.Transparent,BorderBrush=Brushes.Transparent,Width=36,Padding=new(0)
     };
     internal ContextMenu Menu { get; }=new() { Placement=PlacementMode.Top,VerticalOffset=-6 };
+    internal bool MonitorVisible
+    {
+        get=>monitor.Visibility==Visibility.Visible;
+        set=>monitor.Visibility=value ? Visibility.Visible : Visibility.Collapsed;
+    }
     internal string Text
     {
         set { stats.Text=value; stats.ToolTip=value; }
@@ -74,11 +79,11 @@ internal sealed class DesktopHud : Border
     internal MenuItem AddMonitorAction(bool initiallyVisible)
     {
         MenuItem item=null!;
-        item=Action("隐藏监控数据","devices",()=>
+        string Label()=>MonitorVisible ? "隐藏监控数据" : "显示监控数据";
+        item=Action(Label(),"devices",()=>
         {
-            bool show=monitor.Visibility!=Visibility.Visible;
-            monitor.Visibility=show ? Visibility.Visible : Visibility.Collapsed;
-            item.Header=show ? "隐藏监控数据" : "显示监控数据";
+            MonitorVisible=!MonitorVisible;
+            item.Header=Label();
         },initiallyVisible);
         return item;
     }
