@@ -27,7 +27,7 @@ internal sealed class DesktopHud : Border
         Content="⋯",FontSize=20,FontWeight=FontWeights.SemiBold,Foreground=Brushes.WhiteSmoke,
         Background=Brushes.Transparent,BorderBrush=Brushes.Transparent,Width=36,Padding=new(0)
     };
-    internal ContextMenu Menu { get; }=new() { Placement=PlacementMode.Top,VerticalOffset=-6 };
+    internal ContextMenu Menu { get; }=new();
     internal bool MonitorVisible
     {
         get=>monitor.Visibility==Visibility.Visible;
@@ -41,11 +41,7 @@ internal sealed class DesktopHud : Border
     internal DesktopHud()
     {
         AutomationProperties.SetName(stats,"远程桌面监控");
-        AutomationProperties.SetName(Menu,"远程桌面设置");
-        AutomationProperties.SetName(More,"远程桌面设置");
-        More.ToolTip="远程桌面设置";
-        More.ContextMenu=Menu;
-        More.Click+=(_,_)=> { Menu.PlacementTarget=More; Menu.IsOpen=true; };
+        AttachMenu(this,More,Menu,"远程桌面设置",PlacementMode.Top);
         for (int i=0;i<bars.Length;i++)
         {
             bars[i]=new Border { Width=3,Height=4+i*3,Margin=new(0,0,2,0),
@@ -66,13 +62,50 @@ internal sealed class DesktopHud : Border
         UpdateLink(default);
     }
 
+    internal static void AttachMenu(FrameworkElement surface,Button more,ContextMenu menu,string label,PlacementMode placement)
+    {
+        AttachRightClick(surface,menu,placement);
+        more.ContextMenu=menu;
+        AutomationProperties.SetName(menu,label);
+        AutomationProperties.SetName(more,label);
+        more.ToolTip=label;
+        more.Click+=(_,_)=>OpenMenu(more,menu,placement);
+        menu.Closed+=(_,_) =>
+        {
+            menu.ClearValue(ContextMenu.PlacementTargetProperty);
+            menu.ClearValue(ContextMenu.PlacementProperty);
+            menu.ClearValue(ContextMenu.VerticalOffsetProperty);
+        };
+    }
+
+    internal static void AttachRightClick(FrameworkElement surface,ContextMenu menu,PlacementMode placement)
+    {
+        surface.ContextMenu=menu;
+        surface.MouseRightButtonUp+=(_,e)=>
+        {
+            e.Handled=true;
+            OpenMenu(surface,menu,placement);
+        };
+    }
+
+    private static void OpenMenu(FrameworkElement target,ContextMenu menu,PlacementMode placement)
+    {
+        menu.PlacementTarget=target;
+        menu.Placement=placement;
+        menu.VerticalOffset=placement==PlacementMode.Top ? -6 : 6;
+        menu.IsOpen=true;
+    }
+
     internal MenuItem Action(string name,string icon,Action action,bool initiallyVisible=true)
+        => AddAction(Menu,name,icon,action,initiallyVisible);
+
+    internal static MenuItem AddAction(ContextMenu menu,string name,string icon,Action action,bool initiallyVisible=true)
     {
         var item=new MenuItem { Header=name,Icon=new Glyph { Kind=icon,Width=16,Height=16 },
             Visibility=initiallyVisible ? Visibility.Visible : Visibility.Collapsed };
         item.SetResourceReference(Control.ForegroundProperty,"Ink");
         item.Click+=(_,_)=>action();
-        Menu.Items.Add(item);
+        menu.Items.Add(item);
         return item;
     }
 

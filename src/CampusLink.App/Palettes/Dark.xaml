@@ -7,6 +7,7 @@
  <SolidColorBrush x:Key="Soft" Color="#B7C8E3"/>
  <SolidColorBrush x:Key="Accent" Color="#8AB8FF"/><SolidColorBrush x:Key="AccentInk" Color="#071832"/>
  <SolidColorBrush x:Key="AccentHover" Color="#AFD0FF"/><SolidColorBrush x:Key="Tint" Color="#1B3155"/>
+ <SolidColorBrush x:Key="RemoteHostAccent" Color="#FFCE84"/><SolidColorBrush x:Key="RemoteHostTint" Color="#443019"/>
  <SolidColorBrush x:Key="Warn" Color="#FFC0BA"/><SolidColorBrush x:Key="WarnFill" Color="#512A3B"/>
  <SolidColorBrush x:Key="Success" Color="#B4EDCF"/><SolidColorBrush x:Key="SuccessFill" Color="#234338"/>
  <SolidColorBrush x:Key="HeroLine" Color="#3E5E92"/>

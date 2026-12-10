@@ -4,6 +4,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Windows.Automation;
+using System.Windows.Controls.Primitives;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -17,7 +18,9 @@ namespace CampusLink.App;
 /// <summary>One locally authorized desktop session across both paired devices and mesh rooms.</summary>
 internal sealed partial class RemoteDesktop : IDisposable
 {
-    internal sealed class Peer(DesktopTransport wire,string name,BrowserClipboard? clipboard,Action<bool>? wakeChanged,Func<string,Task>? offerFile,KnownDevice? automaticIdentity,Func<DesktopTransport,bool>? repair)
+    internal sealed record FileTarget(Func<WorkspaceFiles> Workspace,Func<bool> Connected,Func<IReadOnlyList<Source>,Task> Send);
+
+    internal sealed class Peer(DesktopTransport wire,string name,BrowserClipboard? clipboard,Action<bool>? wakeChanged,Func<string,Task>? offerFile,KnownDevice? automaticIdentity,Func<DesktopTransport,bool>? repair,FileTarget? files=null)
     {
         public readonly DesktopTransport Wire = wire;
         public readonly string Name = name;
@@ -25,6 +28,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         public readonly Action<bool>? WakeChanged = wakeChanged;
         public bool? WakeOffered;
         public readonly Func<string,Task>? OfferFile=offerFile;
+        public readonly FileTarget? Files=files;
         public KnownDevice? AutomaticIdentity=automaticIdentity;
         internal string? ShortcutMailbox=automaticIdentity?.Mailbox;
         internal RemoteDeviceShortcut? Shortcut => RemoteDeviceShortcut.For(ShortcutMailbox,Name);
@@ -72,6 +76,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         public volatile Session? ActiveApp;
         public Window? Window;
         public DesktopViewer? Viewer;
+        public WidgetWindow? TransferWidget;
         public DesktopInputTarget? Input;
         public DesktopStream? Stream;
         public readonly DesktopFrameReader Frames = new();
@@ -145,10 +150,10 @@ internal sealed partial class RemoteDesktop : IDisposable
         SystemEvents.DisplaySettingsChanged += DisplayChanged;
     }
 
-    internal Peer? Track(DesktopTransport? wire,string name,BrowserClipboard? clipboard=null,KnownDevice? automaticIdentity=null,Action<bool>? wakeChanged=null,Func<string,Task>? offerFile=null,Func<DesktopTransport,bool>? repair=null)
+    internal Peer? Track(DesktopTransport? wire,string name,BrowserClipboard? clipboard=null,KnownDevice? automaticIdentity=null,Action<bool>? wakeChanged=null,Func<string,Task>? offerFile=null,Func<DesktopTransport,bool>? repair=null,FileTarget? files=null)
     {
         if (wire is null) return null;
-        var peer = new Peer(wire,name,clipboard,wakeChanged,offerFile,automaticIdentity,repair);
+        var peer = new Peer(wire,name,clipboard,wakeChanged,offerFile,automaticIdentity,repair,files);
         _ = Task.Run(() => ReadAsync(peer));
         return peer;
     }
@@ -211,7 +216,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         }
         var viewer=new DesktopViewer(peer.Name,input=>SendInput(s,input),text=>SendText(s,text),()=>End(s),
             folder=>RequestWorkspace(s,folder),path=>RequestFile(s,path),enabled=>SetClipboard(s,enabled),
-            openApps:peer.Wire.SupportsRemoteAppWindows ? ()=>OpenAppPicker(s) : null,shortcut:peer.Shortcut);
+            openApps:peer.Wire.SupportsRemoteAppWindows ? ()=>OpenAppPicker(s) : null,shortcut:peer.Shortcut,openTransfer:TransferAction(s));
         s.Window=s.Viewer=viewer;
         viewer.DisplayPowerChanged+=awake=>
         {
@@ -743,10 +748,34 @@ internal sealed partial class RemoteDesktop : IDisposable
         _=CaptureAsync(s,area,ct);
     }
 
+    private Action<Window>? TransferAction(Session s) => !s.App && s.Peer.Files is { } files && WorkspaceOwner is { } workspace
+        ? anchor=>
+        {
+            bool Available() => IsCurrent(s) && !s.Peer.Wire.Closed.IsCancellationRequested &&
+                s.Phase is Phase.Hosting or Phase.Viewing && files.Connected();
+            if (!Available()) { notify("文件传输尚未就绪，或远程桌面已断开。"); return; }
+            if (s.TransferWidget is null)
+            {
+                s.TransferWidget=workspace.CreateRemoteTransferWidget(new(s.Peer.Name,s.Phase==Phase.Hosting,files,Available));
+                var app=Application.Current as App;
+                app?.RemoteTransferVisibilityChanged(open:true);
+                s.TransferWidget.Closed+=(_,_) =>
+                {
+                    s.TransferWidget=null;
+                    app?.RemoteTransferVisibilityChanged(open:false);
+                };
+            }
+            if (!s.TransferWidget.IsVisible) s.TransferWidget.PresentAtCorner(dragging:false,anchor);
+            s.TransferWidget.Activate();
+        }
+        : null;
+
     private bool ShowSharingStatus(Session s,System.Drawing.Rectangle? controlArea,bool clipboard,string sharing,bool appControl=false)
     {
         var approval=s.Window;
-        const double panelWidth=232, iconSize=44;
+        var openTransfer=TransferAction(s);
+        double panelWidth=openTransfer is null ? 232 : 262;
+        const double iconSize=44;
         var window=s.Window=NewHostWindow(s.App ? "正在共享应用 · CampusLink" : "正在共享 · CampusLink",panelWidth);
         window.SetResourceReference(FrameworkElement.StyleProperty,"SharingStatusWindow");
         window.WindowStartupLocation=WindowStartupLocation.Manual;
@@ -820,6 +849,18 @@ internal sealed partial class RemoteDesktop : IDisposable
         icon.SetResourceReference(FrameworkElement.StyleProperty,"Primary");
         Glyph.SetIcon(icon,s.App ? "window" : "monitor");
         AutomationProperties.SetName(icon,status+"，展开共享提示");
+        if (openTransfer is not null)
+        {
+            var menu=new ContextMenu();
+            DesktopHud.AddAction(menu,"文件传输","transfer",()=>openTransfer(window));
+            var more=StatusButton("共享快捷菜单");
+            more.Content="⋯";
+            more.FontSize=18;
+            actions.Children.Insert(0,more);
+            DesktopHud.AttachMenu(panel,more,menu,"共享快捷菜单",PlacementMode.Bottom);
+            DesktopHud.AttachRightClick(icon,menu,PlacementMode.Bottom);
+            icon.ToolTip=status+" · 点击展开，右键打开快捷菜单";
+        }
         Point? dragOrigin=null;
         icon.PreviewMouseLeftButtonDown+=(_,e)=>dragOrigin=e.GetPosition(icon);
         icon.PreviewMouseLeftButtonUp+=(_,_)=>dragOrigin=null;
@@ -1031,6 +1072,7 @@ internal sealed partial class RemoteDesktop : IDisposable
             return;
         }
         session=null;
+        s.TransferWidget?.Close();
         CloseAppPicker(s);
         foreach (var app in appWindows.Values)
         {

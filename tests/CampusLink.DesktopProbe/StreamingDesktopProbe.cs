@@ -196,10 +196,11 @@ internal static class StreamingDesktopProbe
         nint hwnd=await WaitForStreamWindowAsync(fixture.Process);
         bool? sync=null;
         bool stopped=false, forwardShortcuts=true;
+        Window? transferOwner=null;
         const int windowChrome=0x00cf0000;
         Check((GetWindowLong(hwnd,-16)&windowChrome)!=windowChrome,"The fixture must start without a native caption.");
         var viewer=new MoonlightViewer(hwnd,"远程桌面",true,enabled=>sync=enabled,_=>{},()=>stopped=true,()=>{},
-            ()=>forwardShortcuts,enabled=> { forwardShortcuts=enabled; return true; });
+            ()=>forwardShortcuts,enabled=> { forwardShortcuts=enabled; return true; },openTransfer:owner=>transferOwner=owner);
         try
         {
             await WaitForOverlayAsync();
@@ -220,6 +221,8 @@ internal static class StreamingDesktopProbe
             string status="串流中 · "+stats;
             viewer.UpdateLink(new(3,80,6,0,4,0,0));
             var hud=Elements<DesktopHud>(viewer).Single();
+            Press("文件传输");
+            Check(transferOwner==viewer,"The stream HUD did not open file transfer on its own monitor.");
             Check(Elements<TextBlock>(hud).Any(text=>text.Text==status) &&
                 Elements<StackPanel>(hud).Any(panel=>panel.ToolTip is TextBlock tip && tip.Text.Contains("CampusLink 控制通道")),
                 "The stream HUD does not display the shared stats and identify the measured channel.");

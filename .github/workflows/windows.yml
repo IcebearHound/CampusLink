@@ -38,6 +38,8 @@ jobs:
         run: dotnet run --project tests/CampusLink.DesktopProbe -c Release --no-build -- --desktop-display-resume
       - name: Check the remote HUD network metrics and colors
         run: dotnet run --project tests/CampusLink.DesktopProbe -c Release --no-build -- --viewer-preview
+      - name: Check both remote HUD file widgets and bidirectional file transfer
+        run: dotnet run --project tests/CampusLink.DesktopProbe -c Release --no-build -- --remote-file-widget
       - name: Check remote app catalog validation and selection
         run: dotnet run --project tests/CampusLink.DesktopProbe -c Release --no-build -- --remote-app-ui
       - name: Check native remote viewer resizing and fullscreen

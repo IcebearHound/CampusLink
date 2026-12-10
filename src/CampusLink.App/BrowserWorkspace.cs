@@ -674,9 +674,9 @@ internal sealed partial class BrowserWorkspace : IDisposable
         else if(transfers.Peer is not null || sending is not null) _=transfers.DisconnectByChoiceAsync();
     }
 
-    internal async Task ShareAsync(IReadOnlyList<Source> sources)
+    internal async Task ShareAsync(IReadOnlyList<Source> sources,object? expectedLink=null)
     {
-        if (transfers.Peer is not { } peer) return;
+        if (transfers.Peer is not { } peer || expectedLink is not null && !FileLinkLive(transfers,expectedLink)) return;
         try
         {
             var jobs = BuildShareJobs(sources,transfers,peer);

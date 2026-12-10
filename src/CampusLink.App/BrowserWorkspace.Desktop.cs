@@ -23,16 +23,25 @@ internal sealed partial class BrowserWorkspace
         main.RefreshClipboardBinding();
     }
 
-    private void TrackDirectDesktop(KnownDevice? identity) =>
+    private void TrackDirectDesktop(KnownDevice? identity)
+    {
+        var link=transfers.Connection;
         desktopPeer=desktop.Track(transfers.Desktop,peerName,transfers.Clipboard,identity,ReceiveWakeGrant,
-            path=>ShareAsync([main.SharedFiles.BrowseFile(path)]),transfers.RepairDesktop);
+            path=>ShareAsync([main.SharedFiles.BrowseFile(path)]),transfers.RepairDesktop,
+            new(()=>transfers.ReceiveWorkspace ?? main.SharedFiles,()=>FileLinkLive(transfers,link),items=>ShareAsync(items,link)));
+    }
 
     private void TrackRoomDesktop(RoomPeer peer)
     {
+        var link=peer.Engine.Connection;
         peer.Desktop=desktop.Track(peer.Engine.Desktop,peer.Member.Name,peer.Engine.Clipboard,
-            offerFile:path=>SendToPeer([main.SharedFiles.BrowseFile(path)],peer),repair:peer.Engine.RepairDesktop);
+            offerFile:path=>SendToPeer([main.SharedFiles.BrowseFile(path)],peer),repair:peer.Engine.RepairDesktop,
+            files:new(()=>peer.Group.Files,()=>!peer.Ended && FileLinkLive(peer.Engine,link),items=>SendToPeer(items,peer)));
         if (peer.Desktop is { } remote) remote.ShortcutMailbox=peer.Pairing?.Mailbox;
     }
+
+    private static bool FileLinkLive(BrowserTransfers engine,object? link) =>
+        link is not null && ReferenceEquals(link,engine.Connection) && !engine.ConnectionClosed.IsCancellationRequested;
 
     private void ShowRemoteShortcut(Window owner,string mailbox)
     {

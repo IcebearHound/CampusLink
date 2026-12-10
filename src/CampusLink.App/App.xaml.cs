@@ -219,7 +219,7 @@ public partial class App : Application
         {
             if (widget?.IsVisible == true) HideWidget();
             else ShowWidget();
-        }, Quit, () => (widget?.IsVisible == true, !remoteViewFocused),
+        }, Quit, () => (widget?.IsVisible == true, !SuppressRegularWidget),
             () => main?.Requests.Count ?? 0, () => main?.Requests.OpenLatest());
         tray = new Forms.NotifyIcon { Icon = icon, Text = "CampusLink", ContextMenuStrip = menu, Visible = true };
         tray.MouseDoubleClick += (_, e) => { if (e.Button == Forms.MouseButtons.Left) ShowMain(); };
@@ -245,12 +245,27 @@ public partial class App : Application
     }
 
     private bool remoteViewFocused, restoreWidgetAfterRemote;
+    private int openRemoteTransfers;
+    private bool SuppressRegularWidget => remoteViewFocused || openRemoteTransfers>0;
 
     internal void SetRemoteViewFocus(bool active)
     {
-        if (remoteViewFocused==active) return;
+        bool wasSuppressed=SuppressRegularWidget;
         remoteViewFocused=active;
-        if (active)
+        UpdateWidgetSuppression(wasSuppressed);
+    }
+
+    internal void RemoteTransferVisibilityChanged(bool open)
+    {
+        bool wasSuppressed=SuppressRegularWidget;
+        openRemoteTransfers+=open ? 1 : -1;
+        UpdateWidgetSuppression(wasSuppressed);
+    }
+
+    private void UpdateWidgetSuppression(bool wasSuppressed)
+    {
+        if (wasSuppressed==SuppressRegularWidget) return;
+        if (SuppressRegularWidget)
         {
             restoreWidgetAfterRemote=widget?.IsVisible==true && !dragReveal;
             KeepWidgetAfterDrop();
@@ -272,7 +287,7 @@ public partial class App : Application
 
     internal void ShowWidget()
     {
-        if (remoteViewFocused || state is null || main is null) return;
+        if (SuppressRegularWidget || state is null || main is null) return;
         widget ??= new(state, main);
         KeepWidgetAfterDrop();
         widget.Show();
@@ -298,7 +313,7 @@ public partial class App : Application
             KeepWidgetAfterDrop();
             return;
         }
-        if (remoteViewFocused || Quitting || state is null || main is null || main is { GuideVisible: true, IsVisible: true, WindowState: not WindowState.Minimized }) return;
+        if (SuppressRegularWidget || Quitting || state is null || main is null || main is { GuideVisible: true, IsVisible: true, WindowState: not WindowState.Minimized }) return;
         widget ??= new(state, main);
         dragLift = true;
         dragReveal = !widget.IsVisible;
@@ -315,7 +330,7 @@ public partial class App : Application
 
     private void FileReceived(HistoryEntry file)
     {
-        if (remoteViewFocused || Quitting || state?.WidgetOnReceive != true || main is null) return;
+        if (SuppressRegularWidget || Quitting || state?.WidgetOnReceive != true || main is null) return;
         widget ??= new(state, main);
         KeepWidgetAfterDrop();
         if (!widget.IsVisible) widget.PresentAtCorner(dragging:false);

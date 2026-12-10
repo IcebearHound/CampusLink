@@ -1,18 +1,25 @@
 using System.Runtime.InteropServices;
 using System.Windows.Interop;
 using System.Windows.Threading;
+using Microsoft.Win32;
 using Forms = System.Windows.Forms;
 
 namespace CampusLink.App;
 
 public partial class WidgetWindow : Window
 {
+    internal sealed record RemoteTransfer(string PeerName,bool Hosting,RemoteDesktop.FileTarget Target,Func<bool> Available);
+
     private readonly MainWindow main;
+    private readonly RemoteTransfer? transfer;
+    private WorkspaceFiles Files => transfer?.Target.Workspace() ?? main.WidgetWorkspace;
+    private bool CanSend => transfer?.Available() ?? main.DeviceConnected;
+    private string TransferAccent => transfer?.Hosting==true ? "RemoteHostAccent" : "Accent";
     private readonly DispatcherTimer hintClock = new() { Interval = TimeSpan.FromSeconds(4) };
     private IReadOnlyList<WorkspaceEntry>? visibleEntries;
     private WorkspaceFiles? displayedFiles;
     private bool refreshingWorkspace, workspacePending, restoringSelection;
-    private enum DropState { None, Ready, Busy, CopyUnavailable }
+    private enum DropState { None, Ready, Busy, CopyUnavailable, Disconnected }
     private DropState dropState;
     private Point start;
     private WorkspaceRow? candidate;
@@ -20,11 +27,28 @@ public partial class WidgetWindow : Window
     private bool deferSingleSelection;
     internal bool DraggingOut { get; private set; }
 
-    public WidgetWindow(RelayState state, MainWindow main)
+    public WidgetWindow(RelayState state,MainWindow main) : this(state,main,null) { }
+
+    internal WidgetWindow(RelayState state,MainWindow main,RemoteTransfer? transfer)
     {
         this.main = main;
+        this.transfer = transfer;
         InitializeComponent();
         DataContext = state;
+        if (transfer is not null)
+        {
+            string role=transfer.Hosting ? "被控端" : "控制端";
+            Title=role+" · 文件传输";
+            WidgetHeading.Text="文件传输";
+            WidgetStatus.Text=role;
+            PinWidget.Visibility=Visibility.Collapsed;
+            Topmost=true;
+            WidgetFrame.SetResourceReference(Border.BorderBrushProperty,TransferAccent);
+            WidgetStatus.SetResourceReference(TextBlock.ForegroundProperty,TransferAccent);
+            SendIcon.SetResourceReference(ForegroundProperty,TransferAccent);
+            SendLabel.SetResourceReference(TextBlock.ForegroundProperty,TransferAccent);
+            SendCard.SetResourceReference(Border.BackgroundProperty,transfer.Hosting ? "RemoteHostTint" : "Tint");
+        }
         main.ConnectionViewChanged += RefreshDropCard;
         main.WorkspaceContentsChanged += RefreshWorkspace;
         Closed += (_, _) =>
@@ -32,6 +56,7 @@ public partial class WidgetWindow : Window
             main.ConnectionViewChanged -= RefreshDropCard;
             main.WorkspaceContentsChanged -= RefreshWorkspace;
             ClearDrag();
+            hintClock.Stop();
         };
         IsVisibleChanged += (_, _) =>
         {
@@ -50,16 +75,20 @@ public partial class WidgetWindow : Window
         };
     }
 
-    internal void PresentAtCorner(bool dragging)
+    internal void PresentAtCorner(bool dragging,Window? anchor=null)
     {
         var handle = new WindowInteropHelper(this).EnsureHandle();
-        var area = Forms.Screen.FromPoint(Forms.Cursor.Position).WorkingArea;
+        var area = (anchor is null ? Forms.Screen.FromPoint(Forms.Cursor.Position) :
+            Forms.Screen.FromHandle(new WindowInteropHelper(anchor).Handle)).WorkingArea;
         // Move onto the destination monitor first so WPF receives its DPI before placement.
         const uint noActivate = 0x0010, noSize = 0x0001, noZOrder = 0x0004;
         SetWindowPos(handle, 0, area.Left, area.Top, 0, 0, noActivate | noSize | noZOrder);
         double scale = GetDpiForWindow(handle) / 96.0;
-        int left = Math.Max(area.Left, area.Right - (int)Math.Ceiling((Width + 22) * scale));
-        int top = Math.Max(area.Top, area.Bottom - (int)Math.Ceiling((Height + 22) * scale));
+        // In fullscreen, the controller widget must not cover the host widget shown in the stream.
+        int inset = (int)Math.Ceiling(22 * scale);
+        bool controller = transfer is { Hosting:false };
+        int left = controller ? area.Left + inset : Math.Max(area.Left, area.Right - (int)Math.Ceiling((Width + 22) * scale));
+        int top = controller ? area.Top + inset : Math.Max(area.Top, area.Bottom - (int)Math.Ceiling((Height + 22) * scale));
         SetWindowPos(handle, 0, left, top, 0, 0, noActivate | noSize | noZOrder);
         if (dragging) SetCurrentValue(TopmostProperty, true);
         Show();
@@ -87,9 +116,27 @@ public partial class WidgetWindow : Window
     }
     private void MoveWidget(object sender, MouseButtonEventArgs e) { if (!e.Handled && e.ButtonState == MouseButtonState.Pressed) DragMove(); }
     private void OpenMain(object sender, RoutedEventArgs e) => ((App)Application.Current).ShowMain();
-    private void OpenFolder(object sender, RoutedEventArgs e) => main.OpenWorkspaceFolder();
-    private void HideWidget(object sender, RoutedEventArgs e) => ((App)Application.Current).HideWidget();
-    private async void Pick(object sender, RoutedEventArgs e) => await main.PickAsync(false, this);
+    private void OpenFolder(object sender, RoutedEventArgs e) => main.OpenWorkspace(Files);
+    private void HideWidget(object sender, RoutedEventArgs e)
+    {
+        if (transfer is null) ((App)Application.Current).HideWidget();
+        else Close();
+    }
+    private async void Pick(object sender, RoutedEventArgs e)
+    {
+        if (transfer is null) { await main.PickAsync(false,this); return; }
+        if (!CanSend) { Notice("远程设备已断开。"); return; }
+        if (main.ChangingWorkspace) { Notice("共享工作区正在处理文件，请稍候。"); return; }
+        var dialog=new OpenFileDialog { Title="选择发给 "+transfer.PeerName+" 的文件",Multiselect=true,InitialDirectory=Files.Root };
+        if (dialog.ShowDialog(this)==true) await SendPaths(dialog.FileNames);
+    }
+
+    internal Task SendPaths(string[] paths)
+    {
+        if (transfer is null) return main.SendSelectedPathsAsync(paths,sendOwner:this);
+        if (!CanSend) { if (IsVisible) Notice("远程设备已断开。"); return Task.CompletedTask; }
+        return main.ImportRemoteFilesAsync(paths,transfer,text=> { if (IsVisible) Notice(text); });
+    }
 
     private async void RefreshWorkspace()
     {
@@ -102,11 +149,11 @@ public partial class WidgetWindow : Window
             while (IsVisible && workspacePending)
             {
                 workspacePending = false;
-                var files=main.WidgetWorkspace;
+                var files=Files;
                 IReadOnlyList<WorkspaceEntry>? entries = null;
                 try { entries = await Task.Run(() => files.Browse("")); }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
-                if (IsVisible && ReferenceEquals(files,main.WidgetWorkspace)) UpdateWorkspaceList(files,entries);
+                if (IsVisible && ReferenceEquals(files,Files)) UpdateWorkspaceList(files,entries);
             }
         }
         finally { refreshingWorkspace = false; }
@@ -144,17 +191,19 @@ public partial class WidgetWindow : Window
 
     private void RefreshDropCard()
     {
-        if (!ReferenceEquals(displayedFiles,main.WidgetWorkspace)) RefreshWorkspace();
-        WidgetStatus.Text = main.DeviceConnectionStatus;
-        WidgetPeer.Text = main.HasMultipleRecipients ? "可选择接收设备" : main.DeviceConnected
+        if (!ReferenceEquals(displayedFiles,Files)) RefreshWorkspace();
+        if (transfer is null) WidgetStatus.Text = main.DeviceConnectionStatus;
+        WidgetPeer.Text = transfer is not null ? CanSend ? $"发送给 {transfer.PeerName}" : "远程设备已断开" :
+            main.HasMultipleRecipients ? "可选择接收设备" : main.DeviceConnected
             ? (string.IsNullOrWhiteSpace(main.DeviceDisplayName) ? "与当前设备共享新文件" : $"与 {main.DeviceDisplayName} 共享新文件")
             : "未连接 · 添加后保存在本机";
         SendLabel.Text = dropState switch
         {
-            DropState.Ready => main.HasMultipleRecipients ? "松开后选择接收设备" :
+            DropState.Ready => transfer is not null ? "松开发送" : main.HasMultipleRecipients ? "松开后选择接收设备" :
                 main.DeviceConnected ? "松开添加并共享" : "松开添加到本机",
             DropState.Busy => "工作区忙，请稍候",
             DropState.CopyUnavailable => "请按住 Ctrl 拖入副本",
+            DropState.Disconnected => "远程设备已断开",
             _ => "拖入文件或文件夹"
         };
     }
@@ -163,7 +212,7 @@ public partial class WidgetWindow : Window
     {
         if (dropState == value) return;
         dropState = value;
-        SendCard.SetResourceReference(Border.BorderBrushProperty, value == DropState.Ready ? "Accent" : "Line");
+        SendCard.SetResourceReference(Border.BorderBrushProperty, value == DropState.Ready ? TransferAccent : "Line");
         RefreshDropCard();
     }
 
@@ -171,6 +220,7 @@ public partial class WidgetWindow : Window
     {
         var state = !FileDrop.IsExternalFile(e.Data) ? DropState.None :
             (e.AllowedEffects & DragDropEffects.Copy) == 0 ? DropState.CopyUnavailable :
+            transfer is not null && !CanSend ? DropState.Disconnected :
             main.ChangingWorkspace ? DropState.Busy : DropState.Ready;
         e.Effects = state == DropState.Ready ? DragDropEffects.Copy : DragDropEffects.None;
         SetDropState(state);
@@ -181,11 +231,11 @@ public partial class WidgetWindow : Window
     {
         SetDropState(DropState.None);
         e.Handled = true;
-        var paths = main.ChangingWorkspace ? null : FileDrop.Paths(e);
+        var paths = main.ChangingWorkspace || transfer is not null && !CanSend ? null : FileDrop.Paths(e);
         e.Effects = paths is null ? DragDropEffects.None : DragDropEffects.Copy;
         if (paths is null) return;
-        ((App)Application.Current).KeepWidgetAfterDrop();
-        await main.SendSelectedPathsAsync(paths,sendOwner:this);
+        if (transfer is null) ((App)Application.Current).KeepWidgetAfterDrop();
+        await SendPaths(paths);
         RefreshWorkspace();
     }
 
@@ -289,15 +339,16 @@ public partial class WidgetWindow : Window
         if (!WorkspaceList.SelectedItems.Contains(row)) SelectOnly(row);
         if (menu.Items is [MenuItem share, MenuItem locate, ..])
         {
-            share.IsEnabled = ReferenceEquals(displayedFiles,main.WidgetWorkspace) && main.DeviceConnected && !main.ChangingWorkspace;
+            if (transfer is not null) share.Header="发送给远程设备";
+            share.IsEnabled = ReferenceEquals(displayedFiles,Files) && CanSend && !main.ChangingWorkspace;
             locate.IsEnabled = WorkspaceList.SelectedItems.Count == 1;
         }
     }
     private async void ShareMenu(object sender, RoutedEventArgs e)
     {
         var selected = SelectedRows();
-        if (selected.Length > 0 && ReferenceEquals(displayedFiles,main.WidgetWorkspace) && main.DeviceConnected)
-            await main.SendSelectedPathsAsync(selected.Select(x => x.Local).ToArray(),sendOwner:this);
+        if (selected.Length > 0 && ReferenceEquals(displayedFiles,Files) && CanSend)
+            await SendPaths(selected.Select(x => x.Local).ToArray());
     }
 
     private async void RemoveSelected(object sender, RoutedEventArgs e)

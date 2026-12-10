@@ -55,6 +55,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
     private readonly Dictionary<Guid,BrowserIncoming> incoming = [];
     private Link? current;
     private WorkspaceFiles? receiveWorkspace = workspace;
+    internal WorkspaceFiles? ReceiveWorkspace => Volatile.Read(ref receiveWorkspace);
 
     // Moving a device affects new offers, not transfers already offered or resumed.
     internal void SetReceiveWorkspace(WorkspaceFiles files) => Volatile.Write(ref receiveWorkspace,files);

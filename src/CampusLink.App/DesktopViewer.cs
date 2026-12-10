@@ -19,6 +19,7 @@ internal sealed class DesktopViewer : Window
     private readonly Canvas pointerLayer = new() { ClipToBounds = true };
     private static readonly Geometry CursorShape = Geometry.Parse("M1,1 L1,19 L6,14 L10,22 L14,20 L10,12 L17,12 Z");
     private readonly MenuItem full, close, textAction, fileAction, clipboardAction, monitorAction;
+    private readonly MenuItem? transferAction;
     private readonly MenuItem? appAction;
     private readonly DesktopHud hud=new();
     private readonly TextBlock? appStatus;
@@ -70,7 +71,7 @@ internal sealed class DesktopViewer : Window
     internal DesktopViewer(string device, Action<DesktopInput> send, Func<string,bool> sendText, Action stop,
         Action<string> listFiles,Action<string> getFile,Action<bool> syncClipboard,
         (string Title,string Id,ImageSource Icon)? app=null,bool streaming=false,Action? openApps=null,Action? focusApp=null,
-        RemoteDeviceShortcut? shortcut=null)
+        RemoteDeviceShortcut? shortcut=null,Action<Window>? openTransfer=null)
     {
         this.send = send;
         this.focusApp=focusApp;
@@ -94,6 +95,8 @@ internal sealed class DesktopViewer : Window
 
         var root = new DockPanel();
         root.SetResourceReference(Panel.BackgroundProperty,"Panel");
+        if (openTransfer is not null)
+            transferAction=hud.Action("文件传输","transfer",()=>openTransfer(this),initiallyVisible:false);
         fileAction = hud.Action("显示目标文件","folder",()=>
         {
             var show=fileDock!.Visibility!=Visibility.Visible;
@@ -339,6 +342,7 @@ internal sealed class DesktopViewer : Window
         canSendText = canControl && textSupported;
         pending="正在接收画面…";
         close.Header="结束会话";
+        if (transferAction is not null) transferAction.Visibility=Visibility.Visible;
         UpdateInputResume();
         RenderHud();
         if (canControl) moves.Start();

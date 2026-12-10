@@ -51,6 +51,7 @@ internal static partial class Program
         if (args.FirstOrDefault()=="--settings-ui") return RunSettingsUi(args.ElementAtOrDefault(1));
         if (args.FirstOrDefault()=="--titlebar-status") return RunTitlebarStatus(args.ElementAtOrDefault(1));
         if (args.FirstOrDefault()=="--tray") return TrayProbe.Run(args.ElementAtOrDefault(1));
+        if (args.FirstOrDefault()=="--remote-file-widget") return new RemoteFileProbeApp(args.ElementAtOrDefault(1)).Run();
         var app=new Application { ShutdownMode=ShutdownMode.OnExplicitShutdown };
         foreach (string resource in new[] { "Palettes/Light.xaml","Theme.xaml" })
             app.Resources.MergedDictionaries.Add(new ResourceDictionary { Source=new($"pack://application:,,,/CampusLink;component/{resource}") });

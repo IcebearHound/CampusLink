@@ -30,7 +30,7 @@ internal sealed partial class MoonlightViewer : Window
     internal MoonlightViewer(nint stream,string title,bool clipboard,Action<bool> syncClipboard,
         Action<bool> focusChanged,Action stop,Action displayOff,Func<bool> getSystemShortcuts,Func<bool,bool> setSystemShortcuts,
         WindowState initialState=WindowState.Normal,
-         ViewState? priorView=null,bool clipboardEnabled=true,Action? openApps=null)
+        ViewState? priorView=null,bool clipboardEnabled=true,Action? openApps=null,Action<Window>? openTransfer=null)
     {
         this.stream=stream;
         this.focusChanged=focusChanged;
@@ -53,6 +53,7 @@ internal sealed partial class MoonlightViewer : Window
         hud.More.ToolTip="远程桌面设置 · Ctrl+Alt+Shift+S 切换实时串流统计";
         UpdateLink(default);
         hud.ShowSignal();
+        if (openTransfer is not null) hud.Action("文件传输","transfer",()=>openTransfer(this));
         if (clipboard)
         {
             bool enabled=clipboardEnabled;

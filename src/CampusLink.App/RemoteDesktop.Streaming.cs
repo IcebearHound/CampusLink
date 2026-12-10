@@ -383,7 +383,7 @@ internal sealed partial class RemoteDesktop
                 ()=>End(s,"本机显示器已关闭，远程桌面已结束。"),
                 ()=>ForwardStreamSystemShortcuts,TrySetStreamSystemShortcuts,
                 s.Viewer?.WindowState ?? WindowState.Normal,viewState,clipboardEnabled,
-                s.Peer.Wire.SupportsRemoteAppWindows ? ()=>OpenAppPicker(s) : null);
+                s.Peer.Wire.SupportsRemoteAppWindows ? ()=>OpenAppPicker(s) : null,openTransfer:TransferAction(s));
             if (session!=s) { viewer.Dismiss(); return; }
             s.StreamViewer=viewer;
             viewer.SetDesktopState(s.DesktopPaused,s.StreamInputBlocked);

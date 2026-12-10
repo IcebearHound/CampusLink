@@ -309,13 +309,22 @@ public partial class MainWindow : Window
     internal Task SendSelectedPathsAsync(string[] paths,Window? sendOwner = null) =>
         ImportIntoAsync(paths,browser.SelectedGroup,sendOwner);
 
-    private async Task ImportIntoAsync(string[] paths,object? group,Window? owner=null)
+    private Task ImportIntoAsync(string[] paths,object? group,Window? owner=null) =>
+        browser.WorkspaceFor(group) is { } files
+            ? ImportIntoAsync(paths,files,browser.WorkspaceName(group),browser.CaptureGroupSender(group,owner))
+            : Task.CompletedTask;
+
+    internal WidgetWindow CreateRemoteTransferWidget(WidgetWindow.RemoteTransfer transfer) => new(state,this,transfer);
+
+    internal Task ImportRemoteFilesAsync(string[] paths,WidgetWindow.RemoteTransfer transfer,Action<string> notice) =>
+        ImportIntoAsync(paths,transfer.Target.Workspace(),"共享文件区",transfer.Target.Send,transfer.Available,notice);
+
+    private async Task ImportIntoAsync(string[] paths,WorkspaceFiles files,string workspaceName,
+        Func<IReadOnlyList<Source>,Task>? send,Func<bool>? canSend=null,Action<string>? notice=null)
     {
-        if (ChangingWorkspace) { state.Say("共享工作区正在处理文件，请稍候。"); return; }
-        if (browser.WorkspaceFor(group) is not { } files) return;
-        var send=browser.CaptureGroupSender(group,owner);
+        if (ChangingWorkspace) { (notice ?? state.Say)("共享工作区正在处理文件，请稍候。"); return; }
         importing = true;
-        ShowImport("clock","正在存入工作区","正在读取文件和文件夹…");
+        Report("clock","正在存入工作区","正在读取文件和文件夹…");
         var progress = new Progress<(int Saved, int Total)>(step =>
         {
             if (!importing) return;
@@ -331,7 +340,7 @@ public partial class MainWindow : Window
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
-            ShowImport("alert","未能添加全部文件",
+            Report("alert","未能添加全部文件",
                 "已经写入的文件仍在工作区。" + ex.Message);
             return;
         }
@@ -340,13 +349,20 @@ public partial class MainWindow : Window
             importing = false;
             UpdateWorkspaceViews();
         }
-        if (items.Count == 0) { ShowImport("folder","没有可添加的文件","空文件夹和符号链接会跳过。"); return; }
-        ShowImport("check","已存入"+browser.WorkspaceName(group),
-            $"{items.Count} 项 · " + (send is null ? "已保存在本机" : "传输进度见传输活动"));
-        if (send is not null) await send(items);
+        if (items.Count == 0) { Report("folder","没有可添加的文件","空文件夹和符号链接会跳过。"); return; }
+        bool ready=send is not null && canSend?.Invoke()!=false;
+        Report("check","已存入"+workspaceName,
+            $"{items.Count} 项 · " + (ready ? "传输进度见传输活动" : "已保存在本机"));
+        if (ready) await send!(items);
+
+        void Report(string icon,string title,string detail)
+        {
+            ShowImport(icon,title,detail,announce:notice is null);
+            notice?.Invoke(title+" · "+detail);
+        }
     }
 
-    private void ShowImport(string icon,string title,string detail)
+    private void ShowImport(string icon,string title,string detail,bool announce=true)
     {
         var key = icon switch { "check" => "Success", "alert" => "Warn", _ => "Accent" };
         ImportIcon.Kind = icon;
@@ -357,7 +373,7 @@ public partial class MainWindow : Window
         ImportProgress.IsIndeterminate = icon == "clock";
         ImportFeedback.Visibility = Visibility.Visible;
         if (UIElementAutomationPeer.FromElement(ImportTitle) is { } peer) peer.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
-        if (icon != "clock" && (!IsVisible || WindowState == WindowState.Minimized)) state.Say(title + " · " + detail);
+        if (announce && icon != "clock" && (!IsVisible || WindowState == WindowState.Minimized)) state.Say(title + " · " + detail);
     }
 
     private Task ShareFilesAsync(object target, IReadOnlyList<Source> items) =>
