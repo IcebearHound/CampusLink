@@ -24,13 +24,26 @@ internal static class ClipboardFormatProbe
         image.SetImage(BitmapSource.Create(2,2,96,96,PixelFormats.Bgr32,null,new byte[16],8));
         CheckHistoryCopy(image,DataFormats.Bitmap);
 
+        string[] paths = [@"C:\Temp\报告.txt", @"C:\Temp\图像.png"];
+        var files = ClipboardBridge.FileCopy(paths);
+        if (!files.GetDataPresent(Origin,false) || !files.GetDataPresent(Private,false))
+            throw new IOException("Files must stay local after re-entering Windows clipboard.");
+        CheckNativeDword(files,"Preferred DropEffect",1);
+        CheckNativeFileDrop(files,paths);
+        if (ClipboardBridge.ReadFileCopy(files) is not { } copied || !System.Linq.Enumerable.SequenceEqual(copied,paths))
+            throw new IOException("The Windows file clipboard was not recognized.");
+        var cut = ClipboardBridge.FileCopy(paths);
+        cut.SetData("Preferred DropEffect",new MemoryStream(new byte[] {2,0,0,0}),autoConvert:false);
+        if (ClipboardBridge.ReadFileCopy(cut) is not null)
+            throw new IOException("A local cut was interpreted as a remote file copy.");
+
         var pairing = new DataObject();
         pairing.SetText("TEST-1234");
         ClipboardBridge.MarkLocalCopy(pairing,includeInHistory:false);
         if (!pairing.GetDataPresent(Private,false) || !pairing.GetDataPresent(Origin,false) ||
             pairing.GetDataPresent(History,false) || pairing.GetDataPresent(Cloud,false))
             throw new IOException("Private copies must still be excluded from both history and cloud sync.");
-        Console.WriteLine("Clipboard text, bitmap, history and cloud exclusion formats passed.");
+        Console.WriteLine("Clipboard text, bitmap, native file drop, copy-only, history and cloud exclusion formats passed.");
     }
 
     private static void CheckHistoryCopy(DataObject data, string contentFormat)
@@ -42,6 +55,33 @@ internal static class ClipboardFormatProbe
         CheckNativeDword(data,History,1);
         CheckNativeDword(data,Cloud,0);
     }
+
+    private static void CheckNativeFileDrop(DataObject data,string[] paths)
+    {
+        var request = new FORMATETC
+        {
+            cfFormat = unchecked((short)DataFormats.GetDataFormat(DataFormats.FileDrop).Id),
+            dwAspect = DVASPECT.DVASPECT_CONTENT,
+            lindex = -1,
+            tymed = TYMED.TYMED_HGLOBAL
+        };
+        ((System.Runtime.InteropServices.ComTypes.IDataObject)data).GetData(ref request,out var medium);
+        try
+        {
+            if (DragQueryFile(medium.unionmember,uint.MaxValue,null,0) != paths.Length)
+                throw new IOException("Explorer cannot enumerate the files.");
+            for (uint i=0; i<paths.Length; i++)
+            {
+                var name = new System.Text.StringBuilder(512);
+                if (DragQueryFile(medium.unionmember,i,name,(uint)name.Capacity) == 0 || name.ToString() != paths[i])
+                    throw new IOException("Explorer cannot read the original Unicode paths.");
+            }
+        }
+        finally { ReleaseStgMedium(ref medium); }
+    }
+
+    [DllImport("shell32.dll",CharSet=CharSet.Unicode)]
+    private static extern uint DragQueryFile(IntPtr drop,uint index,System.Text.StringBuilder? path,uint size);
 
     private static void CheckNativeDword(DataObject data, string format, int expected)
     {

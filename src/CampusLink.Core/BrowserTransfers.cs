@@ -34,7 +34,7 @@ public sealed class BrowserIncoming(Guid id, Guid peer, string kind, string name
 }
 
 /// <summary>Web workspace v1 protocol. One file in each direction; receiver credits bound queued bytes.</summary>
-public sealed class BrowserTransfers(string directory, Func<string, string>? cachePayload = null, WorkspaceFiles? workspace = null, bool autoAccept = true, bool clipboardEnabled = true, bool rememberDevices = false, bool desktopClipboardOnly = false) : IDisposable
+public sealed class BrowserTransfers(string directory, Func<string, string>? cachePayload = null, WorkspaceFiles? workspace = null, bool autoAccept = true, bool clipboardEnabled = true, bool rememberDevices = false, bool desktopClipboardOnly = false, bool clipboardFiles = false) : IDisposable
 {
     public const int Chunk = 16384, WindowBytes = 16 * Chunk;
     public const long MaxFile = 1L << 30, MaxText = 1L << 20, MaxImage = 12L << 20;
@@ -75,6 +75,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
         Send(link,new {type="known-device",device=local});
         return await link.Device.Task.WaitAsync(TimeSpan.FromSeconds(5),linked.Token).ConfigureAwait(false);
     }
+    public bool SupportsClipboardFiles => current is { ClipboardFiles:true, Controls:true, Clipboard:not null };
     public bool SupportsControls => current?.Controls == true;
     public event Action<Guid>? ResumeRequested;
     public event Action<Guid>? OutgoingCanceled;
@@ -121,7 +122,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
         public Guid Peer;
         public BrowserClipboard? Clipboard;
         public bool DesktopEnabled, DesktopRecovery;
-        public bool Paths, Controls, KnownDevices, KnownReconnect;
+        public bool Paths, Controls, KnownDevices, KnownReconnect, ClipboardFiles;
         public volatile bool PeerAllowsReconnect, IntentionalClose;
         public readonly TaskCompletionSource Goodbye = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly TaskCompletionSource<KnownDevice> Device = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -155,15 +156,17 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
         try
         {
             bool streaming=transport.Desktop?.LocalStreaming==true;
-            Send(link,new {type="hello",version=1,session,clipboard=clipboardEnabled ? 1 : 0,desktopClipboard=transport.Desktop is not null && (clipboardEnabled || desktopClipboardOnly) ? 1 : 0,paths=Volatile.Read(ref receiveWorkspace) is not null,transferControl=1,desktop=transport.Desktop is null ? 0 : 1,desktopText=transport.Desktop is not null,desktopApp=transport.Desktop is not null ? 1 : 0,desktopAppWindows=transport.Desktop is not null ? 1 : 0,desktopAppTrust=transport.Desktop is not null ? 1 : 0,desktopLinkCheck=transport.Desktop is not null ? 1 : 0,desktopRecovery=transport.Desktop is not null && transport is BrowserRtc {CanNegotiateDesktopRecovery:true} ? 1 : 0,desktopVideo=(byte)(transport.Desktop?.LocalVideo ?? DesktopVideoFormats.None),desktopScroll=transport.Desktop?.LocalScroll==true ? 1 : 0,desktopStreaming=streaming ? 1 : 0,desktopStreamClipboard=streaming ? 1 : 0,desktopChallenge=transport.Desktop?.LocalChallenge,knownDevices=rememberDevices?1:0,knownReconnect=rememberDevices?1:0});
+            Send(link,new {type="hello",version=1,session,clipboard=clipboardEnabled ? 1 : 0,desktopClipboard=transport.Desktop is not null && (clipboardEnabled || desktopClipboardOnly) ? 1 : 0,paths=Volatile.Read(ref receiveWorkspace) is not null,transferControl=1,clipboardFiles=clipboardFiles ? 1 : 0,desktop=transport.Desktop is null ? 0 : 1,desktopText=transport.Desktop is not null,desktopApp=transport.Desktop is not null ? 1 : 0,desktopAppWindows=transport.Desktop is not null ? 1 : 0,desktopAppTrust=transport.Desktop is not null ? 1 : 0,desktopLinkCheck=transport.Desktop is not null ? 1 : 0,desktopRecovery=transport.Desktop is not null && transport is BrowserRtc {CanNegotiateDesktopRecovery:true} ? 1 : 0,desktopVideo=(byte)(transport.Desktop?.LocalVideo ?? DesktopVideoFormats.None),desktopScroll=transport.Desktop?.LocalScroll==true ? 1 : 0,desktopStreaming=streaming ? 1 : 0,desktopStreamClipboard=streaming ? 1 : 0,desktopChallenge=transport.Desktop?.LocalChallenge,knownDevices=rememberDevices?1:0,knownReconnect=rememberDevices?1:0});
             await link.Hello.Task.WaitAsync(TimeSpan.FromSeconds(8),token).ConfigureAwait(false);
         }
         catch { transport.Dispose(); throw; }
     }
 
     public static bool IsLargeClipboard(string kind) => kind is "clipboard-text" or "clipboard-image";
+    internal const string ClipboardFilesKind = "clipboard-files";
+    private static bool IsBoundClipboard(string kind) => IsLargeClipboard(kind) || kind == ClipboardFilesKind;
     public static long Limit(string kind) => kind switch
-        { "file" => MaxFile, "text" => MaxText, "image" => MaxImage, "clipboard-text" or "clipboard-image" => MaxClipboard, _ => 0 };
+        { "file" => MaxFile, "text" => MaxText, "image" => MaxImage, "clipboard-text" or "clipboard-image" or ClipboardFilesKind => MaxClipboard, _ => 0 };
     public static bool NeedsConsent(long size,BrowserFolder? group = null) => size > ConfirmationBytes || group is not null;
     public string? ClipboardTransferToken(int consent) => Clipboard?.TransferToken(consent);
     public bool CanSendClipboard(string? binding) => SupportsControls && Clipboard?.AuthorizesTransfer(binding,true) == true;
@@ -176,6 +179,10 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
         return value.Length == 0 ? "CampusLink" : value;
     }
 
+    private static bool CanTransferClipboard(Link link,string kind,string? binding,bool outbound) =>
+        link.Controls && (kind != ClipboardFilesKind || link.ClipboardFiles) &&
+        link.Clipboard?.AuthorizesTransfer(binding,outbound) == true;
+
     public async Task<BrowserOutgoing> PrepareAsync(string path,string kind,string name,CancellationToken token,string? relative=null,
         BrowserFolder? group=null,string? binding=null)
     {
@@ -187,7 +194,8 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
             IsLargeClipboard(kind) && file.Length <= ConfirmationBytes) throw new IOException("超出传输大小限制。");
         if (NeedsConsent(file.Length,group) && (!SupportsControls || group is not null && !SupportsPaths))
             throw new IOException("对方版本不支持大内容接收确认，请先更新。");
-        if (IsLargeClipboard(kind) && !CanSendClipboard(binding)) throw new IOException("剪贴板绑定已解除。");
+        if (IsBoundClipboard(kind) && (current is not { } link || !CanTransferClipboard(link,kind,binding,true)))
+            throw new IOException("剪贴板绑定已解除或对方不支持此格式。");
         string hash = Convert.ToHexStringLower(await SHA256.HashDataAsync(file,token).ConfigureAwait(false));
         return new(Guid.NewGuid(),peer,kind,SafeName(name),path,file.Length,hash,relative,group,binding);
     }
@@ -259,7 +267,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
         {
             ct.ThrowIfCancellationRequested();
             if (sending.Error is { } failure) throw failure;
-            if (IsLargeClipboard(item.Kind) && link.Clipboard?.AuthorizesTransfer(item.Binding,true) != true)
+            if (IsBoundClipboard(item.Kind) && !CanTransferClipboard(link,item.Kind,item.Binding,true))
                 throw new IOException("剪贴板绑定已解除。");
         }
 
@@ -300,7 +308,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
                 return;
             }
             if (link.Receiving != item || item.Status != "waiting") return;
-            if (IsLargeClipboard(item.Kind) && link.Clipboard?.AuthorizesTransfer(item.Binding,false) != true) return;
+            if (IsBoundClipboard(item.Kind) && !CanTransferClipboard(link,item.Kind,item.Binding,false)) return;
             try { Accept(link,item); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
             {
@@ -326,7 +334,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
 
     public bool CanRetry(BrowserIncoming item) => current is { Controls:true } link && link.Peer == item.Peer &&
         item.Status is "paused" or "interrupted" or "canceled" or "failed" &&
-        (!IsLargeClipboard(item.Kind) || link.Clipboard?.AuthorizesTransfer(item.Binding,false) == true);
+        (!IsBoundClipboard(item.Kind) || CanTransferClipboard(link,item.Kind,item.Binding,false));
 
     public void RequestRetry(BrowserIncoming item)
     {
@@ -423,13 +431,14 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
             link.KnownReconnect=link.KnownDevices && Number(obj,"knownReconnect")==1;
             link.Peer = other;
             link.Controls = Number(obj,"transferControl") == 1;
+            link.ClipboardFiles = clipboardFiles && Number(obj,"clipboardFiles") == 1;
             bool manualClipboard = clipboardEnabled && Number(obj,"clipboard") == 1;
             bool desktopClipboard = (clipboardEnabled || desktopClipboardOnly) && link.DesktopEnabled &&
                 Number(obj,"desktopClipboard") == 1;
             if (manualClipboard || desktopClipboard)
             {
                 link.Clipboard = new(session, other, message => Send(link,message), bytes => link.Transport.Send(bytes),
-                    manualClipboard, desktopClipboard);
+                    manualClipboard, desktopClipboard, link.ClipboardFiles && link.Controls);
                 link.Clipboard.Changed += () => _ = InvalidateClipboardAsync(link);
             }
             link.Hello.TrySetResult(other);
@@ -513,9 +522,9 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
                 !Regex.IsMatch(hash,"^[0-9a-f]{64}$") || kind is null || Limit(kind) == 0 ||
                 size < 0 || size > Limit(kind) || kind != "file" && size == 0)
             { TrySend(link,new {type="skip",id}); return; }
-            string? binding = IsLargeClipboard(kind) ? Value(obj,"binding") : null;
-            if (IsLargeClipboard(kind) && (size <= ConfirmationBytes || !link.Controls ||
-                link.Clipboard?.AuthorizesTransfer(binding,false) != true))
+            string? binding = IsBoundClipboard(kind) ? Value(obj,"binding") : null;
+            if ((IsLargeClipboard(kind) && size <= ConfirmationBytes) ||
+                (IsBoundClipboard(kind) && !CanTransferClipboard(link,kind,binding,false)))
             { TrySend(link,new {type="skip",id}); return; }
             incoming.TryGetValue(id,out var old);
             BrowserFolder? group = null;
@@ -611,7 +620,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
                     return;
                 }
             }
-            if (IsLargeClipboard(r.Kind) && link.Clipboard?.AuthorizesTransfer(r.Binding,false) != true)
+            if (IsBoundClipboard(r.Kind) && !CanTransferClipboard(link,r.Kind,r.Binding,false))
             {
                 TrySend(link,new {type="cancel",id});
                 Drop(link,r,"canceled");
@@ -631,7 +640,15 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
                 }
             }
             else if (cachePayload is not null)
-                r.Path = TransferCache.Publish(r.Path, r.Kind == "text" ? r.Name + ".txt" : r.Name);
+            {
+                try { r.Path = TransferCache.Publish(r.Path, r.Kind == "text" ? r.Name + ".txt" : r.Name); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    TrySend(link,new {type="interrupt",id});
+                    Drop(link,r,"failed");
+                    return;
+                }
+            }
             r.Completed = true;
             Change(r,"done");
         }
@@ -688,7 +705,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
             foreach (var row in incoming.Values)
             {
                 if (row.Peer != link.Peer || row.Status is not ("waiting" or "receiving" or "paused" or "interrupted" or "failed") ||
-                    !IsLargeClipboard(row.Kind) || link.Clipboard?.AuthorizesTransfer(row.Binding,false) == true) continue;
+                    !IsBoundClipboard(row.Kind) || CanTransferClipboard(link,row.Kind,row.Binding,false)) continue;
                 TrySend(link,new {type="cancel",row.Id});
                 Drop(link,row,"canceled");
             }

@@ -21,7 +21,7 @@ public partial class MainWindow
     {
         var sharing = SettingsSection(page, "同步");
         var binding = SettingsRow(sharing, "clipboard", "绑定剪贴板",
-            "双方同意后同步新复制的文本和图片；远程桌面会话期间自动绑定。超过 100 MB 仍需确认。");
+            "双方同意后同步新复制的文本和图片；Windows 文件需确认接收。远程桌面会话期间可自动绑定。");
         bindingToggle = SettingsAction(binding.Controls, "请求绑定", "link", () =>
         {
             if (!browser.Connected && browser.ClipboardBinding is null) Switch("Connect");
@@ -91,7 +91,7 @@ public partial class MainWindow
             try
             {
                 bool answer = await Requests.AskAsync("同意绑定剪贴板？",
-                    $"「{browser.ClipboardPeerName}」请求绑定剪贴板。同意后，两端新复制的文本和图片会自动同步，任一方都可解除。",
+                    $"「{browser.ClipboardPeerName}」请求绑定剪贴板。同意后，两端新复制的文本和图片会自动同步，Windows 文件仍需确认接收。任一方都可解除绑定。",
                     "同意绑定",stop.Token);
                 if (!stop.IsCancellationRequested && live == browser.ClipboardBinding) live.Respond(request,answer);
             }

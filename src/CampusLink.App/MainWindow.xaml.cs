@@ -101,7 +101,7 @@ public partial class MainWindow : Window
         SourceInitialized += (_, _) =>
         {
             if (HwndSource.FromHwnd(new WindowInteropHelper(this).Handle) is { } source)
-                clipboardBridge = new(source, ClipboardFeedback, () => browser.ClipboardBinding, RecordBoundClipboard,browser.ShareClipboardAsync);
+                clipboardBridge = new(source, ClipboardFeedback, () => browser.ClipboardBinding, RecordBoundClipboard,browser.ShareClipboardAsync,browser.ShareClipboardFilesAsync);
             browser.CloudStatus.Start();
             ipv6Status.Start();
         };

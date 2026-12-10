@@ -685,7 +685,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         allow.SetResourceReference(Control.ForegroundProperty,"Ink");
         body.Children.Add(allow);
         if (!allow.IsEnabled) Caption(body,"管理员模式仅支持观看。");
-        var clipboard=new CheckBox { Content="同步新复制的文本和图片",IsChecked=true,
+        var clipboard=new CheckBox { Content=peer.Clipboard?.SupportsFiles==true ? "同步剪贴板（文件需确认接收）" : "同步新复制的文本和图片",IsChecked=true,
             Visibility=peer.Clipboard is not null ? Visibility.Visible : Visibility.Collapsed };
         var workspace=new CheckBox { Content="允许浏览和接收本机共享文件",IsChecked=true,
             Visibility=WorkspaceOwner is null ? Visibility.Collapsed : Visibility.Visible };

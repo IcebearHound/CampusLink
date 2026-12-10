@@ -186,7 +186,7 @@ internal static class BrowserSmoke
         using var guest=new BrowserRtc(false);
         var workspace = new WorkspaceFiles(Path.Combine(sandbox, "shared-b"));
         workspace.Open();
-        using var a=new BrowserTransfers(Path.Combine(sandbox,"rtc-a"),workspace:new(Path.Combine(sandbox,"shared-a")));
+        using var a=new BrowserTransfers(Path.Combine(sandbox,"rtc-a"),workspace:new(Path.Combine(sandbox,"shared-a")),clipboardFiles:true);
         var fileCache = Path.Combine(sandbox,"file-cache");
         var clipCache = Path.Combine(sandbox,"clip-cache");
         using var b=new BrowserTransfers(Path.Combine(sandbox,"rtc-b"),kind =>
@@ -236,6 +236,15 @@ internal static class BrowserSmoke
         var back = await toA.Task.WaitAsync(TimeSpan.FromSeconds(5),token);
         if (back.Kind != "text" || Encoding.UTF8.GetString(back.Data) != "复制到另一端" || !clipboardA.CanApply(back.Revision))
             throw new IOException("Clipboard did not synchronize in the reverse direction.");
+        if (a.SupportsClipboardFiles || b.SupportsClipboardFiles)
+            throw new IOException("Clipboard files negotiated with an older peer.");
+        try
+        {
+            await a.PrepareAsync(path,BrowserTransfers.ClipboardFilesKind,"跨平台.bin",token,
+                binding:a.ClipboardTransferToken(clipboardA.CaptureConsent()!.Value));
+            throw new InvalidOperationException("Clipboard files were prepared for an older peer.");
+        }
+        catch (IOException) { }
         await TestControlledNativeTransfers(a,b,workspace,path,sandbox,token);
         var disabled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         clipboardA.Changed += () => { if (!clipboardA.Active) disabled.TrySetResult(); };

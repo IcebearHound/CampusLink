@@ -272,9 +272,9 @@ internal static class DesktopSmoke
         const DesktopVideoFormats legacy=DesktopVideoFormats.H264|DesktopVideoFormats.Av1;
         using var a=new BrowserRtc(true,useStun:false,desktopEnabled:true,desktopVideo:DesktopVideoFormats.All);
         using var b=new BrowserRtc(false,useStun:false,desktopEnabled:true,desktopVideo:legacy) { CanNegotiateDesktopRecovery=false };
-        using var filesA=new BrowserTransfers(Path.Combine(root,"desktop-a"),clipboardEnabled:false,desktopClipboardOnly:true);
+        using var filesA=new BrowserTransfers(Path.Combine(root,"desktop-a"),clipboardEnabled:false,desktopClipboardOnly:true,clipboardFiles:true);
         using var filesB=new BrowserTransfers(Path.Combine(root,"desktop-b"),workspace:new(Path.Combine(root,"desktop-shared")),
-            clipboardEnabled:false,desktopClipboardOnly:true);
+            clipboardEnabled:false,desktopClipboardOnly:true,clipboardFiles:true);
         b.RemoteDescription(await a.LocalDescriptionAsync(true,token),true);
         a.RemoteDescription(await b.LocalDescriptionAsync(false,token),false);
         await Task.WhenAll(filesA.AttachAsync(a,token),filesB.AttachAsync(b,token));
@@ -366,12 +366,13 @@ internal static class DesktopSmoke
         if (!hostClip.Publish("text","远程会话剪贴板"u8.ToArray()) ||
             !(await synced.Task.WaitAsync(TimeSpan.FromSeconds(5),token)).AsSpan().SequenceEqual("远程会话剪贴板"u8))
             throw new IOException("Room clipboard did not arrive through the paired file channel.");
+        await sending.WaitAsync(TimeSpan.FromSeconds(10),token);
+        await ClipboardFileSmoke.RunAsync(filesA,filesB,id,root,token);
         var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         viewerClip.Changed += () => { if (!viewerClip.Active) stopped.TrySetResult(); };
         hostClip.SetDesktopSession(null);
         await stopped.Task.WaitAsync(TimeSpan.FromSeconds(5),token);
         if (viewerClip.Publish("text","must not sync"u8.ToArray())) throw new IOException("Clipboard still active after remote stop.");
-        await sending.WaitAsync(TimeSpan.FromSeconds(10),token);
         var row=await received.Task.WaitAsync(TimeSpan.FromSeconds(8),token);
         if (await File.ReadAllTextAsync(row.Path,token)!=payload) throw new IOException("Desktop traffic interfered with file transfer.");
         b.Dispose();

@@ -75,7 +75,7 @@ internal sealed partial class RemoteDesktop
         s.Window=prompt;
         Caption(panel,"「"+peer.Name+"」请求观看屏幕并操作鼠标和键盘。只允许你认识的设备。仅观看请改用备用远程桌面。");
         if (peer.Wire.SupportsRemoteAppWindows) Caption(panel,"对方也可从共享屏幕中选取应用窗口单独查看。");
-        var clipboard=new CheckBox { Content="同步新复制的文本和图片",IsChecked=true,Margin=new(0,8,0,0),
+        var clipboard=new CheckBox { Content=peer.Clipboard?.SupportsFiles==true ? "同步剪贴板（文件需确认接收）" : "同步新复制的文本和图片",IsChecked=true,Margin=new(0,8,0,0),
             Visibility=peer.Wire.SupportsStreamingClipboard && peer.Clipboard is not null ? Visibility.Visible : Visibility.Collapsed };
         panel.Children.Add(clipboard);
         var remember=new CheckBox {Content="信任此设备：免确认远程桌面和查看主屏应用",Margin=new(0,8,0,0),IsEnabled=Trusted is not null};

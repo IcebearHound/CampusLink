@@ -22,6 +22,8 @@ public sealed class ClipboardBridge : IDisposable
     private readonly Func<BrowserClipboard?> binding;
     private readonly Action<string, byte[], string> boundCopy;
     private readonly Func<string,byte[],int,Task> shareLarge;
+    private readonly Func<string[],BrowserClipboard,int,Task> shareFiles;
+    internal static uint Sequence => GetClipboardSequenceNumber();
     private uint last;
     private bool disposed;
 
@@ -37,10 +39,11 @@ public sealed class ClipboardBridge : IDisposable
     private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
 
     public ClipboardBridge(HwndSource source, Action<string> feedback,
-        Func<BrowserClipboard?> binding, Action<string, byte[], string> boundCopy, Func<string,byte[],int,Task> shareLarge)
+        Func<BrowserClipboard?> binding, Action<string, byte[], string> boundCopy, Func<string,byte[],int,Task> shareLarge,
+        Func<string[],BrowserClipboard,int,Task> shareFiles)
     {
         this.source = source; this.feedback = feedback;
-        this.binding = binding; this.boundCopy = boundCopy; this.shareLarge = shareLarge;
+        this.binding = binding; this.boundCopy = boundCopy; this.shareLarge = shareLarge; this.shareFiles = shareFiles;
         source.AddHook(Hook);
         if (!AddClipboardFormatListener(source.Handle)) feedback("无法启动 Windows 剪贴板监听。");
     }
@@ -76,8 +79,14 @@ public sealed class ClipboardBridge : IDisposable
                 {
                     var data = Clipboard.GetDataObject();
                     if (data is null || data.GetDataPresent(Origin,false) || data.GetDataPresent(Private,false) ||
-                        Excludes(data,IncludeInHistory) || Excludes(data,UploadToCloud) ||
-                        data.GetDataPresent(DataFormats.FileDrop,false)) return;
+                        Excludes(data,IncludeInHistory) || Excludes(data,UploadToCloud)) return;
+                    if (data.GetDataPresent(DataFormats.FileDrop,false))
+                    {
+                        var paths = ReadFileCopy(data);
+                        if (paths is not null && sequence == Sequence && bound == binding() && bound.CaptureConsent() == consent)
+                            await shareFiles(paths,bound,consent);
+                        return;
+                    }
                     if (data.GetDataPresent(DataFormats.UnicodeText) && data.GetData(DataFormats.UnicodeText) is string { Length: > 0 } text)
                     {
                         if (WebInvitationLink.MayContainInvite(text)) { feedback("配对邀请不会通过共享剪贴板自动发送。"); return; }
@@ -112,6 +121,34 @@ public sealed class ClipboardBridge : IDisposable
         }
         catch (Exception ex) when (ex is ExternalException or IOException or InvalidOperationException or ArgumentException or NotSupportedException)
         { if (!disposed) feedback("剪贴板暂时不可用，未同步此项。"); }
+    }
+
+    private const string DropEffect = "Preferred DropEffect";
+    internal static string[]? ReadFileCopy(IDataObject data)
+    {
+        // A cut is not a cross-device move. Leave it to the local shell.
+        if (data.GetDataPresent(DropEffect,false))
+        {
+            if (data.GetData(DropEffect,false) is not MemoryStream stream) return null;
+            // OLE may already have rendered this stream to another consumer.
+            long position = stream.Position;
+            Span<byte> effect = stackalloc byte[4];
+            stream.Position = 0;
+            int count = stream.Read(effect);
+            stream.Position = position;
+            if (count != effect.Length || (BinaryPrimitives.ReadInt32LittleEndian(effect) & 1) == 0) return null;
+        }
+        return data.GetData(DataFormats.FileDrop,false) is string[] { Length: > 0 } paths ? paths : null;
+    }
+
+    internal static DataObject FileCopy(string[] paths)
+    {
+        var files = new System.Collections.Specialized.StringCollection();
+        files.AddRange(paths);
+        var content = new DataObject();
+        content.SetFileDropList(files);
+        content.SetData(DropEffect,new MemoryStream([1,0,0,0]),autoConvert:false);
+        return MarkLocalCopy(content,includeInHistory:false);
     }
 
     internal static bool IsShortCode(string text)

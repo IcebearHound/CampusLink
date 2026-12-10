@@ -93,7 +93,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
         CloudStatus=new(main,signaling.CheckServiceAsync);
         CloudStatus.AvailabilityChanged+=RefreshCloudPairing;
         meshApi=new(service);
-        transfers = new(cache.LegacyWebRoot, kind => TransferCache.NewPayload(cache.Root(kind != "file"), TransferCache.PartialName), main.SharedFiles,rememberDevices:true);
+        transfers = new(cache.LegacyWebRoot, kind => TransferCache.NewPayload(cache.Root(kind != "file"), TransferCache.PartialName), main.SharedFiles,rememberDevices:true,clipboardFiles:true);
         transfers.IncomingChanged += row => main.Dispatcher.InvokeAsync(() => { if (!closed) { PaintIncoming(row); Refresh(); } });
         transfers.SentProgress += (row,n) => main.Dispatcher.InvokeAsync(() =>
         {
@@ -612,7 +612,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
                     else
                     {
                         outgoing = null;
-                        sent.Text = "剪贴板绑定已解除，大剪贴板未发送。";
+                        sent.Text = "剪贴板绑定已解除，剪贴板内容未发送。";
                         Refresh();
                         await RunSending();
                     }
@@ -725,45 +725,50 @@ internal sealed partial class BrowserWorkspace : IDisposable
         return jobs;
     }
 
-    internal async Task ShareClipboardAsync(string kind, byte[] bytes, int consent)
+    internal Task ShareClipboardAsync(string kind, byte[] bytes, int consent) =>
+        QueueClipboardAsync("clipboard-"+kind,kind == "text" ? "剪贴板文本.txt" : "剪贴板图片.png",consent,
+            (path,token) => File.WriteAllBytesAsync(path,bytes,token));
+
+    private async Task QueueClipboardAsync(string kind,string name,int consent,Func<string,CancellationToken,Task> stage)
     {
+        string label = kind == BrowserTransfers.ClipboardFilesKind ? "剪贴板文件" : "大剪贴板";
         var target = ClipboardRoomPeer;
         var engine = ClipboardEngine;
         if (engine.Peer is not { } peer || engine.ClipboardTransferToken(consent) is not { } binding ||
             !engine.CanSendClipboard(binding))
-        { main.ToastMessage("对方版本不支持大剪贴板接收确认，请先更新。"); return; }
-        if (main.CacheCleaning) { main.ToastMessage("正在清理缓存，请重新复制大剪贴板。"); return; }
-        if (target?.Upload is not null) { main.ToastMessage("请先处理发给此设备的传输，再重新复制大剪贴板。"); return; }
+        { main.ToastMessage($"未能发送{label}，请检查剪贴板绑定和两端版本。"); return; }
+        if (main.CacheCleaning) { main.ToastMessage($"正在清理缓存，请重新复制{label}。"); return; }
+        if (target?.Upload is not null) { main.ToastMessage($"请先处理发给此设备的传输，再重新复制{label}。"); return; }
         if (sendQueue.Count >= 5000) { main.ToastMessage("发送队列已满，请稍后重新复制。"); return; }
-        string name = kind == "text" ? "剪贴板文本.txt" : "剪贴板图片.png";
         clipboardWrites++;
         try
         {
-            var path = cache.NewOutgoing(true,name);
+            var path = cache.NewOutgoing(true,kind == BrowserTransfers.ClipboardFilesKind ? "文件.clip" : name);
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(engine.ConnectionClosed);
-            try { await File.WriteAllBytesAsync(path,bytes,stop.Token); }
+            try { await stage(path,stop.Token); }
             catch
             {
                 try { File.Delete(path); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
                 throw;
             }
-            if (closed || engine != ClipboardEngine || !engine.CanSendClipboard(binding)) { File.Delete(path); return; }
-            var job = new SendJob(peer,name,token => engine.PrepareAsync(path,"clipboard-"+kind,name,token,binding:binding),Binding:binding);
+            if (closed || engine != ClipboardEngine || engine.Clipboard?.CaptureConsent() != consent || !engine.CanSendClipboard(binding))
+            { File.Delete(path); return; }
+            var job = new SendJob(peer,name,token => engine.PrepareAsync(path,kind,name,token,binding:binding),Binding:binding);
             if (target is not null)
             {
                 if (target.Upload is null) await StartRoomUpload(target,[job]);
                 else
                 {
                     File.Delete(path);
-                    main.ToastMessage("请先处理发给此设备的传输，再重新复制大剪贴板。");
+                    main.ToastMessage($"请先处理发给此设备的传输，再重新复制{label}。");
                 }
                 return;
             }
             sendQueue.Add(job);
-            main.ToastMessage("大剪贴板已加入传输队列，等待对方接收。");
+            main.ToastMessage($"{label}已加入传输队列，等待对方接收。");
             if (outgoing is null) _ = RunSending();
         }
-        catch (Exception ex) when (Expected(ex)) { if (!closed) main.ToastMessage("大剪贴板未发送，请重新复制。"); }
+        catch (Exception ex) when (Expected(ex)) { if (!closed) main.ToastMessage($"{label}未发送：{Message(ex)}"); }
         finally { clipboardWrites--; }
     }
 
@@ -874,14 +879,19 @@ internal sealed partial class BrowserWorkspace : IDisposable
                 bool folder = row.Group is not null;
                 string name = folder ? row.Relative!.Split('/')[0] : row.Relative ?? row.Name;
                 string sender = string.IsNullOrWhiteSpace(peer) ? "对方设备" : peer;
-                string payload = row.Kind switch { "file" => folder ? "文件夹" : "文件", _ => "剪贴板内容" };
+                string payload = row.Kind switch
+                { "file" => folder ? "文件夹" : "文件", BrowserTransfers.ClipboardFilesKind => "剪贴板文件", _ => "剪贴板内容" };
                 string size = FileSize.Format(row.Group?.Size ?? row.Size);
+                bool fileClipboard = row.Kind == BrowserTransfers.ClipboardFilesKind;
                 receiveRequests[row] = main.Requests.ShowOffer($"接收{payload}请求",
-                    $"「{sender}」发来{payload}：{name} · {size}。",folder ? "接收文件夹" : "接收",
+                    $"「{sender}」发来{payload}：{name} · {size}。" +
+                        (fileClipboard ? " 接收后到目标文件夹按 Ctrl+V 粘贴。" : ""),
+                    folder ? "接收文件夹" : fileClipboard ? "接收并复制" : "接收",
                     allow => RespondToTransfer(row,allow));
             }
         }
         else if (receiveRequests.Remove(row,out var request)) request.Dispose();
+        if (row.Kind == BrowserTransfers.ClipboardFilesKind) TrackClipboardFileOffer(row);
         if(row.Status=="expired")
         {
             roomOffers.Remove(row);
@@ -925,7 +935,8 @@ internal sealed partial class BrowserWorkspace : IDisposable
         ui.Actions.Children.Clear();
         if(row.Status=="waiting")
         {
-            Button(ui.Actions,row.Group is null ? "接收" : "接收文件夹",() => RespondToTransfer(row,true),"download");
+            Button(ui.Actions,row.Kind == BrowserTransfers.ClipboardFilesKind ? "接收并复制" :
+                row.Group is null ? "接收" : "接收文件夹",() => RespondToTransfer(row,true),"download");
             Button(ui.Actions,"拒绝",() => RespondToTransfer(row,false),"close");
         }
         if (row.Status=="receiving") Button(ui.Actions,"暂停接收",() => RunReceiveAction(() => engine.PauseAsync(row)),"pause");
@@ -939,14 +950,22 @@ internal sealed partial class BrowserWorkspace : IDisposable
                 main.RecordReceived(roomOffers.ContainsKey(row) ? Guid.NewGuid() : row.Id,row.Path,row.Size,notify:true);
                 Button(ui.Actions,"显示文件",() => main.Locate(row.Path),"folder");
             }
-            Button(ui.Actions,"另存为",() => Save(row),"download");
+            if (row.Kind == BrowserTransfers.ClipboardFilesKind)
+                Button(ui.Actions,"复制文件",() => CopyClipboardFilesAsync(row),"copy");
+            else Button(ui.Actions,"另存为",() => Save(row),"download");
             if(row.Kind=="text") Button(ui.Actions,"复制文本",() => Copy(row),"copy");
             if(row.Kind=="image") Button(ui.Actions,"复制图片",() => Copy(row),"copy");
         }
     }
     private Task Decide(BrowserIncoming row,bool accept) => RunReceiveAction(() => Receiver(row).DecideAsync(row,accept));
-    private Task RespondToTransfer(BrowserIncoming row,bool accept) =>
-        RunReceiveAction(() => Receiver(row).DecideAsync(row,accept,onlyWaiting:true));
+    private Task RespondToTransfer(BrowserIncoming row,bool accept)
+    {
+        var engine = Receiver(row);
+        if (accept && row.Status == "waiting" && row.Kind == BrowserTransfers.ClipboardFilesKind &&
+            engine.Clipboard is { } live && live == ClipboardBinding && live.CaptureConsent() is { } consent)
+            filePasteOnArrival[row] = (live,consent,ClipboardBridge.Sequence);
+        return RunReceiveAction(() => engine.DecideAsync(row,accept,onlyWaiting:true));
+    }
     private async Task RunReceiveAction(Func<Task> action)
     {
         try { await action(); }

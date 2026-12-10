@@ -471,7 +471,7 @@ internal sealed partial class BrowserWorkspace
     {
         var engine=new BrowserTransfers(cache.LegacyWebRoot,
             kind=>TransferCache.NewPayload(cache.Root(kind!="file"),TransferCache.PartialName),
-            current.Files,autoAccept:!cloud,rememberDevices:true);
+            current.Files,autoAccept:!cloud,rememberDevices:true,clipboardFiles:true);
         var owner=new RoomPeer(current,member,engine) { Cloud=cloud };
         engine.IncomingChanged+=row=>main.Dispatcher.InvokeAsync(()=>{
             if (closed) return;
@@ -532,7 +532,7 @@ internal sealed partial class BrowserWorkspace
                     upload.Cancel?.Cancel();
                     CancelRoomUpload(p,upload);
                     p.Upload = null;
-                    PaintRoomUpload(p,upload,"abandoned","剪贴板绑定已解除，大剪贴板未发送。");
+                    PaintRoomUpload(p,upload,"abandoned","剪贴板绑定已解除，剪贴板内容未发送。");
                 }
                 main.RefreshClipboardBinding();
             });

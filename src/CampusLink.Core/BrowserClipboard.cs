@@ -4,7 +4,7 @@ namespace CampusLink.Core;
 
 /// <summary>Optional, connection-scoped clipboard stream. File frames never exceed Chunk bytes.</summary>
 public sealed class BrowserClipboard(Guid session, Guid peer, Action<object> control, Action<byte[]> data,
-    bool manual = true, bool desktop = false)
+    bool manual = true, bool desktop = false, bool files = false)
 {
     public const int FrameSize = BrowserTransfers.Chunk + 1;
     private const int Batch = 8 * BrowserTransfers.Chunk;
@@ -30,6 +30,7 @@ public sealed class BrowserClipboard(Guid session, Guid peer, Action<object> con
 
     public bool ManualAvailable => manual;
     public bool SupportsDesktop => desktop;
+    public bool SupportsFiles => files;
     private bool DesktopOffered => desktopSession is { } id && stoppedDesktop != id && peerStoppedDesktop != id &&
         !desktopPaused && !(peerDesktopSession==id && peerDesktopPaused);
     public bool Automatic { get { lock (gate) return Active && localManual != local; } }

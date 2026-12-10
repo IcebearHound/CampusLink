@@ -1,0 +1,78 @@
+using System.Runtime.InteropServices;
+
+namespace CampusLink.App;
+
+internal sealed partial class BrowserWorkspace
+{
+    private readonly Dictionary<BrowserIncoming,(BrowserClipboard Live,int Consent,uint Sequence)> filePasteOnArrival = [];
+    private readonly Dictionary<BrowserIncoming,string[]> clipboardFileCopies = [];
+    private readonly HashSet<BrowserIncoming> preparingFileCopies = [];
+
+    internal Task ShareClipboardFilesAsync(string[] paths,BrowserClipboard live,int consent)
+    {
+        if (closed || live != ClipboardBinding || live.CaptureConsent() != consent) return Task.CompletedTask;
+        if (!ClipboardEngine.SupportsClipboardFiles)
+        {
+            if (live.Automatic) main.ToastMessage("两端都需要更新 Windows 版 CampusLink 才能复制文件。");
+            return Task.CompletedTask;
+        }
+        string name = paths.Length == 1 ? BrowserTransfers.SafeName(Path.GetFileName(paths[0])) : $"{paths.Length} 个文件";
+        return QueueClipboardAsync(BrowserTransfers.ClipboardFilesKind,name,consent,
+            (path,token) => Task.Run(() => ClipboardFileBatch.Pack(path,paths,token),token));
+    }
+
+    private void TrackClipboardFileOffer(BrowserIncoming row)
+    {
+        if (row.Status == "done" && filePasteOnArrival.Remove(row,out var approval))
+            _ = CopyClipboardFilesAsync(row,approval);
+        else if (row.Status is "failed" or "canceled" or "skipped" or "expired")
+        {
+            filePasteOnArrival.Remove(row);
+            clipboardFileCopies.Remove(row);
+        }
+    }
+
+    private async Task CopyClipboardFilesAsync(BrowserIncoming row,(BrowserClipboard Live,int Consent,uint Sequence)? approval = null)
+    {
+        if (closed || row.Status != "done" || !preparingFileCopies.Add(row)) return;
+        clipboardWrites++;
+        try
+        {
+            uint sequence = approval?.Sequence ?? ClipboardBridge.Sequence;
+            bool CanApply() => !closed && row.Status == "done" && ClipboardBridge.Sequence == sequence &&
+                (approval is not { } grant || ClipboardBinding == grant.Live && grant.Live.CaptureConsent() == grant.Consent);
+
+            if (main.CacheCleaning || !CanApply())
+            {
+                if (!closed) main.ToastMessage("到传输记录点「复制文件」，再到目标文件夹粘贴。");
+                return;
+            }
+            if (!clipboardFileCopies.TryGetValue(row,out var paths) || !paths.All(File.Exists))
+            {
+                var root = cache.Root(true);
+                paths = await Task.Run(() => ClipboardFileBatch.Unpack(row.Path,root));
+                if (closed) return;
+                clipboardFileCopies[row] = paths;
+            }
+            var content = ClipboardBridge.FileCopy(paths);
+            for (int attempt=0; CanApply(); attempt++)
+            {
+                try
+                {
+                    Clipboard.SetDataObject(content,true);
+                    main.ToastMessage("文件已复制。请到目标文件夹按 Ctrl+V。");
+                    return;
+                }
+                catch (ExternalException) when (attempt < 4) { await Task.Delay(40 * (attempt+1)); }
+            }
+            if (!closed) main.ToastMessage("剪贴板已变化。到传输记录点「复制文件」可重新复制。");
+        }
+        catch (Exception ex) when (Expected(ex))
+        { if (!closed) main.ToastMessage("无法复制收到的文件：" + Message(ex)); }
+        finally
+        {
+            clipboardWrites--;
+            preparingFileCopies.Remove(row);
+        }
+    }
+}
