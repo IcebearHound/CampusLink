@@ -54,8 +54,11 @@ internal static class RemoteShortcutProbe
                 var properties=((dynamic)wscript).CreateShortcut(path);
                 try
                 {
-                    if ((string)properties.TargetPath!=target.Executable || (string)properties.Arguments!=target.Arguments)
-                        throw new IOException("The saved Shell Link does not open the correct CampusLink device.");
+                    string actualExe=properties.TargetPath, actualArguments=properties.Arguments;
+                    if (!string.Equals(actualExe,target.Executable,StringComparison.OrdinalIgnoreCase))
+                        throw new IOException($"The saved Shell Link targets '{actualExe}' instead of '{target.Executable}'.");
+                    if (actualArguments!=target.Arguments)
+                        throw new IOException($"The saved Shell Link has arguments '{actualArguments}' instead of '{target.Arguments}'.");
                 }
                 finally { Marshal.ReleaseComObject(properties); }
             }
