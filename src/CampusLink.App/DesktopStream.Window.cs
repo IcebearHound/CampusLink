@@ -82,7 +82,7 @@ internal sealed partial class DesktopStream
                     int sequence=next++;
                     pacing.Sent(sequence,frame.Image.Length,continuation ? 0 : Stopwatch.GetElapsedTime(started).TotalMilliseconds,
                         cost.Motion,cost.Initial,continuation:continuation,frameEpoch:epoch);
-                    (frame with { Sequence=sequence }).Send(wire,id,ct);
+                    SendFrame(frame,sequence,wire,id,ct);
                 }
             }
         }

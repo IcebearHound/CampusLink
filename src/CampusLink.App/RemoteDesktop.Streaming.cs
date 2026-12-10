@@ -131,6 +131,35 @@ internal sealed partial class RemoteDesktop
         byte features=(byte)(DesktopLinkMonitor.QueueFeature | ClipboardPauseFeature | (s.Clipboard ? ClipboardFeature : 0));
         if (!Send(s,DesktopMessage.Features,[features]) || !Send(s,DesktopMessage.StreamReady,[0])) return;
         if (s.Clipboard) SetClipboardSession(s,true);
+        if (s.StreamHost is { } host) _=WatchStreamPerformance(s,host);
+    }
+
+    private async Task WatchStreamPerformance(Session s,ManagedDesktopHost host)
+    {
+        var token=s.Life.Token;
+        using var timer=new PeriodicTimer(TimeSpan.FromSeconds(1));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(token))
+            {
+                try
+                {
+                    var sample=await host.PerformanceAsync(token);
+                    if (session!=s) return;
+                    if (sample is not { } active) continue;
+                    BeginMetrics(s).UpdateStream(active);
+                    TrySend(s.Peer,s.Id,DesktopMessage.StreamMetrics,active.Encode());
+                }
+                catch (HttpRequestException ex) when (ex.StatusCode is HttpStatusCode.NotFound or
+                    HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden) { return; }
+                catch (Exception ex) when (ex is IOException or HttpRequestException or OperationCanceledException or System.Text.Json.JsonException)
+                {
+                    if (token.IsCancellationRequested) return;
+                    // A missing sample does not interrupt desktop sharing.
+                }
+            }
+        }
+        catch (Exception ex) when (token.IsCancellationRequested && ex is OperationCanceledException or ObjectDisposedException) { }
     }
 
     private async Task ExpireInitialPairing(Session s,CancellationToken token)
@@ -179,6 +208,9 @@ internal sealed partial class RemoteDesktop
         else if (kind==DesktopMessage.StreamPaired && s.Phase==Phase.Hosting && s.AwaitingPin &&
             s.StreamPairConfirmation is not null && body.IsEmpty)
             _=CompleteStreamPairing(s);
+        else if (kind==DesktopMessage.StreamMetrics && s.Phase==Phase.Viewing && !s.AwaitingPin &&
+            StreamPerformance.Decode(body.Span) is { } sample)
+            BeginMetrics(s).UpdateStream(sample);
         else if (kind==DesktopMessage.Decline && s.Phase==Phase.Requesting)
             End(s,"对方拒绝了请求，或当前无法共享桌面。请确认对方电脑已解锁且没有其他远程桌面会话，再试一次。",send:false);
         else if (kind==DesktopMessage.End && body.IsEmpty)
@@ -315,8 +347,8 @@ internal sealed partial class RemoteDesktop
                 s.Viewer?.WindowState ?? WindowState.Normal,viewState,clipboardEnabled);
             if (session!=s) { viewer.Dismiss(); return; }
             s.StreamViewer=viewer;
+            BeginMetrics(s);
             if (s.StreamVideo is { } video) viewer.SetVideo(video);
-            if (s.PeerReportsQueue) s.Link??=new();
             var request=s.Viewer;
             s.Window=s.Viewer=null;
             request?.Close();

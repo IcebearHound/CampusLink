@@ -132,6 +132,7 @@ internal sealed partial class RemoteDesktop
         s.AppPicker=null;
         s.LastHeard=clock.GetTimestamp();
         s.Phase=Phase.Viewing;
+        BeginMetrics(s);
         viewer.Closed+=(_,_)=> { if (s.Window==viewer) End(s,close:false); };
         viewer.DisplayPowerChanged+=awake=>
         {
@@ -156,11 +157,11 @@ internal sealed partial class RemoteDesktop
             if (session!=s || EndIfExpired(s)) return;
             if (!target.Available) throw new IOException("应用窗口已不可用。");
             if (!ShowSharingStatus(s,null,false,"正在共享应用："+target.Entry.Title)) return;
-            var stream=s.Stream=new DesktopStream();
             s.Phase=Phase.Hosting;
             s.LastHeard=clock.GetTimestamp();
             s.Peer.LastRequest=0;
             if (!Send(s,DesktopMessage.AppStarted,icon ?? [])) return;
+            var stream=s.Stream=new DesktopStream(metrics:BeginMetrics(s));
             await Task.Factory.StartNew(()=>stream.RunWindow(target,s.Peer.Wire,s.Id,ct),
                 CancellationToken.None,TaskCreationOptions.LongRunning,TaskScheduler.Default);
         }

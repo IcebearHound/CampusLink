@@ -4,7 +4,7 @@ using Drawing = System.Drawing;
 
 namespace CampusLink.App;
 
-internal sealed partial class DesktopStream(DesktopVideoFormats formats=DesktopVideoFormats.None)
+internal sealed partial class DesktopStream(DesktopVideoFormats formats=DesktopVideoFormats.None, DesktopSessionMetrics? metrics=null)
 {
     private readonly DesktopPacing pacing=new(formats!=DesktopVideoFormats.None);
     private readonly DesktopVideoEncoder video=new(formats);
@@ -12,6 +12,12 @@ internal sealed partial class DesktopStream(DesktopVideoFormats formats=DesktopV
     internal void Presented(int sequence) => pacing.Presented(sequence);
     internal bool ViewerAwake => (pacing.DisplayEpoch&1)==0;
     internal void SetViewerAwake(bool awake) => pacing.SetViewerAwake(awake);
+
+    private void SendFrame(DesktopFrame frame, int sequence, DesktopTransport wire, Guid id, CancellationToken ct)
+    {
+        (frame with { Sequence=sequence }).Send(wire,id,ct);
+        metrics?.NativeFrame(frame,sent:true);
+    }
 
     internal void Run(Drawing.Rectangle area,DesktopTransport wire,Guid id,CancellationToken ct,Action<DesktopCapture>? draw=null,
         Action<int,long>? frameSent=null)
@@ -127,7 +133,7 @@ internal sealed partial class DesktopStream(DesktopVideoFormats formats=DesktopV
                     int sequence=next++;
                     pacing.Sent(sequence,frame.Image.Length,work,motion,initial,observation,continuation,stale ? epoch-1 : epoch);
                     frameSent?.Invoke(sequence,capturedAt);
-                    (frame with { Sequence=sequence }).Send(wire,id,ct);
+                    SendFrame(frame,sequence,wire,id,ct);
                 }
             }
         }

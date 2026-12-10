@@ -171,6 +171,17 @@ internal static partial class Program
             await Until(()=>requester.Viewer is null);
             if (remote.IsVisible || !notices.Any(x=>x.Contains("应用已关闭",StringComparison.Ordinal)))
                 throw new IOException("Closing the target did not retire the isolated viewer.");
+            if (requester.LastReport is not { Mode:RemoteDesktop.Mode.App, Hosting:false, Bytes:>0, AverageFps:>0, Width:>0 } ||
+                host.LastReport is not { Mode:RemoteDesktop.Mode.App, Hosting:true, Bytes:>0, AverageFps:>0 })
+                throw new IOException("Both ends must record duration and actual picture metrics when the shared application closes.");
+            var report=Application.Current.Windows.OfType<Window>().Single(w=>w.Title=="远程会话报告" && w.Owner==localMain);
+            if (!Elements<TextBlock>(report).Any(text=>text.Text=="总流量") ||
+                !Elements<TextBlock>(report).Any(text=>text.Text=="会话趋势"))
+                throw new IOException("The ended session did not open a visual report.");
+            if (preview is not null) await SaveWindow(report,Path.ChangeExtension(preview,".report.png"));
+            Click(report,"完成");
+            if (report.IsVisible || requester.LastReport is null || localFiles.Peer is null)
+                throw new IOException("Closing the report must keep the report available and file transfer connected.");
             Console.WriteLine("PASS closing the selected app ends sharing instead of switching targets.");
         }
         finally

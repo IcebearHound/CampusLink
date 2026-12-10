@@ -119,11 +119,35 @@ internal static class StreamingDesktopProbe
             DesktopProtocol.Send(wire,DesktopMessage.Decline,id);
             Check((await notice.Task.WaitAsync(token)).Contains("对方拒绝了请求",StringComparison.Ordinal),
                 "A declined streaming request must not be shown as an unsupported peer.");
+            Check(remote.LastReport is null,"A canceled or declined streaming request must not create a session report.");
 
             remote.Request(tracked);
             Check(await inbox.MoveNextAsync() &&
                 DesktopProtocol.TryRead(inbox.Current,out var native,out _) && native==DesktopMessage.Request,
                 "The original button did not keep the original protocol.");
+            DesktopProtocol.TryRead(inbox.Current,out _,out var nativeId);
+            DesktopProtocol.Send(wire,DesktopMessage.Accept,nativeId,[0]);
+            byte[] image;
+            using (var jpeg=new MemoryStream())
+            {
+                var encoder=new JpegBitmapEncoder();
+                encoder.Frames.Add(BitmapFrame.Create(BitmapSource.Create(32,24,96,96,PixelFormats.Bgr32,null,
+                    new byte[32*24*4],32*4)));
+                encoder.Save(jpeg);
+                image=jpeg.ToArray();
+            }
+            new DesktopFrame(1,new(32,24,0,0,32,24),image).Send(wire,nativeId,token);
+            while (true)
+            {
+                Check(await inbox.MoveNextAsync(),"Native viewer closed before acknowledging a frame.");
+                if (DesktopProtocol.TryRead(inbox.Current,out var type,out var current) &&
+                    type==DesktopMessage.Presented && current==nativeId) break;
+            }
+            DesktopProtocol.Send(wire,DesktopMessage.End,nativeId);
+            while (remote.LastReport is null) await Task.Delay(10,token);
+            Check(remote.LastReport is { Mode:RemoteDesktop.Mode.Screen, Width:32, Height:24, AverageFps:>0 } report &&
+                report.Bytes==image.Length && localFiles.Peer is not null,
+                "A remote stop must report native picture statistics without disconnecting paired devices.");
             Console.WriteLine("PASS streaming availability guidance, scoped trust, request/receipt, cancel and decline without disconnecting files");
         }
         finally

@@ -1,7 +1,9 @@
 using System;
 using System.Buffers.Binary;
 using System.IO;
+using System.Text.Json;
 using CampusLink.App;
+using CampusLink.Core;
 
 internal static partial class Program
 {
@@ -84,6 +86,53 @@ internal static partial class Program
         Check(link.Snapshot() is { Bars:0,TimeoutCount:1,ProbeCount:1 },"a never-confirmed peer must stay gray");
         Console.WriteLine("PASS link-quality policy: latency, jitter, timeout, local/host backlog, expiry, legacy probes and recovery.");
         CheckStreamingFrameRate();
+        CheckSessionMetrics();
+    }
+
+    private static void CheckSessionMetrics()
+    {
+        var clock=new LinkClock();
+        var native=new DesktopSessionMetrics(clock,streaming:false);
+        native.NativeFrame(new(1,new(640,480,0,0,640,480),new byte[100_000]),sent:false);
+        native.Presented();
+        clock.Step(1000);
+        native.Sample(new(4,20,null,0,1,null,null));
+        native.NativeFrame(new(2,new(640,480,0,0,640,480),new byte[150_000]),sent:false);
+        clock.Step(1000);
+        var report=native.Finish("fixture",RemoteDesktop.Mode.Screen,false,"done",new(2,100,null,0,1,null,null));
+        if (report is not { Bytes:250_000, AverageFps:.5, AverageMbps:1, Width:640, Height:480, AverageLatency:60 } ||
+            report.QualitySeconds[4]!=1 || report.QualitySeconds[2]!=1 || report.Trend.Length!=2)
+            throw new IOException("Native totals must count media bytes independently of successfully presented frames.");
+
+        using var data=JsonDocument.Parse("""
+            {"sessions":[
+                {"active":false,"control_only":false},
+                {"active":true,"control_only":true},
+                {"active":true,"control_only":false,"width":1920,"height":1080,"fps":120,"bitrate_kbps":30000,
+                 "measured_bitrate_kbps":8000,"host_latency":{"frames_total":48,"recent_fps":48.5}}
+            ]}
+            """);
+        var sample=StreamPerformance.FromSunshine(data.RootElement);
+        if (sample is not { Kbps:8000, Fps:48.5, Width:1920, Height:1080 } ||
+            StreamPerformance.Decode(sample.Value.Encode())!=sample || StreamPerformance.Decode([1,2,3]) is not null)
+            throw new IOException("Sunshine metrics must use observed rates and preserve them through the remote data channel.");
+        using var invalid=JsonDocument.Parse("""{"sessions":[{"active":true,"control_only":false,"width":1920,"height":1080,"bitrate_kbps":30000}]}""");
+        if (StreamPerformance.FromSunshine(invalid.RootElement) is not null)
+            throw new IOException("A configured bitrate cannot be used as an observed rate.");
+
+        var stream=new DesktopSessionMetrics(clock,streaming:true);
+        stream.UpdateStream(sample.Value);
+        clock.Step(1000);
+        stream.Sample(default);
+        clock.Step(3500);
+        stream.Sample(default); // e.g. Moonlight is switching to a new FPS tier.
+        stream.UpdateStream(sample.Value with { Kbps=4000, Fps=31.5 });
+        clock.Step(1000);
+        var result=stream.Finish("fixture",RemoteDesktop.Mode.Streaming,true,"done",default);
+        if (result is not { Bytes:1_500_000, AverageFps:40, AverageMbps:6, MediaSampleSeconds:2 } ||
+            result.Duration.TotalSeconds!=5.5 || result.Trend[1].Mbps is not null)
+            throw new IOException("A stale streaming sample filled a gap or an FPS switch reset the totals.");
+        Console.WriteLine("PASS session metrics: native frame accounting, measured Sunshine samples, and missing intervals across streaming restarts.");
     }
 
     private static void CheckStreamingFrameRate()

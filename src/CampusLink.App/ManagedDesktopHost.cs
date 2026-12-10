@@ -66,7 +66,8 @@ internal sealed class ManagedDesktopHost : IDisposable
                         {
                             BaseAddress=new("https://localhost:47990/"),
                             Timeout=TimeSpan.FromSeconds(2),
-                            MaxResponseContentBufferSize=64*1024
+                            // Performance snapshots include the current stream and recent FPS switches.
+                            MaxResponseContentBufferSize=384*1024
                         };
                         http.DefaultRequestHeaders.Add("X-Sunshine-Local-Token",localToken);
                         var host=new ManagedDesktopHost(process,http);
@@ -131,6 +132,9 @@ internal sealed class ManagedDesktopHost : IDisposable
             throw new IOException("Sunshine 没有返回配对状态。");
         return clients.GetArrayLength();
     }
+
+    internal async Task<StreamPerformance?> PerformanceAsync(CancellationToken token) =>
+        StreamPerformance.FromSunshine(await ReadAsync("api/perf/current",token).ConfigureAwait(false));
 
     internal static string? DecodePin(ReadOnlySpan<byte> bytes) =>
         bytes.Length==4 && bytes.IndexOfAnyExceptInRange((byte)'0',(byte)'9')<0 ? System.Text.Encoding.ASCII.GetString(bytes) : null;

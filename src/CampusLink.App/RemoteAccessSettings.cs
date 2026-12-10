@@ -38,6 +38,12 @@ internal sealed class RemoteAccessSettings
             Content=new ScrollViewer {Content=body,VerticalScrollBarVisibility=ScrollBarVisibility.Auto}
         };
         AddOverview(body,window);
+        if (desktop.LastReport is not null)
+        {
+            var reports=new WrapPanel { Margin=new(0,10,0,0) };
+            body.Children.Add(reports);
+            Add(reports,"最近一次会话报告","history",()=>desktop.ShowReport(window));
+        }
         var permissions=new StackPanel {Margin=new(0,19,0,0)};
         body.Children.Add(permissions);
         permissions.Children.Add(MainWindow.CardHeading("远程桌面信任","check"));

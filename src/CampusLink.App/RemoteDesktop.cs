@@ -73,6 +73,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         public string? VerifiedKey, AutomaticMailbox;
         public long LastWorkspaceRequest;
         public DesktopLinkMonitor? Link;
+        public DesktopSessionMetrics? Metrics;
         public bool PeerReportsQueue, PeerSupportsClipboardPause;
         public bool Workspace, Clipboard, FeaturesReceived;
     }
@@ -239,7 +240,9 @@ internal sealed partial class RemoteDesktop : IDisposable
             int size=link.StartProbe(body,s.PeerReportsQueue);
             if (size>0 && !TrySend(s.Peer,s.Id,DesktopMessage.Probe,body[..size])) link.CancelProbe();
         }
-        ShowLink(s,link.Snapshot());
+        var quality=link.Snapshot();
+        s.Metrics?.Sample(quality);
+        ShowLink(s,quality);
     }
 
     private static void ShowLink(Session s,DesktopLinkQuality quality)
@@ -420,6 +423,7 @@ internal sealed partial class RemoteDesktop : IDisposable
 
     private async Task Display(Session s, DesktopFrame frame)
     {
+        s.Metrics?.NativeFrame(frame,sent:false);
         if (frame.Format==DesktopPixels.Scroll)
         {
             if (!s.Peer.Wire.LocalScroll) throw new IOException("对方发送了未经协商的滚动区域。");
@@ -480,6 +484,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         {
             if (session!=s || s.Peer.Wire.Closed.IsCancellationRequested || s.Viewer is null) return false;
             paint(s.Viewer);
+            s.Metrics?.Presented();
             return true;
         },DispatcherPriority.Input);
         if (drawn) DesktopPresentation.Acknowledge(s.Peer.Wire,s.Id,sequence);
@@ -514,7 +519,7 @@ internal sealed partial class RemoteDesktop : IDisposable
             s.Control=body.Span[0]==1;
             Interlocked.Exchange(ref s.LastHeard,clock.GetTimestamp());
             s.Phase=Phase.Viewing;
-            s.Link=new();
+            BeginMetrics(s);
             s.Clipboard=s.Peer.Clipboard is not null;
             if (s.Clipboard) SetClipboardSession(s,true);
             s.Viewer?.Accepted(s.Control,s.Peer.Wire.SupportsTextInput);
@@ -540,7 +545,7 @@ internal sealed partial class RemoteDesktop : IDisposable
     private void ProbeSignal(Session s,DesktopMessage kind,ReadOnlyMemory<byte> body)
     {
         if (session!=s) return;
-        if (kind==DesktopMessage.Probe && s.Phase==Phase.Hosting)
+        if (kind==DesktopMessage.Probe && (s.Phase==Phase.Hosting || s.Phase==Phase.Viewing && s.Metrics is not null))
         {
             Span<byte> reply=stackalloc byte[sizeof(long)+sizeof(int)];
             int size=DesktopLinkMonitor.WriteReply(body.Span,s.Peer.Wire.BufferedBytes,reply);
@@ -633,7 +638,6 @@ internal sealed partial class RemoteDesktop : IDisposable
         if (!DesktopInputTarget.IsInteractiveDesktop()) { End(s,"当前桌面不可共享。",decline:true); return; }
         if (!ShowSharingStatus(s,allow ? monitor.Bounds : null,clipboard,"正在共享屏幕")) return;
 
-        s.Stream=new DesktopStream(s.Peer.Wire.RemoteVideo);
         s.Control=allow;
         Interlocked.Exchange(ref s.LastHeard,clock.GetTimestamp());
         s.Phase=Phase.Hosting;
@@ -641,6 +645,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         s.Peer.LastRequest=0;
         var ct=s.Life.Token;
         if (!Send(s,DesktopMessage.Accept,[(byte)(allow ? 1 : 0)])) return;
+        s.Stream=new DesktopStream(s.Peer.Wire.RemoteVideo,BeginMetrics(s));
         s.Workspace=workspace && WorkspaceOwner is not null && s.Peer.OfferFile is not null;
         s.Clipboard=clipboard && s.Peer.Clipboard is not null;
         if (s.Clipboard || s.AutomaticMailbox is not null) SetClipboardSession(s,true);
@@ -935,6 +940,8 @@ internal sealed partial class RemoteDesktop : IDisposable
     {
         if (session!=s) return;
         session=null;
+        var report=s.Metrics?.Finish(s.Peer.Name,s.SessionMode,s.Phase==Phase.Hosting,notice ?? "会话已结束。",
+            s.Link?.Snapshot() ?? default);
         bool returnToWorkspace=!s.App && (s.Viewer is not null || s.StreamViewer is not null);
         if ((s.SessionMode==Mode.Screen && s.Phase is (Phase.Hosting or Phase.Viewing)) || (s.Streaming && s.Clipboard))
             SetClipboardSession(s,false);
@@ -951,6 +958,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         if (returnToWorkspace && !disposed && Application.Current is not App { Quitting:true })
             DesktopActivation.Show(main);
         if (!disposed && notice is not null) notify(notice);
+        if (report is not null) PublishReport(report);
     }
 
     private void SessionSwitch(object sender, SessionSwitchEventArgs e)
@@ -979,6 +987,7 @@ internal sealed partial class RemoteDesktop : IDisposable
     public void Dispose()
     {
         disposed=true;
+        reportWindow?.Close();
         pendingRepair=null;
         SystemEvents.SessionSwitch-=SessionSwitch;
         SystemEvents.DisplaySettingsChanged-=DisplayChanged;
