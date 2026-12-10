@@ -11,6 +11,8 @@ using System.Windows.Media;
 using System.Windows.Threading;
 using Microsoft.Win32;
 using CampusLink.UI;
+using Ellipse=System.Windows.Shapes.Ellipse;
+using Shape=System.Windows.Shapes.Shape;
 
 namespace CampusLink.App;
 
@@ -20,6 +22,7 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer toastClock;
     private readonly Dictionary<string, FrameworkElement> pages;
     private readonly BrowserWorkspace browser;
+    private readonly ReachabilityProbe ipv6Status;
     private readonly CacheLocations cache;
     private readonly DispatcherTimer cacheClock;
     private ClipboardBridge? clipboardBridge;
@@ -46,7 +49,6 @@ public partial class MainWindow : Window
     internal Window? RemoteViewer => browser.RemoteViewer;
     internal DeviceRequestAlerts Requests { get; }
     internal bool DeviceConnected => browser.Connected;
-    internal bool ShowingConnectionIndicators => DesktopShell.IsVisible;
     internal string DeviceConnectionStatus => DeviceConnected ? "已连接" : browser.Pairing ? "正在配对" : "未连接";
     internal string DeviceDisplayName => browser.Connected ? browser.PeerName : "还未连接设备";
     internal bool CacheCleaning { get; private set; }
@@ -58,7 +60,7 @@ public partial class MainWindow : Window
 
     public MainWindow(RelayState state) : this(state,new Uri(BrowserPairing.DefaultService)) { }
 
-    internal MainWindow(RelayState state,Uri pairingService)
+    internal MainWindow(RelayState state,Uri pairingService,Func<CancellationToken,Task<bool>>? ipv6Probe=null)
     {
         this.state = state;
         InitializeComponent();
@@ -66,6 +68,7 @@ public partial class MainWindow : Window
         DataContext = state;
         cache = new(state);
         browser = new(this,cache,pairingService);
+        ipv6Status=new(this,ipv6Probe ?? NetworkDiagnostics.CanReachIpv6Async);
         workspaceFolder = new(SharedFiles.Root,state.DataDirectory,state.IsDefaultProfile,state.CacheKey);
         RetiredWorkspaceDrive.Remove(SharedFiles.Root);
         localFiles=new(this,SharedFiles,()=>browser.CaptureGroupSender(browser.SelectedGroup,this),sendHint:"发送到当前组");
@@ -81,7 +84,13 @@ public partial class MainWindow : Window
             if (IsVisible && state.Options.FirstRunGuideCompleted == false && !initialGuidePresented)
                 ShowGuide();
         };
-        DesktopShell.IsVisibleChanged += (_, _) => browser.WatchCloudAvailability();
+        DesktopShell.IsVisibleChanged += (_, _) =>
+        {
+            if (DesktopShell.IsVisible && WindowState!=WindowState.Minimized) CheckNetworkStatus();
+        };
+        browser.CloudStatus.Changed+=RefreshNetworkStatus;
+        ipv6Status.Changed+=RefreshNetworkStatus;
+        RefreshNetworkStatus();
         RefreshConnectionView();
         toastClock = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
         toastClock.Tick += (_, _) => { toastClock.Stop(); Toast.Visibility = Visibility.Collapsed; };
@@ -92,6 +101,8 @@ public partial class MainWindow : Window
         {
             if (HwndSource.FromHwnd(new WindowInteropHelper(this).Handle) is { } source)
                 clipboardBridge = new(source, ClipboardFeedback, () => browser.ClipboardBinding, RecordBoundClipboard,browser.ShareClipboardAsync);
+            browser.CloudStatus.Start();
+            ipv6Status.Start();
         };
         StateChanged += (_, _) =>
         {
@@ -100,7 +111,7 @@ public partial class MainWindow : Window
             string label = maximized ? "还原窗口" : "最大化";
             AutomationProperties.SetName(MaximizeButton, label);
             MaximizeButton.ToolTip = label;
-            browser.WatchCloudAvailability();
+            if (IsVisible && WindowState!=WindowState.Minimized) CheckNetworkStatus();
         };
     }
 
@@ -137,7 +148,7 @@ public partial class MainWindow : Window
 
     internal void RefreshConnectionView()
     {
-        RefreshTitleStatusLights();
+        RefreshDeviceStatus();
         browser.RenderWorkbench(GroupCards);
         localFiles.CanSend(DeviceConnected);
         NoGroups.Visibility=browser.HasGroups ? Visibility.Collapsed : Visibility.Visible;
@@ -159,23 +170,54 @@ public partial class MainWindow : Window
         ConnectionStatus.SetResourceReference(TextBlock.ForegroundProperty, active ? "Success" : "Soft");
     }
 
-    private void RefreshTitleStatusLights()
+    private void RefreshDeviceStatus()
     {
         var (deviceStatus, deviceBrush) = browser.HasConnectedDevice ? ("已连接", "Success") :
             browser.PairingAnyDevice ? ("配对中", "Accent") : ("未连接", "InputLine");
         TitleDeviceStatus.Text = "设备 · " + deviceStatus;
         TitleDeviceStatus.ToolTip = "设备连接：" + deviceStatus + "（所有设备组和直连设备）";
         TitleDeviceDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, deviceBrush);
+    }
 
-        var (cloudStatus, cloudBrush, cloudHint) = browser.CloudAvailable switch
+    private void CheckNetworkStatus()
+    {
+        _=browser.CloudStatus.CheckAsync();
+        _=ipv6Status.CheckAsync();
+    }
+
+    private void RefreshNetworkStatus()
+    {
+        RenderNetworkStatus(browser.CloudStatus,"Cloudflare",TitleCloudRefresh,TitleCloudStatus,TitleCloudDot,
+            "可访问在线配对服务。","将自动重试，也可点击立即刷新。附近配对和已建立的直连不受影响。");
+        RenderNetworkStatus(ipv6Status,"IPv6",TitleIpv6Refresh,TitleIpv6Status,TitleIpv6Dot,
+            "已通过不经代理的公网 IPv6 直连检测。","无法直连公网 IPv6。将自动重试，也可点击立即刷新。");
+    }
+
+    private static void RenderNetworkStatus(ReachabilityProbe probe,string name,Button button,TextBlock label,Ellipse dot,
+        string availableHint,string unavailableHint)
+    {
+        var (status,brush,hint)=probe.Available switch
         {
-            true => ("可用", "Success", "可访问在线配对服务。"),
-            false => ("不可用", "Warn", "无法访问在线配对服务；附近配对和已建立的直连不受影响。"),
-            null => ("检测中", "InputLine", "正在检测在线配对服务。")
+            true => ("可用","Success",availableHint),
+            false when probe.Checking => ("重连中","InputLine",$"正在重新检测 {name}。"),
+            false => ("不可用","Warn",unavailableHint),
+            null => ("检测中","InputLine",$"正在检测 {name}。")
         };
-        TitleCloudStatus.Text = "Cloudflare · " + cloudStatus;
-        TitleCloudStatus.ToolTip = "Cloudflare：" + cloudHint;
-        TitleCloudDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, cloudBrush);
+        bool canRefresh=probe.CanRefresh;
+        label.Text=name+" · "+status;
+        label.TextDecorations=canRefresh ? TextDecorations.Underline : null;
+        button.ToolTip=hint;
+        button.IsEnabled=canRefresh;
+        button.Cursor=canRefresh ? Cursors.Hand : Cursors.Arrow;
+        AutomationProperties.SetName(button,label.Text);
+        AutomationProperties.SetHelpText(button,hint);
+        dot.SetResourceReference(Shape.FillProperty,brush);
+    }
+
+    private async void RefreshNetworkStatusClicked(object sender,RoutedEventArgs e)
+    {
+        var probe=sender==TitleIpv6Refresh ? ipv6Status : browser.CloudStatus;
+        if (probe.CanRefresh) await probe.CheckAsync();
     }
 
     internal void RecordReceived(Guid id,string path,long size,bool temporary=false,bool notify=false) =>
@@ -219,6 +261,7 @@ public partial class MainWindow : Window
         diskWatch?.Dispose();
         try { workspaceFolder.Remove(); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException) { }
+        ipv6Status.Dispose();
         browser.Dispose();
         base.OnClosed(e);
     }

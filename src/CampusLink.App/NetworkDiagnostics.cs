@@ -34,7 +34,7 @@ internal sealed class NetworkDiagnostics
         return new(issue, await cloud, snapshot ?? []);
     }
 
-    private static async Task<bool> CanReachIpv6Async(CancellationToken token)
+    internal static async Task<bool> CanReachIpv6Async(CancellationToken token)
     {
         if (!Socket.OSSupportsIPv6) return false;
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);

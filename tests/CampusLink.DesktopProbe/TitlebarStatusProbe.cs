@@ -5,8 +5,11 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using System.Threading;
+using System.Threading.Channels;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using Ellipse=System.Windows.Shapes.Ellipse;
 using CampusLink.App;
@@ -43,56 +46,101 @@ internal static partial class Program
         using var server=new TcpListener(IPAddress.Loopback,0);
         server.Start();
         var service=new Uri($"http://127.0.0.1:{((IPEndPoint)server.LocalEndpoint).Port}");
+        var ipv6Requests=Channel.CreateUnbounded<TaskCompletionSource<bool>>();
         var profile=new Profile(Directory.CreateTempSubdirectory("campuslink-titlebar-").FullName);
         profile.Settings.FirstRunGuideCompleted=true;
         profile.Settings.ShowWorkspaceInThisPc=false;
-        var window=new MainWindow(new RelayState(profile),service)
+        var window=new MainWindow(new RelayState(profile),service,ProbeIpv6)
         { ShowActivated=false, ShowInTaskbar=false, WindowStartupLocation=WindowStartupLocation.Manual, Left=30, Top=30 };
         window.Width=window.MinWidth;
         window.Show();
         var device=(TextBlock)window.FindName("TitleDeviceStatus");
-        var cloud=(TextBlock)window.FindName("TitleCloudStatus");
         var deviceDot=(Ellipse)window.FindName("TitleDeviceDot");
-        var cloudDot=(Ellipse)window.FindName("TitleCloudDot");
-        if (device.Text!="设备 · 未连接" || cloud.Text!="Cloudflare · 检测中" || !Equals(cloudDot.Fill,window.FindResource("InputLine")))
-            throw new IOException("The title bar must distinguish a pending cloud check from a cloud outage.");
+        var cloud=Indicator("Cloudflare","Cloud");
+        var ipv6=Indicator("IPv6","Ipv6");
+        await Expect(cloud,"检测中","InputLine",canRefresh:false);
+        await Expect(ipv6,"检测中","InputLine",canRefresh:false);
 
         await Reply("503 Unavailable");
-        await ExpectCloud("不可用","Warn");
+        await Expect(cloud,"不可用","Warn",canRefresh:true);
+        await Expect(ipv6,"检测中","InputLine",canRefresh:false);
+        await ReplyIpv6(false);
+        await Expect(ipv6,"不可用","Warn",canRefresh:true);
         window.UpdateLayout();
         var pairingButton=Elements<Button>(window).First(b=>Equals(b.Content,"配对设备"));
-        double cloudRight=cloud.TranslatePoint(new Point(cloud.ActualWidth,0),window).X;
         double controlsLeft=pairingButton.TranslatePoint(new Point(0,0),window).X;
+        foreach (var indicator in new[] { cloud,ipv6 })
+        {
+            var button=indicator.Refresh;
+            var corner=button.TranslatePoint(new Point(button.ActualWidth,button.ActualHeight),window);
+            if (!indicator.Label.IsVisible || corner.X>controlsLeft || corner.Y>56)
+                throw new IOException($"{indicator.Name} does not fit the minimum-width title bar: {corner}.");
+        }
         if (output is not null)
         {
             Directory.CreateDirectory(output);
             await SaveWindow(window,Path.Combine(output,"status-light-minimum.png"));
         }
-        if (!cloud.IsVisible || cloudRight>controlsLeft)
-            throw new IOException($"The title-bar lights end at {cloudRight}, controls start at {controlsLeft}, window width is {window.ActualWidth}.");
 
-        // Recover on the same workbench without navigating to the pairing page.
+        Invoke(cloud.Refresh);
+        await Expect(cloud,"重连中","InputLine",canRefresh:false);
         await Reply("200 OK");
-        await ExpectCloud("可用","Success");
+        await Expect(cloud,"可用","Success",canRefresh:false);
+        await Expect(ipv6,"不可用","Warn",canRefresh:true);
+        Invoke(ipv6.Refresh);
+        await Expect(ipv6,"重连中","InputLine",canRefresh:false);
+        await ReplyIpv6(true);
+        await Expect(ipv6,"可用","Success",canRefresh:false);
+        cloud.Refresh.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        ipv6.Refresh.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await Task.Delay(100,token);
+        if (server.Pending() || ipv6Requests.Reader.TryPeek(out _))
+            throw new IOException("Clicking a healthy indicator must not send another request.");
         if (device.Text!="设备 · 未连接" || !Equals(deviceDot.Fill,window.FindResource("InputLine")))
-            throw new IOException("Cloud health must not imply a connected device.");
+            throw new IOException("Network health must not imply a connected device.");
         app.Resources.MergedDictionaries[0]=StatusPalette("Dark");
         window.Width=1070;
         window.UpdateLayout();
-        if (!Equals(cloudDot.Fill,window.FindResource("Success"))) throw new IOException("The status light did not follow the new theme.");
+        if (!Equals(cloud.Dot.Fill,window.FindResource("Success")) || !Equals(ipv6.Dot.Fill,window.FindResource("Success")))
+            throw new IOException("The status lights did not follow the new theme.");
         if (output is not null) await SaveWindow(window,Path.Combine(output,"status-dark-default.png"));
 
         window.Hide();
         window.Show();
         await Reply("503 Unavailable");
-        await ExpectCloud("不可用","Warn");
-        Console.WriteLine("PASS title-bar layout, cloud checking/outage/recovery, independent device state, theme change, and refresh on reopening");
+        await ReplyIpv6(false);
+        await Expect(cloud,"不可用","Warn",canRefresh:true);
+        await Expect(ipv6,"不可用","Warn",canRefresh:true);
+        window.Hide();
+        await Reply("200 OK");
+        await ReplyIpv6(true);
+        await Expect(cloud,"可用","Success",canRefresh:false);
+        await Expect(ipv6,"可用","Success",canRefresh:false);
+        Console.WriteLine("PASS independent Cloudflare and IPv6 lights, manual refresh only while unavailable, and automatic recovery while hidden");
 
-        async Task ExpectCloud(string status,string brush)
+        (string Name,TextBlock Label,Button Refresh,Ellipse Dot) Indicator(string name,string id) =>
+            (name,(TextBlock)window.FindName("Title"+id+"Status"),(Button)window.FindName("Title"+id+"Refresh"),
+                (Ellipse)window.FindName("Title"+id+"Dot"));
+
+        static void Invoke(Button button) =>
+            ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)).Invoke();
+
+        async Task Expect((string Name,TextBlock Label,Button Refresh,Ellipse Dot) indicator,string status,string brush,bool canRefresh)
         {
-            while (cloud.Text!="Cloudflare · "+status) await Task.Delay(25,token);
-            if (!Equals(cloudDot.Fill,window.FindResource(brush))) throw new IOException("Wrong light color for "+status);
+            string text=indicator.Name+" · "+status;
+            while (indicator.Label.Text!=text) await Task.Delay(25,token);
+            if (!Equals(indicator.Dot.Fill,window.FindResource(brush))) throw new IOException("Wrong light color for "+text);
+            if (indicator.Refresh.IsEnabled!=canRefresh) throw new IOException("Incorrect refresh availability for "+text);
         }
+
+        Task<bool> ProbeIpv6(CancellationToken cancel)
+        {
+            var reply=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (!ipv6Requests.Writer.TryWrite(reply)) throw new IOException("Unable to queue the IPv6 probe.");
+            return reply.Task.WaitAsync(cancel);
+        }
+
+        async Task ReplyIpv6(bool reachable) => (await ipv6Requests.Reader.ReadAsync(token)).SetResult(reachable);
 
         async Task Reply(string status)
         {

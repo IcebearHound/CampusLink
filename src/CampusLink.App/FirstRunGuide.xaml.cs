@@ -31,8 +31,8 @@ public partial class FirstRunGuide : UserControl
         network = new(diagnostics, () => browser.SessionBusy);
         network.Changed += RefreshButtons;
         main.ConnectionViewChanged += RefreshPair;
-        Unloaded += (_, _) => { main.ConnectionViewChanged -= RefreshPair; browser.ShowGuideCloud(false); };
-        IsVisibleChanged+=(_,_)=>browser.ShowGuideCloud(step==1 && IsVisible);
+        Unloaded += (_, _) => main.ConnectionViewChanged -= RefreshPair;
+        IsVisibleChanged+=(_,_)=>CheckPairingService();
         Loaded += async (_, _) => await network.RunAsync();
         ShowStep();
     }
@@ -88,7 +88,7 @@ public partial class FirstRunGuide : UserControl
         }
         ArtHost.Content = art;
         RefreshButtons();
-        browser.ShowGuideCloud(step==1 && IsVisible);
+        CheckPairingService();
         StepScroll.ScrollToTop();
         if (SystemParameters.ClientAreaAnimation)
         {
@@ -99,6 +99,11 @@ public partial class FirstRunGuide : UserControl
             StepBody.BeginAnimation(OpacityProperty, new DoubleAnimation(.32, 1, TimeSpan.FromMilliseconds(200)) { FillBehavior = FillBehavior.Stop });
             art.BeginAnimation(OpacityProperty, new DoubleAnimation(.35, 1, TimeSpan.FromMilliseconds(240)) { FillBehavior = FillBehavior.Stop });
         }
+    }
+
+    private void CheckPairingService()
+    {
+        if (step==1 && IsVisible) _=browser.CloudStatus.CheckAsync();
     }
 
     private void AddPairing()

@@ -89,6 +89,8 @@ internal sealed partial class BrowserWorkspace : IDisposable
         this.cache = cache;
         this.service = service;
         signaling=new(service);
+        CloudStatus=new(main,signaling.CheckServiceAsync);
+        CloudStatus.AvailabilityChanged+=RefreshCloudPairing;
         meshApi=new(service);
         transfers = new(cache.LegacyWebRoot, kind => TransferCache.NewPayload(cache.Root(kind != "file"), TransferCache.PartialName), main.SharedFiles,rememberDevices:true);
         transfers.IncomingChanged += row => main.Dispatcher.InvokeAsync(() => { if (!closed) { PaintIncoming(row); Refresh(); } });
@@ -300,7 +302,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
             current.Ticket=host
                 ? await signaling.ReserveAsync(name,ct)
                 : await signaling.JoinAsync(name,shortCode!,ct);
-            SetCloudAvailability(true);
+            CloudStatus.Report(true);
             current.OwnsTicket=true;
             ct.ThrowIfCancellationRequested();
             current.Lifetime.CancelAfter(TimeSpan.FromMilliseconds(Math.Max(0,current.Ticket.Expires-DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())));
@@ -356,7 +358,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
         {
             if (host && (ex is HttpRequestException ||
                 ex is OperationCanceledException { InnerException:TimeoutException } && current?.Lifetime.IsCancellationRequested==false))
-                SetCloudAvailability(false);
+                CloudStatus.Report(false);
             if(current?.SwitchOffline!=true)
                 failure=ex switch
                 {
@@ -1005,9 +1007,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
     {
         if (closed) return;
         closed=true; knownLifetime.Cancel(); nearbyDiscovery?.Cancel(); desktop.Dispose();
-        cloudProbeTimer?.Stop();
-        cloudProbeLifetime.Cancel();
-        cloudProbeLifetime.Dispose();
+        CloudStatus.Dispose();
         foreach (var group in rooms.ToArray()) LeaveRoom(group);
         foreach (var group in retiredRooms.ToArray()) ReleaseRetiredIfEmpty(group);
         DismissDialog(); sending?.Cancel(); attempt?.Lifetime.Cancel();

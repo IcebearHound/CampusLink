@@ -5,6 +5,25 @@
  WindowStyle="None" ResizeMode="CanResize" WindowStartupLocation="CenterScreen" Background="{DynamicResource Bg}" Foreground="{DynamicResource Ink}"
  FontFamily="{StaticResource BodyFont}" UseLayoutRounding="True" PreviewKeyDown="Hotkeys">
  <shell:WindowChrome.WindowChrome><shell:WindowChrome CaptionHeight="0" ResizeBorderThickness="7" GlassFrameThickness="0" CornerRadius="10"/></shell:WindowChrome.WindowChrome>
+ <Window.Resources>
+  <Style x:Key="TitleStatusButton" TargetType="Button" BasedOn="{StaticResource Quiet}">
+   <Setter Property="Margin" Value="0,0,4,0"/><Setter Property="Padding" Value="6,4"/><Setter Property="MinHeight" Value="0"/>
+   <Setter Property="VerticalAlignment" Value="Center"/><Setter Property="IsEnabled" Value="False"/>
+   <Setter Property="ToolTipService.ShowOnDisabled" Value="True"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+    <Border x:Name="Surface" CornerRadius="6" Padding="{TemplateBinding Padding}" Background="Transparent">
+     <ContentPresenter VerticalAlignment="Center"/>
+    </Border>
+    <ControlTemplate.Triggers>
+     <MultiTrigger>
+      <MultiTrigger.Conditions><Condition Property="IsEnabled" Value="True"/><Condition Property="IsMouseOver" Value="True"/></MultiTrigger.Conditions>
+      <Setter TargetName="Surface" Property="Background" Value="{DynamicResource Hover}"/>
+     </MultiTrigger>
+     <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Surface" Property="Background" Value="{DynamicResource Hover}"/></Trigger>
+    </ControlTemplate.Triggers>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+ </Window.Resources>
  <Grid>
  <Grid x:Name="DesktopShell">
   <Grid.RowDefinitions><RowDefinition Height="56"/><RowDefinition Height="*"/></Grid.RowDefinitions>
@@ -15,13 +34,27 @@
      <Image Source="Assets/CampusLink.png" Width="30" Height="30" Margin="0,0,10,0" RenderOptions.BitmapScalingMode="HighQuality"/>
      <TextBlock Text="CampusLink" FontSize="19" FontWeight="SemiBold" VerticalAlignment="Center"/>
     </StackPanel>
-    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="15,0,8,0">
-     <Border Width="1" Height="17" Background="{DynamicResource Line}" Margin="0,0,14,0"/>
-     <Ellipse x:Name="TitleDeviceDot" Width="7" Height="7" Margin="0,0,6,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
-     <TextBlock x:Name="TitleDeviceStatus" Style="{StaticResource Low}" FontSize="12" VerticalAlignment="Center"/>
-     <Ellipse x:Name="TitleCloudDot" Width="7" Height="7" Margin="14,0,6,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
-     <TextBlock x:Name="TitleCloudStatus" Style="{StaticResource Low}" FontSize="12" VerticalAlignment="Center"/>
-    </StackPanel>
+     <DockPanel Grid.Column="1" VerticalAlignment="Center" Margin="15,0,8,0">
+      <Border DockPanel.Dock="Left" Width="1" Height="17" Background="{DynamicResource Line}" Margin="0,0,14,0"/>
+      <WrapPanel>
+       <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,6,0">
+        <Ellipse x:Name="TitleDeviceDot" Width="7" Height="7" Margin="0,0,6,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
+        <TextBlock x:Name="TitleDeviceStatus" Style="{StaticResource Low}" FontSize="12" VerticalAlignment="Center"/>
+       </StackPanel>
+       <Button x:Name="TitleCloudRefresh" Style="{StaticResource TitleStatusButton}" Click="RefreshNetworkStatusClicked">
+        <StackPanel Orientation="Horizontal">
+         <Ellipse x:Name="TitleCloudDot" Width="7" Height="7" Margin="0,0,6,0" VerticalAlignment="Center"/>
+         <TextBlock x:Name="TitleCloudStatus" Style="{StaticResource Low}" FontSize="12" VerticalAlignment="Center"/>
+        </StackPanel>
+       </Button>
+       <Button x:Name="TitleIpv6Refresh" Style="{StaticResource TitleStatusButton}" Click="RefreshNetworkStatusClicked">
+        <StackPanel Orientation="Horizontal">
+         <Ellipse x:Name="TitleIpv6Dot" Width="7" Height="7" Margin="0,0,6,0" VerticalAlignment="Center"/>
+         <TextBlock x:Name="TitleIpv6Status" Style="{StaticResource Low}" FontSize="12" VerticalAlignment="Center"/>
+        </StackPanel>
+       </Button>
+      </WrapPanel>
+     </DockPanel>
     <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
      <Button Style="{StaticResource Quiet}" ui:Glyph.Icon="link" Content="配对设备" Click="GoConnect" Padding="6,8" Margin="0,0,4,0"/>
      <Button Style="{StaticResource Quiet}" ui:Glyph.Icon="widget" Content="小组件" Click="ShowWidget" Padding="6,8" ToolTip="打开小组件 · Ctrl+Shift+W" Margin="0,0,9,0"/>
