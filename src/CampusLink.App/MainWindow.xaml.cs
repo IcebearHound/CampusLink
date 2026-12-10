@@ -47,6 +47,7 @@ public partial class MainWindow : Window
     internal bool WebSessionBusy => browser.SessionBusy;
     internal bool MaintenanceBusy => WebSessionBusy || BundledStreamHost.Running;
     internal Window? RemoteViewer => browser.RemoteViewer;
+    internal Task OpenSavedRemoteDesktopAsync(string mailbox) => browser.OpenSavedRemoteDesktopAsync(mailbox);
     internal DeviceRequestAlerts Requests { get; }
     internal bool DeviceConnected => browser.Connected;
     internal string DeviceConnectionStatus => DeviceConnected ? "已连接" : browser.Pairing ? "正在配对" : "未连接";

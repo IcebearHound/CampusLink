@@ -26,6 +26,8 @@ internal sealed partial class RemoteDesktop : IDisposable
         public bool? WakeOffered;
         public readonly Func<string,Task>? OfferFile=offerFile;
         public KnownDevice? AutomaticIdentity=automaticIdentity;
+        internal string? ShortcutMailbox=automaticIdentity?.Mailbox;
+        internal RemoteDeviceShortcut? Shortcut => RemoteDeviceShortcut.For(ShortcutMailbox,Name);
         public readonly Func<DesktopTransport,bool>? Repair=repair;
         public bool CanRepair => Wire.SupportsRequestReceipt && Repair is not null;
         public bool NeedsFreshChannel;
@@ -108,6 +110,16 @@ internal sealed partial class RemoteDesktop : IDisposable
     private readonly ConcurrentDictionary<Guid,Session> appWindows=new();
     private (Peer Peer,long At,Mode Mode,RemoteStreamPreset? Preset)? pendingRepair;
     internal DesktopViewer? Viewer => session?.Viewer ?? appWindows.Values.FirstOrDefault(s=>s.Viewer is not null)?.Viewer;
+    internal bool SessionActive => session is not null;
+
+    internal bool ActivateSavedDesktop(string mailbox)
+    {
+        if (session is not { App:false } current || current.Peer.ShortcutMailbox!=mailbox || EndIfExpired(current)) return false;
+        if (current.StreamViewer is { } stream) stream.ActivateStream();
+        else if (current.Viewer is { } viewer) DesktopActivation.Show(viewer);
+        else return false;
+        return true;
+    }
     private bool IsCurrent(Session s) => s.Parent is null ? session==s :
         session==s.Parent && appWindows.TryGetValue(s.Id,out var current) && current==s;
     private bool disposed;
@@ -198,7 +210,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         }
         var viewer=new DesktopViewer(peer.Name,input=>SendInput(s,input),text=>SendText(s,text),()=>End(s),
             folder=>RequestWorkspace(s,folder),path=>RequestFile(s,path),enabled=>SetClipboard(s,enabled),
-            openApps:peer.Wire.SupportsRemoteAppWindows ? ()=>OpenAppPicker(s) : null);
+            openApps:peer.Wire.SupportsRemoteAppWindows ? ()=>OpenAppPicker(s) : null,shortcut:peer.Shortcut);
         s.Window=s.Viewer=viewer;
         viewer.DisplayPowerChanged+=awake=>
         {

@@ -71,7 +71,10 @@ internal sealed partial class BrowserWorkspace
         Glyph.SetIcon(checkAgain,"refresh");
         advancedActions.Children.Add(backup);
         advancedActions.Children.Add(checkAgain);
-        var cancel=Button(Actions(body),"取消",popup.Close,"close");
+        var footer=Actions(body);
+        if ((peer.Pairing?.Mailbox ?? peer.Desktop?.ShortcutMailbox) is { } mailbox)
+            Button(footer,RemoteDeviceShortcut.Label,()=>ShowRemoteShortcut(popup,mailbox),"external");
+        var cancel=Button(footer,"取消",popup.Close,"close");
         cancel.IsCancel=true;
 
         RemoteDesktop.Mode? chosen=null;

@@ -51,7 +51,7 @@ internal static class TrayProbe
     private static async Task ExerciseAsync(App app, MainWindow window, string directory, string? captures, CancellationToken token)
     {
         string pipe = "CampusLink.TrayProbe." + Guid.NewGuid().ToString("N");
-        using (var activation = new DesktopActivation(pipe, () => window.Dispatcher.InvokeAsync(app.ShowMain)))
+        using (var activation = new DesktopActivation(pipe, _ => window.Dispatcher.InvokeAsync(app.ShowMain)))
         {
             await Launch();
             if (!window.IsVisible || window.WindowState != WindowState.Normal)

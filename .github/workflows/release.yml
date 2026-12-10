@@ -83,6 +83,8 @@ jobs:
         run: dotnet run --project tests/CampusLink.DesktopProbe -c Release --no-build -- --streaming-desktop
       - name: Exercise desktop relaunch and tray actions
         run: dotnet run --project tests/CampusLink.DesktopProbe -c Release --no-build -- --tray
+      - name: Check remote PC shell links and single-instance activation
+        run: dotnet run --project tests/CampusLink.DesktopProbe -c Release --no-build -- --device-shortcuts
       - name: Verify trusted reconnect against the live pairing service
         if: github.event_name == 'push' && github.ref_type == 'tag'
         run: dotnet run --project tests/CampusLink.Smoke -c Release --no-build -- --known-relay https://campuslink-pairing.campuslink-pairing.workers.dev

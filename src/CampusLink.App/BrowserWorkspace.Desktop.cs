@@ -27,9 +27,103 @@ internal sealed partial class BrowserWorkspace
         desktopPeer=desktop.Track(transfers.Desktop,peerName,transfers.Clipboard,identity,ReceiveWakeGrant,
             path=>ShareAsync([main.SharedFiles.BrowseFile(path)]),transfers.RepairDesktop);
 
-    private void TrackRoomDesktop(RoomPeer peer) =>
+    private void TrackRoomDesktop(RoomPeer peer)
+    {
         peer.Desktop=desktop.Track(peer.Engine.Desktop,peer.Member.Name,peer.Engine.Clipboard,
             offerFile:path=>SendToPeer([main.SharedFiles.BrowseFile(path)],peer),repair:peer.Engine.RepairDesktop);
+        if (peer.Desktop is { } remote) remote.ShortcutMailbox=peer.Pairing?.Mailbox;
+    }
+
+    private void ShowRemoteShortcut(Window owner,string mailbox)
+    {
+        try
+        {
+            if (known.Find(mailbox) is not { } item || RemoteDeviceShortcut.For(mailbox,item.Device.Name) is not { } shortcut)
+            { main.ToastMessage("找不到这台电脑的配对记录，请重新配对。"); return; }
+            var body=new StackPanel { Margin=new(20,8,20,18) };
+            var popup=new PopupWindow("快捷入口 · "+item.Device.Name,490,owner) { Content=body };
+            Caption(body,"打开快捷入口时，直接连接这台电脑；共享权限不变。");
+            var hint=Text("要固定到任务栏，请先添加到开始菜单。",13,"Soft");
+            var row=Actions(body);
+            Button(row,"创建桌面快捷方式…",()=>Create(false),"external");
+            Button(row,"添加到开始菜单",()=>Create(true),"pin");
+            hint.Margin=new(0,6,0,0);
+            hint.TextWrapping=TextWrapping.Wrap;
+            AutomationProperties.SetLiveSetting(hint,AutomationLiveSetting.Polite);
+            body.Children.Add(hint);
+            Button(Actions(body),"关闭",popup.Close,"close").IsCancel=true;
+            popup.ShowDialog();
+
+            void Create(bool start)
+            {
+                try
+                {
+                    if (start)
+                    {
+                        var label=shortcut.AddToStart(Environment.GetFolderPath(Environment.SpecialFolder.Programs));
+                        hint.Text=$"已添加「{label}」。在开始菜单的「{RemoteDeviceShortcut.StartFolder}」中右键此项，选择「更多 → 固定到任务栏」。";
+                    }
+                    else if (shortcut.Save(popup)) hint.Text="快捷方式已创建。双击即可连接这台电脑。";
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException)
+                { hint.Text=start ? "无法写入开始菜单。请检查当前 Windows 用户的权限后重试。" : "无法创建快捷方式。请检查保存位置后重试。"; }
+            }
+        }
+        catch (IOException ex) { main.ToastMessage(ex.Message); }
+    }
+
+    private string? shortcutDial;
+
+    internal async Task OpenSavedRemoteDesktopAsync(string mailbox)
+    {
+        if (closed || shortcutDial==mailbox) return;
+        try
+        {
+            if (known.Find(mailbox) is not { } target)
+            { Inform("找不到快捷方式对应的配对记录。请重新配对并创建快捷方式。"); return; }
+            if (desktop.ActivateSavedDesktop(mailbox)) return;
+            if (desktop.SessionActive)
+            { Inform("请先结束当前的远程桌面或远程应用会话。"); return; }
+            if (OpenLiveTarget()) return;
+            if (PairBusy)
+            {
+                Inform("当前已有设备直连或正在配对。请结束当前连接或等待配对完成，再打开此快捷方式。");
+                return;
+            }
+            DesktopActivation.Show(main);
+            ShowSavedDevices();
+            shortcutDial=mailbox;
+            try
+            {
+                await Reconnect(target);
+                if (!closed && !desktop.ActivateSavedDesktop(mailbox)) OpenLiveTarget();
+            }
+            finally { shortcutDial=null; }
+        }
+        catch (IOException ex) { if (!closed) Inform(ex.Message); }
+
+        bool OpenLiveTarget()
+        {
+            var row=AllRoomPeers.FirstOrDefault(p=>Ready(p) && p.Pairing?.Mailbox==mailbox);
+            // A reconnect already authenticated the paired ID, before any profile exchange finishes.
+            row ??= AllRoomPeers.FirstOrDefault(p=>Ready(p) && p.Desktop?.ShortcutMailbox==mailbox);
+            if (row is null) return false;
+            if (row.Desktop is not { } remote || !CanRequestDesktop(remote))
+            {
+                Inform("这台电脑的远程桌面通道不可用。请通过局域网或 IPv6 重新连接两端 Windows 客户端后再试。");
+                return true;
+            }
+            DesktopActivation.Show(main);
+            desktop.Request(remote,StreamingBlocker(row.Engine,remote) is null ? RemoteDesktop.Mode.Streaming : RemoteDesktop.Mode.Screen);
+            return true;
+        }
+
+        void Inform(string message)
+        {
+            DesktopActivation.Show(main);
+            main.ToastMessage(message);
+        }
+    }
 
     private static bool CanRequestDesktop(RemoteDesktop.Peer peer) => !peer.Wire.Closed.IsCancellationRequested || peer.CanRepair;
 

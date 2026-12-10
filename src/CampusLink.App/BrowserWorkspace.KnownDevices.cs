@@ -85,6 +85,8 @@ internal sealed partial class BrowserWorkspace
             identity.Children.Add(row);
             var connect=Button(row,"连接",()=>Reconnect(item),"enter");
             knownConnectButtons.Add(connect);
+            var shortcut=Button(row,RemoteDeviceShortcut.Label,()=>ShowRemoteShortcut(main,item.Device.Mailbox),"external");
+            System.Windows.Automation.AutomationProperties.SetName(shortcut,$"「{item.Device.Name}」的远程桌面快捷入口");
             if (item is {WakeLogin:true,Device.RdpPort:>0})
                 Button(row,"Windows 登录…",()=>OpenKnownWindowsLogin(item.Device.Mailbox),"monitor");
             var forget=Button(row,"忘记",()=>ForgetKnown(item),"trash");
@@ -222,8 +224,11 @@ internal sealed partial class BrowserWorkspace
                 for (int i=0;i<group.Pairings.Count;i++)
                     if (group.Pairings[i].Mailbox==item.Device.Mailbox)
                         group.Pairings[i]=group.Pairings[i] with { Mailbox=null };
-                foreach (var peer in group.Members.Where(p=>p.Pairing?.Mailbox==item.Device.Mailbox))
-                    peer.Pairing=null;
+                foreach (var peer in group.Members)
+                {
+                    if (peer.Pairing?.Mailbox==item.Device.Mailbox) peer.Pairing=null;
+                    if (peer.Desktop is { } remote && remote.ShortcutMailbox==item.Device.Mailbox) remote.ShortcutMailbox=null;
+                }
             }
             StoreGroups();
         }
@@ -241,6 +246,7 @@ internal sealed partial class BrowserWorkspace
             if (expected is not null && (profile.Mailbox!=expected.Mailbox || profile.PublicKey!=expected.PublicKey))
                 throw new IOException("对方的设备身份未匹配，本次未更新设备记录。");
             known.Remember(profile);
+            if (peer.Desktop is { } remote) remote.ShortcutMailbox=profile.Mailbox;
             RecordPairing(peer,profile.Mailbox);
             StartKnownRelay();
             if (engine==transfers)

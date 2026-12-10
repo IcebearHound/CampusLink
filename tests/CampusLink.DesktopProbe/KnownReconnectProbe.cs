@@ -23,7 +23,7 @@ internal static class KnownReconnectProbe
             {
                 using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(100));
                 if (scenario=="--known-signal-guidance") await ExerciseSignalGuidanceAsync(service,preview,timeout.Token);
-                else await ExerciseAsync(service,preview,scenario=="--device-request-flow",timeout.Token);
+                else await ExerciseAsync(service,preview,scenario,timeout.Token);
                 Shutdown(0);
             }
             catch (Exception ex) { Console.Error.WriteLine(ex); Shutdown(1); }
@@ -113,7 +113,7 @@ internal static class KnownReconnectProbe
         }
     }
 
-    private static async Task ExerciseAsync(Uri service,string? preview,bool requestsOnly,CancellationToken token)
+    private static async Task ExerciseAsync(Uri service,string? preview,string scenario,CancellationToken token)
     {
         var root=Directory.CreateTempSubdirectory("campuslink-reconnect-");
         var leftProfile=ProfileAt("A");
@@ -152,8 +152,13 @@ internal static class KnownReconnectProbe
             if (a.SavedGroups.Single(g=>g.Id==explicitlyCreated).Pairings?.Count!=0)
                 throw new IOException("Standalone pairing joined the previously selected device group.");
             a.Show();
+            if (scenario=="--device-shortcut-flow")
+            {
+                await CheckDeviceShortcut();
+                return;
+            }
             await CheckIncomingActions();
-            if (requestsOnly)
+            if (scenario=="--device-request-flow")
             {
                 left.Stop();
                 await Until(()=>!left.SessionBusy && !right.SessionBusy && Trust(a) is not null,token,"disconnect before a manual reconnect");
@@ -277,6 +282,49 @@ internal static class KnownReconnectProbe
             Click(remoteRequest,"拒绝");
             await Until(()=>b.Requests.Count==0,token,"remote request closes after refusal");
             Console.WriteLine("PASS minimized receiver: saved-device reconnect and remote-assistance refusal");
+        }
+
+        async Task CheckDeviceShortcut()
+        {
+            string mailbox=new KnownDevicesStore(leftProfile.Root).Devices.Single().Device.Mailbox;
+            SwitchToDevices(a);
+            var create=Elements<Button>(left.PairingPanel).Single(btn=>Equals(btn.Content,RemoteDeviceShortcut.Label));
+            if (!create.IsVisible || !create.IsEnabled) throw new IOException("The paired computer has no usable shortcut action.");
+            _=a.Dispatcher.InvokeAsync(()=>create.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)));
+            var shortcuts=await Dialog(a,"创建桌面快捷方式…",token);
+            if (!Elements<Button>(shortcuts).Any(btn=>HasLabel(btn,"添加到开始菜单")))
+                throw new IOException("The shortcut popup is missing its taskbar route.");
+            if (preview is not null)
+                Capture(shortcuts,preview);
+            Click(shortcuts,"关闭");
+            await a.OpenSavedRemoteDesktopAsync(new string('f',64));
+            if (a.RemoteViewer is not null || b.Requests.Count!=0)
+                throw new IOException("An unknown shortcut targeted the currently connected computer.");
+
+            await a.OpenSavedRemoteDesktopAsync(mailbox);
+            var viewer=a.RemoteViewer ?? throw new IOException("The current connection was not reused.");
+            var request=await Dialog(b,"拒绝",token);
+            viewer.WindowState=WindowState.Minimized;
+            await a.OpenSavedRemoteDesktopAsync(mailbox);
+            if (a.RemoteViewer!=viewer || viewer.WindowState==WindowState.Minimized)
+                throw new IOException("Opening the same shortcut did not restore the existing viewer.");
+            Click(request,"拒绝");
+            await Until(()=>a.RemoteViewer is null,token,"first viewer declines");
+
+            left.Stop();
+            await Until(()=>!left.SessionBusy && !right.SessionBusy,token,"disconnect before opening the shortcut");
+            a.Hide();
+            var open=a.OpenSavedRemoteDesktopAsync(mailbox);
+            var consent=await Dialog(b,"允许连接",token);
+            if (!a.IsVisible || a.RemoteViewer is not null) throw new IOException("Reconnection progress or consent was skipped.");
+            Click(consent,"允许连接");
+            await open.WaitAsync(token);
+            var remoteRequest=await Dialog(b,"拒绝",token);
+            if (!left.Connected || a.RemoteViewer is null) throw new IOException("The shortcut did not continue to desktop sharing.");
+            Click(remoteRequest,"拒绝");
+            await Until(()=>a.RemoteViewer is null,token,"reconnected viewer declines");
+            if (!left.Connected) throw new IOException("Refusing desktop sharing incorrectly ended the paired link.");
+            Console.WriteLine("PASS device shortcut finds only its paired target, restores the same viewer, and reconnects with normal consent");
         }
 
         async Task DropAndRecover(string scenario)

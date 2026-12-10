@@ -40,7 +40,7 @@ internal sealed partial class RemoteDesktop
 
     private void ShowStreamRequest(Session s,string? status=null)
     {
-        var window=new DesktopViewer(s.Peer.Name,_=>{},_=>false,()=>End(s),_=>{},_=>{},_=>{},streaming:true)
+        var window=new DesktopViewer(s.Peer.Name,_=>{},_=>false,()=>End(s),_=>{},_=>{},_=>{},streaming:true,shortcut:s.Peer.Shortcut)
         { ShowActivated=status is null };
         window.UseNativeFrame();
         if (status is not null) window.SetPending(status);

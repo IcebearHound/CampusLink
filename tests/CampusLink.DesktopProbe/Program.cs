@@ -36,12 +36,15 @@ internal static partial class Program
             return 0;
         }
         if (args is ["--send-activation", var pipe]) return DesktopActivation.RequestAsync(pipe).GetAwaiter().GetResult() ? 0 : 1;
+        if (args is ["--send-activation", var devicePipe, var mailbox])
+            return DesktopActivation.RequestAsync(devicePipe,mailbox).GetAwaiter().GetResult() ? 0 : 1;
         if (args.FirstOrDefault()=="--video-codec") { DesktopVideoProbe.Run(args.ElementAtOrDefault(1)); return 0; }
         if (args.FirstOrDefault()=="--codec-switch") { DesktopVideoProbe.VerifySwitching(); return 0; }
         if (args.FirstOrDefault()=="--codec-policy") { DesktopVideoProbe.VerifyRatePolicy(); return 0; }
         if (args.FirstOrDefault()=="--office-deltas") { OfficeDeltaProbe.Run(); return 0; }
         if (args is ["--clipboard-formats"]) { ClipboardFormatProbe.Run(); return 0; }
-        if (args.FirstOrDefault() is "--trusted-reconnect" or "--known-signal-guidance" or "--device-request-flow") return KnownReconnectProbe.Run(args);
+        if (args.FirstOrDefault() is "--trusted-reconnect" or "--known-signal-guidance" or "--device-request-flow" or "--device-shortcut-flow")
+            return KnownReconnectProbe.Run(args);
         if (args.FirstOrDefault()=="--nearby-ui") return NearbyUiProbe.Run(args.ElementAtOrDefault(1));
         if (args.FirstOrDefault()=="--nearby-socket") { NearbySocketProbe.RunAsync().GetAwaiter().GetResult(); return 0; }
         if (args.FirstOrDefault()=="--device-groups") return RunDeviceGroups(args);
@@ -57,6 +60,7 @@ internal static partial class Program
             {
                 using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(args.FirstOrDefault() is "--motion-bench" or "--scroll-bench" ? 65 : 40));
                 if (args.FirstOrDefault()=="--known-settings") await KnownSettingsProbe.RunAsync(args.ElementAtOrDefault(1),limit.Token);
+                else if (args is ["--device-shortcuts"]) await RemoteShortcutProbe.RunAsync(limit.Token);
                 else if (args.FirstOrDefault()=="--remote-app-ui") await RemoteAppUi(args.ElementAtOrDefault(1));
                 else if (args.FirstOrDefault() is "--remote-app" or "--remote-app-trust")
                     await RemoteAppFlow(args.ElementAtOrDefault(1),limit.Token,trustedOnly:args[0]=="--remote-app-trust");

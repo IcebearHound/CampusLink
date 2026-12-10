@@ -69,7 +69,8 @@ internal sealed class DesktopViewer : Window
 
     internal DesktopViewer(string device, Action<DesktopInput> send, Func<string,bool> sendText, Action stop,
         Action<string> listFiles,Action<string> getFile,Action<bool> syncClipboard,
-        (string Title,string Id,ImageSource Icon)? app=null,bool streaming=false,Action? openApps=null,Action? focusApp=null)
+        (string Title,string Id,ImageSource Icon)? app=null,bool streaming=false,Action? openApps=null,Action? focusApp=null,
+        RemoteDeviceShortcut? shortcut=null)
     {
         this.send = send;
         this.focusApp=focusApp;
@@ -84,7 +85,7 @@ internal sealed class DesktopViewer : Window
         ResizeMode = ResizeMode.CanMinimize;
         ShowInTaskbar = true;
         if (app is { } taskbar) RemoteDesktopTaskbar.Separate(this,taskbar.Id,taskbar.Icon);
-        else RemoteDesktopTaskbar.Separate(this);
+        else RemoteDesktopTaskbar.Separate(this,shortcut:shortcut);
         PopupWindow.ApplyChrome(this);
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         SetResourceReference(BackgroundProperty,"Panel");

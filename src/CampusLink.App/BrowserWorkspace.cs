@@ -142,6 +142,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
             if (closed || !ReferenceEquals(transfers.Connection,link) || transfers.Desktop!=wire) return;
             var previous=desktopPeer;
             TrackDirectDesktop(previous?.AutomaticIdentity);
+            if (desktopPeer is { } remote) remote.ShortcutMailbox=previous?.ShortcutMailbox;
             if (primaryRoom?.Members.FirstOrDefault(p=>p.Engine==transfers) is { } primary) primary.Desktop=desktopPeer;
             desktop.ResumeAfterRepair(previous,desktopPeer);
             Refresh();
