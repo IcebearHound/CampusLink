@@ -29,6 +29,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         public bool CanRepair => Wire.SupportsRequestReceipt && Repair is not null;
         public bool NeedsFreshChannel;
         public long LastRequest;
+        public long LastLinkCheck;
     }
 
     internal enum Mode { Screen, Streaming, App }
@@ -48,6 +49,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         public Task<bool>? StreamPairConfirmation;
         public string? StreamVideo;
         public StreamSourceSize? StreamSource;
+        public RemoteStreamPreset? StreamPreset;
         public bool AwaitingPin, LaunchingStream, StreamPeerApproved;
         public long LastHeard = started;
         public volatile Phase Phase = phase;
@@ -88,7 +90,7 @@ internal sealed partial class RemoteDesktop : IDisposable
     internal DesktopTrustedDevices? Trusted { get; }
     internal event Action<Peer,bool>? ClipboardSessionChanged;
     private volatile Session? session;
-    private (Peer Peer,long At,Mode Mode)? pendingRepair;
+    private (Peer Peer,long At,Mode Mode,RemoteStreamPreset? Preset)? pendingRepair;
     internal DesktopViewer? Viewer => session?.Viewer;
     private bool disposed;
     private static readonly TimeSpan ConsentTime = TimeSpan.FromSeconds(30);
@@ -118,17 +120,17 @@ internal sealed partial class RemoteDesktop : IDisposable
     }
 
     internal void Request(Peer peer,bool streaming=false) => Request(peer,streaming ? Mode.Streaming : Mode.Screen);
-    internal void Request(Peer peer,Mode mode) => Request(peer,mode,retried:false);
+    internal void Request(Peer peer,Mode mode,RemoteStreamPreset? preset=null) => Request(peer,mode,retried:false,preset);
 
     internal void ResumeAfterRepair(Peer? previous,Peer? repaired)
     {
         if (pendingRepair is not { } pending || pending.Peer!=previous) return;
         pendingRepair=null;
         if (!disposed && repaired is not null && session is null && clock.GetElapsedTime(pending.At)<RepairTime)
-            Request(repaired,pending.Mode,retried:true);
+            Request(repaired,pending.Mode,retried:true,pending.Preset);
     }
 
-    private void Request(Peer peer,Mode mode,bool retried)
+    private void Request(Peer peer,Mode mode,bool retried,RemoteStreamPreset? preset)
     {
         bool app=mode==Mode.App, streaming=mode==Mode.Streaming;
         if (app && !peer.Wire.SupportsRemoteApp) { notify("对方的 Windows 版 CampusLink 不支持远程应用。"); return; }
@@ -145,11 +147,12 @@ internal sealed partial class RemoteDesktop : IDisposable
         { notify(blocker); return; }
         if (peer.Wire.Closed.IsCancellationRequested || peer.NeedsFreshChannel)
         {
-            if (retried || !TryRepair(peer,mode)) notify("远程桌面通道未恢复。请重新连接设备后再试，无需重新配对。");
+            if (retried || !TryRepair(peer,mode,preset)) notify("远程桌面通道未恢复。请重新连接设备后再试，无需重新配对。");
             return;
         }
         if (!app) peer.WakeOffered=null;
-        var s=session=new(peer,Guid.NewGuid(),Phase.Requesting,clock.GetTimestamp(),mode) { Retried=retried,AppInitiator=app };
+        var s=session=new(peer,Guid.NewGuid(),Phase.Requesting,clock.GetTimestamp(),mode)
+        { Retried=retried,AppInitiator=app,StreamPreset=streaming ? preset : null };
         if (streaming)
         {
             ShowStreamRequest(s);
@@ -288,14 +291,14 @@ internal sealed partial class RemoteDesktop : IDisposable
     private void RequestFailed(Session s,string reason)
     {
         End(s);
-        if (!s.Retried && TryRepair(s.Peer,s.SessionMode)) return;
+        if (!s.Retried && TryRepair(s.Peer,s.SessionMode,s.StreamPreset)) return;
         notify(reason+"请重新连接设备后再试。");
     }
 
-    private bool TryRepair(Peer peer,Mode mode)
+    private bool TryRepair(Peer peer,Mode mode,RemoteStreamPreset? preset)
     {
         if (!peer.CanRepair) return false;
-        var pending=(peer,clock.GetTimestamp(),mode);
+        var pending=(peer,clock.GetTimestamp(),mode,preset);
         pendingRepair=pending;
         if (peer.Repair!(peer.Wire))
         {
@@ -307,7 +310,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         return false;
     }
 
-    private async Task WatchRepair((Peer Peer,long At,Mode Mode) pending)
+    private async Task WatchRepair((Peer Peer,long At,Mode Mode,RemoteStreamPreset? Preset) pending)
     {
         await Task.Delay(RepairTime);
         if (disposed || pendingRepair!=pending) return;
@@ -323,6 +326,11 @@ internal sealed partial class RemoteDesktop : IDisposable
             {
                 if (!DesktopProtocol.TryRead(packet,out var kind,out var id)) continue;
                 var body=packet.AsMemory(DesktopProtocol.HeaderSize);
+                if (kind is DesktopMessage.LinkCheck or DesktopMessage.LinkCheckReply)
+                {
+                    await HandleLinkCheck(peer,id,kind,body).ConfigureAwait(false);
+                    continue;
+                }
                 var s=session;
                 if (kind is DesktopMessage.Request or DesktopMessage.StreamRequest or DesktopMessage.AppRequest)
                 {

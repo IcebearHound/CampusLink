@@ -298,15 +298,15 @@ internal sealed partial class RemoteDesktop
     private async Task RunManagedStream(Session s,MainWindow workspace,string path,string endpoint,CancellationToken token)
     {
         var display=MoonlightStream.DisplayMode(s.Window);
-        var resolutions=MoonlightStream.ManagedResolutions(display,s.StreamSource);
-        var quality=new MoonlightQualityPolicy(display.RefreshHz,clock,resolutions.Length-1);
+        var resolutions=MoonlightStream.ManagedResolutions(display,s.StreamSource,s.StreamPreset);
+        var quality=new MoonlightQualityPolicy(display.RefreshHz,clock,resolutions.Length-1,s.StreamPreset?.MaxFps ?? 240);
         MoonlightViewer.ViewState? viewState=null;
         bool clipboardEnabled=true,showStats=true;
         s.AwaitingPin=false;
         while (session==s)
         {
             token.ThrowIfCancellationRequested();
-            var command=MoonlightStream.ManagedCommand(path,endpoint,showStats,resolutions[quality.Resolution],quality.Current);
+            var command=MoonlightStream.ManagedCommand(path,endpoint,showStats,resolutions[quality.Resolution],quality.Current,s.StreamPreset);
             using var process=ManagedDesktopProcess.Start(command);
             quality.Started();
             s.StreamVideo=null;

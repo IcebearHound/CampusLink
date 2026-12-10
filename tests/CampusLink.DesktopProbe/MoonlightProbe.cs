@@ -192,6 +192,17 @@ internal static class MoonlightProbe
         Check(managed.ArgumentList.Contains("2560x1600") && managed.ArgumentList.Contains("--no-ignore-aspect-ratio") &&
             managed.WindowStyle==System.Diagnostics.ProcessWindowStyle.Hidden && managed.RedirectStandardError,
             "The managed launch must use the full 2560x1600, preserve its aspect ratio, and hide external loading.");
+        Check(RemoteStreamPreset.Recommend(new(4,21,4,0,5,0,0))==RemoteStreamPreset.Sharp &&
+            RemoteStreamPreset.Recommend(new(3,70,15,0,4,0,0))==RemoteStreamPreset.Balanced &&
+            RemoteStreamPreset.Recommend(new(2,35,31,0,5,0,0))==RemoteStreamPreset.Stable &&
+            RemoteStreamPreset.Recommend(null)==RemoteStreamPreset.Stable,
+            "The suggested preset did not distinguish stable, moderate, poor or unavailable measurements.");
+        var stable=RemoteStreamPreset.Stable;
+        var limited=MoonlightStream.ManagedResolutions(viewer,source,stable);
+        var fpsPolicy=new MoonlightQualityPolicy(viewer.RefreshHz,TimeProvider.System,limited.Length-1,stable.MaxFps);
+        Check(MoonlightStream.ManagedCommand(path,target,true,limited[0],fpsPolicy.Current,stable).ArgumentList
+            .Take(7).SequenceEqual(new[] { "stream","--resolution","1728x1080","--fps","30","--bitrate","12000" }),
+            "The selected preset must constrain the actual launch and retain the host aspect ratio.");
         CheckAdaptiveSettings();
 
         var window=new MoonlightWindow(null,Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N"))).Window;

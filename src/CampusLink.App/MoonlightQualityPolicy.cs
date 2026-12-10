@@ -12,23 +12,23 @@ internal sealed class MoonlightQualityPolicy
     private bool poor, lastChangeRaised;
     private int recoverySeconds=90;
 
-    internal MoonlightQualityPolicy(uint refreshHz,TimeProvider clock,int lastResolution=0)
+    internal MoonlightQualityPolicy(uint refreshHz,TimeProvider clock,int lastResolution=0,int maxFps=240)
     {
         this.clock=clock;
         this.lastResolution=lastResolution;
-        tier=ceiling=InitialTier(refreshHz);
+        tier=ceiling=InitialTier(refreshHz,maxFps);
         Started();
     }
 
     internal int Current => Tiers[tier];
     internal int Resolution { get; private set; }
-    internal static int Initial(uint refreshHz) => Tiers[InitialTier(refreshHz)];
+    internal static int Initial(uint refreshHz,int maxFps=240) => Tiers[InitialTier(refreshHz,maxFps)];
 
-    private static int InitialTier(uint refreshHz)
+    private static int InitialTier(uint refreshHz,int maxFps)
     {
         // Windows can report fractional 59.94/119.88 Hz modes as 59/119; 0 and 1 mean unspecified.
         uint limit=refreshHz switch { <10 or 59=>60,119=>120,_=>Math.Max(30u,refreshHz) };
-        return Array.FindIndex(Tiers,fps=>fps<=limit);
+        return Array.FindIndex(Tiers,fps=>fps<=limit && fps<=maxFps);
     }
 
     internal void Started()

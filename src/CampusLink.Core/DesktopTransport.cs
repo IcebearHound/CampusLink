@@ -36,13 +36,14 @@ public sealed class DesktopTransport
     public bool SupportsTextInput { get; internal set; }
     public bool SupportsRemoteApp { get; internal set; }
     public bool SupportsRequestReceipt { get; internal set; }
+    public bool SupportsLinkCheck { get; internal set; }
     internal int Generation { get; }
     internal DesktopTransport Next(int generation) => new(buffered,send,generation,LocalChallenge,route)
     {
         LocalVideo=LocalVideo,RemoteVideo=RemoteVideo,SupportsTextInput=SupportsTextInput,
         LocalScroll=LocalScroll,RemoteScroll=RemoteScroll,
         LocalStreaming=LocalStreaming,RemoteStreaming=RemoteStreaming,SupportsStreamingClipboard=SupportsStreamingClipboard,
-        SupportsRequestReceipt=SupportsRequestReceipt,SupportsRemoteApp=SupportsRemoteApp,LocalFingerprint=LocalFingerprint,
+        SupportsRequestReceipt=SupportsRequestReceipt,SupportsRemoteApp=SupportsRemoteApp,SupportsLinkCheck=SupportsLinkCheck,LocalFingerprint=LocalFingerprint,
         RemoteFingerprint=RemoteFingerprint,RemoteChallenge=RemoteChallenge
     };
     public DesktopVideoFormats LocalVideo { get; init; }

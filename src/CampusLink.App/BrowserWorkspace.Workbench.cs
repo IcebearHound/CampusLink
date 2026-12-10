@@ -8,7 +8,6 @@ namespace CampusLink.App;
 
 internal sealed partial class BrowserWorkspace
 {
-    private enum RemoteMode { Automatic, Native, Streaming, App }
     private const string DeviceDragFormat="CampusLink.DeviceRow";
     private readonly Dictionary<Room,WorkbenchCard> workbenchCards=[];
     private RoomPeer? draggedPeer;
@@ -172,7 +171,6 @@ internal sealed partial class BrowserWorkspace
         ToolTipService.SetShowOnDisabled(remote,true);
         if (!remote.IsEnabled) remote.ToolTip="设备未连接";
         actions.Children.Add(remote);
-        actions.Children.Add(WorkbenchButton(null,"settings",()=>ConfigureRemote(peer),$"远程设置：{peer.Name}"));
         actions.Children.Add(WorkbenchButton(null,"edit",()=>ConfigureDevice(peer),$"设备设置：{peer.Name}"));
 
         var grip=new Border { Width=23,Background=Brushes.Transparent,Cursor=CanMove(peer) ? Cursors.SizeAll : Cursors.Arrow,
@@ -368,47 +366,6 @@ internal sealed partial class BrowserWorkspace
         DialogButton(actions,"移动","check",()=>popup.DialogResult=true,true).IsDefault=true;
         if (popup.ShowDialog()==true && !MoveDevice(peer,groups[group.SelectedIndex],anchors.ElementAtOrDefault(position.SelectedIndex),after:false))
             main.ToastMessage("设备组已变更，请重新选择移动位置。");
-    }
-
-    private void ConnectRemote(RoomPeer peer)
-    {
-        if (!Listed(peer) || !Ready(peer)) { main.ToastMessage("设备已断开，请重新连接。"); return; }
-        var blocker=StreamingBlocker(peer.Engine,peer.Desktop);
-        if (peer.Mode==RemoteMode.Streaming && blocker is not null) { main.ToastMessage(blocker); return; }
-        if (peer.Desktop is not { } remote || !CanRequestDesktop(remote))
-        {
-            main.ToastMessage(peer.Engine.UsesBluetooth ? "蓝牙连接只能传文件和剪贴板。请通过可互通的局域网或 IPv6 重新连接。" :
-                peer.Desktop is null ? "此设备不支持远程桌面。请确认对方使用 Windows 版 CampusLink。" :
-                "远程桌面通道已断开，请重新连接设备。");
-            return;
-        }
-        var mode=peer.Mode switch
-        {
-            RemoteMode.App => RemoteDesktop.Mode.App,
-            RemoteMode.Streaming => RemoteDesktop.Mode.Streaming,
-            RemoteMode.Automatic when blocker is null => RemoteDesktop.Mode.Streaming,
-            _ => RemoteDesktop.Mode.Screen
-        };
-        desktop.Request(remote,mode);
-    }
-
-    private void ConfigureRemote(RoomPeer peer)
-    {
-        if (!Listed(peer)) return;
-        var body=new StackPanel { Margin=new(20,8,20,20) };
-        var popup=new PopupWindow("远程设置",440,main) { Content=body };
-        body.Children.Add(MainWindow.CardHeading(peer.Name,"monitor"));
-        Caption(body,"为这台设备选择远程连接方式。远程控制仍需对方授权。");
-        var mode=new ComboBox { ItemsSource=new[]{"自动（优先远程桌面）","备用远程桌面","远程桌面","远程应用（只看一个窗口）"},
-            SelectedIndex=(int)peer.Mode,Margin=new(0,8,0,5) };
-        AutomationProperties.SetName(mode,"远程连接方式");
-        body.Children.Add(mode);
-        if (peer.Desktop is null) Caption(body,"此连接暂不支持远程桌面。");
-        else if (StreamingBlocker(peer.Engine,peer.Desktop) is { } reason) Caption(body,reason);
-        var actions=Actions(body);
-        DialogButton(actions,"取消","close",popup.Close).IsCancel=true;
-        DialogButton(actions,"保存","check",()=>popup.DialogResult=true,true).IsDefault=true;
-        if (popup.ShowDialog()==true && Listed(peer)) peer.Mode=(RemoteMode)mode.SelectedIndex;
     }
 
     private static Border IconTile(string icon,int size=37)

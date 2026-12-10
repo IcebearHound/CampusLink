@@ -63,7 +63,6 @@ internal sealed partial class BrowserWorkspace
         public Room Origin { get; } = origin;
         public Room Group = origin;
         public string? Alias;
-        public RemoteMode Mode;
         public string Name => Alias ?? Member.Name;
         public readonly BrowserTransfers Engine = engine;
         public readonly TaskCompletionSource<string> Answer = new(TaskCreationOptions.RunContinuationsAsynchronously);

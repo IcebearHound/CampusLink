@@ -165,10 +165,10 @@ internal static class MoonlightStream
     [DllImport("user32.dll",EntryPoint="EnumDisplaySettingsW",CharSet=CharSet.Unicode,ExactSpelling=true)]
     private static extern bool EnumDisplaySettings(string device,int index,ref DisplaySettings mode);
 
-    internal static MoonlightDisplay[] ManagedResolutions(MoonlightDisplay viewer,StreamSourceSize? source)
+    internal static MoonlightDisplay[] ManagedResolutions(MoonlightDisplay viewer,StreamSourceSize? source,RemoteStreamPreset? preset=null)
     {
         var size=source is { } capture ? new PixelSize(capture.Width,capture.Height) : viewer.Size;
-        var full=FitResolution(size);
+        var full=FitResolution(size,preset:preset);
         List<MoonlightDisplay> modes=[viewer with { Size=full }];
         foreach (double scale in new[] { .75,.5625 })
         {
@@ -179,20 +179,21 @@ internal static class MoonlightStream
         return modes.ToArray();
     }
 
-    private static PixelSize FitResolution(PixelSize display,double limit=1)
+    private static PixelSize FitResolution(PixelSize display,double limit=1,RemoteStreamPreset? preset=null)
     {
         if (display.Width<=0 || display.Height<=0) return default;
         // Keep the monitor's aspect ratio, within a 4K UHD frame in either orientation.
-        double scale=Math.Min(limit,Math.Min(3840.0/Math.Max(display.Width,display.Height),
-            2160.0/Math.Min(display.Width,display.Height)));
+        double scale=Math.Min(limit,Math.Min((double)(preset?.Width ?? 3840)/Math.Max(display.Width,display.Height),
+            (double)(preset?.Height ?? 2160)/Math.Min(display.Width,display.Height)));
         int width=(int)(display.Width*scale)&~1;
         int height=(int)(display.Height*scale)&~1;
         return width>0 && height>0 ? new(width,height) : default;
     }
 
-    internal static ProcessStartInfo ManagedCommand(string executable,string address,bool statistics,MoonlightDisplay display,int fps)
+    internal static ProcessStartInfo ManagedCommand(string executable,string address,bool statistics,MoonlightDisplay display,int fps,
+        RemoteStreamPreset? preset=null)
     {
-        var command=Command(executable,address,pair:false,MoonlightQuality.Adaptive,statistics,display,fps);
+        var command=Command(executable,address,pair:false,MoonlightQuality.Adaptive,statistics,display,fps,preset?.Bitrate(display,fps));
         command.Environment.Remove("MOONLIGHT_CLIPBOARD_HELPER");
         command.ArgumentList.Add("--display-mode");
         command.ArgumentList.Add("windowed");
@@ -203,7 +204,7 @@ internal static class MoonlightStream
     }
 
     internal static ProcessStartInfo Command(string executable,string address,bool pair,MoonlightQuality quality,bool statistics,
-        MoonlightDisplay display=default,int? adaptiveFps=null)
+        MoonlightDisplay display=default,int? adaptiveFps=null,int? adaptiveBitrate=null)
     {
         var start=OpenClient(executable);
         start.ArgumentList.Add(pair ? "pair" : "stream");
@@ -222,7 +223,7 @@ internal static class MoonlightStream
                     "--vsync","--frame-pacing","--no-hdr","--no-yuv444" }) start.ArgumentList.Add(setting);
             else if (quality==MoonlightQuality.Adaptive)
             {
-                // V+ recalculates the bitrate recommendation for these dimensions and FPS.
+                // V+ recommends a bitrate for these dimensions and FPS unless a preset supplies a ceiling.
                 var resolution=FitResolution(display.Size);
                 if (!resolution.IsEmpty)
                 {
@@ -232,6 +233,11 @@ internal static class MoonlightStream
                 int fps=adaptiveFps ?? MoonlightQualityPolicy.Initial(display.RefreshHz);
                 start.ArgumentList.Add("--fps");
                 start.ArgumentList.Add(fps.ToString(CultureInfo.InvariantCulture));
+                if (adaptiveBitrate is { } bitrate)
+                {
+                    start.ArgumentList.Add("--bitrate");
+                    start.ArgumentList.Add(bitrate.ToString(CultureInfo.InvariantCulture));
+                }
             }
             start.ArgumentList.Add("--absolute-mouse");
             start.ArgumentList.Add("--no-quit-after");

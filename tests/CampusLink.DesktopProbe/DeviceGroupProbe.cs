@@ -10,6 +10,7 @@ using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Threading;
 using CampusLink.App;
+using CampusLink.UI;
 
 internal static partial class Program
 {
@@ -113,12 +114,25 @@ internal static partial class Program
                 host.Width=1070;
             }
 
-            var settings=host.Dispatcher.InvokeAsync(()=>PressIn(second,"远程设置：乙电脑"));
-            var remote=await WaitWindow("远程设置",ct);
-            Elements<ComboBox>(remote).Single(t=>AutomationProperties.GetName(t)=="远程连接方式").SelectedIndex=1;
-            Press(remote,"保存");
-            await settings;
-            PressIn(second,"远程连接：乙电脑");
+            var choose=host.Dispatcher.InvokeAsync(()=>PressIn(second,"远程连接：乙电脑"));
+            var remote=await WaitWindow("远程连接",ct);
+            remote.UpdateLayout();
+            var desktopOption=FindButton(remote,"远程桌面");
+            var appOption=FindButton(remote,"远程应用");
+            var advanced=Elements<Expander>(remote).Single(e=>Equals(e.Header,"高级选项"));
+            if (desktopOption is null || appOption is null ||
+                !Elements<Glyph>(desktopOption).Any(icon=>icon.Kind=="monitor") ||
+                !Elements<Glyph>(appOption).Any(icon=>icon.Kind=="window") || advanced.IsExpanded)
+                throw new IOException("Remote connection must show two icon options with advanced settings collapsed.");
+            await Until(()=>Elements<TextBlock>(remote).Any(t=>t.Text.Contains("往返",StringComparison.Ordinal)),
+                "远程连接前实测链路延迟");
+            if (guest.Requests.Count!=0) throw new IOException("Network preflight started remote sharing consent.");
+            advanced.IsExpanded=true;
+            remote.UpdateLayout();
+            if (!Elements<ComboBox>(remote).Any(t=>t.IsVisible && AutomationProperties.GetName(t)=="串流画质预设"))
+                throw new IOException("The quality presets were not inside advanced settings.");
+            Press(remote,"备用远程桌面");
+            await choose;
             var request=await WaitWindow("远程协助请求",ct);
             if (!guest.Requests.Contains(request)) throw new IOException("组卡片的远程连接请求未送达指定设备。");
             request.Close();
