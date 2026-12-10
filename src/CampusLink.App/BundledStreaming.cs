@@ -32,7 +32,7 @@ internal sealed class BundledStreaming(string profileRoot,string? appRoot=null)
             if (File.Exists(executable))
             {
                 if (managedClient)
-                    await Task.Run(()=>KeepHostDisplayMode(Path.Combine(install,ClientPreferences)),token).ConfigureAwait(false);
+                    await Task.Run(()=>ConfigureManagedVideo(Path.Combine(install,ClientPreferences)),token).ConfigureAwait(false);
                 return executable;
             }
             if (!Available(component)) throw new IOException("安装包缺少串流组件。请用完整的 CampusLink 安装包更新。");
@@ -59,7 +59,7 @@ internal sealed class BundledStreaming(string profileRoot,string? appRoot=null)
                             File.Delete(Path.Combine(folder,"moonlight-clipboard-helper.exe"));
                             string existing=Path.Combine(standalone,ClientPreferences);
                             if (File.Exists(existing)) File.Copy(existing,preferences,overwrite:true);
-                            KeepHostDisplayMode(preferences);
+                            ConfigureManagedVideo(preferences);
                         }
                     }
                     else
@@ -82,25 +82,31 @@ internal sealed class BundledStreaming(string profileRoot,string? appRoot=null)
         finally { installGate.Release(); }
     }
 
-    private static void KeepHostDisplayMode(string preferences)
+    private static void ConfigureManagedVideo(string preferences)
     {
-        // V+ can override Sunshine's no-operation topology with a saved screen combination.
-        // Follow the managed host explicitly, including when a legacy preference is present.
-        const string key="screencombinationmode";
-        const string followHost=key+"=-1";
         var lines=File.Exists(preferences) ? File.ReadAllLines(preferences).ToList() : [];
         int general=lines.FindIndex(line=>line.Trim().Equals("[General]",StringComparison.OrdinalIgnoreCase));
         if (general<0)
-            lines.InsertRange(0,["[General]",followHost,""]);
-        else
         {
+            lines.InsertRange(0,["[General]",""]);
+            general=0;
+        }
+        // V+ applies these saved overrides in addition to the CLI's resolution and the host's topology policy.
+        bool changed=Set("screencombinationmode","-1");
+        changed|=Set("streamresolutionscale","false");
+        if (!changed) return;
+
+        bool Set(string key,string value)
+        {
+            string setting=key+"="+value;
             int end=lines.FindIndex(general+1,line=>line.TrimStart().StartsWith('['));
             if (end<0) end=lines.Count;
-            int setting=lines.FindIndex(general+1,end-general-1,line=>
+            int index=lines.FindIndex(general+1,end-general-1,line=>
                 line.Split('=',2)[0].Trim().Equals(key,StringComparison.OrdinalIgnoreCase));
-            if (setting<0) lines.Insert(general+1,followHost);
-            else if (lines[setting]==followHost) return;
-            else lines[setting]=followHost;
+            if (index<0) lines.Insert(general+1,setting);
+            else if (lines[index]==setting) return false;
+            else lines[index]=setting;
+            return true;
         }
 
         Directory.CreateDirectory(Path.GetDirectoryName(preferences)!);

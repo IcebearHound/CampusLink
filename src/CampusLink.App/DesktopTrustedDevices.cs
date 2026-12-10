@@ -66,7 +66,7 @@ internal sealed class DesktopTrustedDevices(string root)
     {
         var stored=Ensure();
         var list=StreamGrants.Where(x=>x.Key!=grant.Key).ToList();
-        if (list.Count>=32) throw new IOException("新版远程桌面最多信任 32 台设备。");
+        if (list.Count>=32) throw new IOException("远程桌面最多信任 32 台设备。");
         list.Add(grant);
         Save(stored with { Streaming=list });
     }

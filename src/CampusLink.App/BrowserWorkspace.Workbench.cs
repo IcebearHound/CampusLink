@@ -399,7 +399,7 @@ internal sealed partial class BrowserWorkspace
         var popup=new PopupWindow("远程设置",440,main) { Content=body };
         body.Children.Add(MainWindow.CardHeading(peer.Name,"monitor"));
         Caption(body,"为这台设备选择远程连接方式。远程控制仍需对方授权。");
-        var mode=new ComboBox { ItemsSource=new[]{"自动（线路可用时优先新版串流）","原生远程桌面","新版串流","远程应用（只看一个窗口）"},
+        var mode=new ComboBox { ItemsSource=new[]{"自动（优先远程桌面）","备用远程桌面","远程桌面","远程应用（只看一个窗口）"},
             SelectedIndex=(int)peer.Mode,Margin=new(0,8,0,5) };
         AutomationProperties.SetName(mode,"远程连接方式");
         body.Children.Add(mode);

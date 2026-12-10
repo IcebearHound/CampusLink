@@ -159,7 +159,7 @@ internal sealed partial class BrowserWorkspace
         var remote=new CheckBox {IsChecked=item.AutoConnect && item.AutoDesktop,
             IsEnabled=item.AutoConnect,Margin=new(22,3,0,4)};
         System.Windows.Automation.AutomationProperties.SetName(remote,$"自动同意 {item.Device.Name} 的远程桌面请求（仅观看主屏幕）");
-        remote.Content = PreferenceLabel("monitor", "同时自动同意远程桌面（仅观看主屏幕）");
+        remote.Content = PreferenceLabel("monitor", "同时自动同意备用远程桌面（仅观看主屏幕）");
         remote.Click+=(_,_) =>
         {
             try

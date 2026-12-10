@@ -47,6 +47,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         public MoonlightViewer? StreamViewer;
         public Task<bool>? StreamPairConfirmation;
         public string? StreamVideo;
+        public StreamSourceSize? StreamSource;
         public bool AwaitingPin, LaunchingStream, StreamPeerApproved;
         public long LastHeard = started;
         public volatile Phase Phase = phase;
@@ -197,7 +198,7 @@ internal sealed partial class RemoteDesktop : IDisposable
             s.RequestSent=true;
             s.RequestSentAt=clock.GetTimestamp();
             if (s.Streaming && proof is null)
-            { End(s,"无法验证本机的设备身份，未发起新版远程桌面。",send:false); return; }
+            { End(s,"无法验证本机的设备身份，未发起远程桌面。",send:false); return; }
             if (!TrySend(s.Peer,s.Id,s.Streaming ? DesktopMessage.StreamRequest : s.App ? DesktopMessage.AppRequest : DesktopMessage.Request,proof ?? []))
                 RequestFailed(s,"请求无法发送。");
             else if (!s.Peer.Wire.SupportsRequestReceipt)
@@ -220,7 +221,7 @@ internal sealed partial class RemoteDesktop : IDisposable
             {
                 if (session!=s || EndIfExpired(s)) return;
                 if (s.Streaming && s.StreamHost is { Running:false })
-                { End(s,"Sunshine 已退出，新版远程桌面已结束。"); return; }
+                { End(s,"串流主机已退出，远程桌面已结束。"); return; }
                 if (s.Phase is not (Phase.Viewing or Phase.Hosting)) continue;
                 int queued=s.Peer.Wire.BufferedBytes;
                 const int pauseAt=384*1024;

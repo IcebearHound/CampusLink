@@ -138,15 +138,15 @@ internal static partial class Program
     private static void CheckStreamingFrameRate()
     {
         var clock=new LinkClock();
-        var rate=new MoonlightFrameRate(165,clock);
+        var rate=new MoonlightQualityPolicy(165,clock);
         void Check(bool ok,string what)
         {
             if (!ok) throw new IOException("Streaming FPS policy: "+what);
         }
 
-        Check(MoonlightFrameRate.PoorConnection("00:00:12 - SDL Info (0): Connection status update: 1")==true &&
-            MoonlightFrameRate.PoorConnection("00:00:22 - SDL Info (0): Connection status update: 0")==false &&
-            MoonlightFrameRate.PoorConnection("Stream discussion: Connection status update: 1") is null,"unexpected loss status");
+        Check(MoonlightQualityPolicy.PoorConnection("00:00:12 - SDL Info (0): Connection status update: 1")==true &&
+            MoonlightQualityPolicy.PoorConnection("00:00:22 - SDL Info (0): Connection status update: 0")==false &&
+            MoonlightQualityPolicy.PoorConnection("Stream discussion: Connection status update: 1") is null,"unexpected loss status");
         clock.Step(30_000);
         rate.ConnectionChanged(true);
         clock.Step(9000);
@@ -175,6 +175,20 @@ internal static partial class Program
         Check(rate.TryChange() && rate.Current==165,"should recover to the display's original tier");
         clock.Step(180_000);
         Check(!rate.TryChange(),"must never raise above the display's original tier");
+        var low=new MoonlightQualityPolicy(60,clock,lastResolution:2);
+        foreach (int resolution in new[] { 0,1,2 })
+        {
+            low.ConnectionChanged(true);
+            clock.Step(30_000);
+            Check(low.TryChange() && low.Current==30 && low.Resolution==resolution,
+                "Only continued loss at 30 FPS should downscale the resolution.");
+        }
+        foreach (int resolution in new[] { 1,0 })
+        {
+            clock.Step(90_000);
+            Check(low.TryChange() && low.Current==30 && low.Resolution==resolution,
+                "Recovery should restore the source resolution before raising FPS.");
+        }
         Console.WriteLine("PASS streaming FPS tiers, sustained loss, cooldown and recovery backoff");
     }
 }

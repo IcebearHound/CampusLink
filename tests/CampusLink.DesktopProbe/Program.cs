@@ -381,7 +381,7 @@ internal static partial class Program
             remote.Request(tracked);
             byte[] request=await Next();
             if (!DesktopProtocol.TryRead(request,out var kind,out id) || kind!=DesktopMessage.Request) throw new IOException("Controller did not request consent.");
-            var viewer=await WaitWindow("远程桌面 · 实验室电脑",token);
+            var viewer=await WaitWindow("备用远程桌面 · 实验室电脑",token);
             if (!fixture.IsVisible || viewer.Owner is not null || !viewer.ShowInTaskbar ||
                 viewer.Icon?.ToString().Contains("/RemoteDesktop.ico",StringComparison.Ordinal)!=true)
                 throw new IOException("The viewer did not open beside the workbench with an independent window and icon.");
@@ -489,7 +489,7 @@ internal static partial class Program
             {
                 if (DesktopProtocol.TryRead(await Next(),out var m,out retryId) && m==DesktopMessage.Request) break;
             }
-            var retryViewer=await WaitWindow("远程桌面 · 实验室电脑",token);
+            var retryViewer=await WaitWindow("备用远程桌面 · 实验室电脑",token);
             CloseFromChrome(retryViewer);
             var pendingClose=await WaitWindow("关闭远程桌面？",token);
             DesktopProtocol.Send(peer,DesktopMessage.End,retryId);

@@ -165,15 +165,41 @@ internal static class MoonlightStream
     [DllImport("user32.dll",EntryPoint="EnumDisplaySettingsW",CharSet=CharSet.Unicode,ExactSpelling=true)]
     private static extern bool EnumDisplaySettings(string device,int index,ref DisplaySettings mode);
 
-    private static string? AutomaticResolution(PixelSize display)
+    internal static MoonlightDisplay[] ManagedResolutions(MoonlightDisplay viewer,StreamSourceSize? source)
     {
-        if (display.Width<=0 || display.Height<=0) return null;
+        var size=source is { } capture ? new PixelSize(capture.Width,capture.Height) : viewer.Size;
+        var full=FitResolution(size);
+        List<MoonlightDisplay> modes=[viewer with { Size=full }];
+        foreach (double scale in new[] { .75,.5625 })
+        {
+            var lower=FitResolution(full,scale);
+            if (Math.Min(lower.Width,lower.Height)<540 || Math.Max(lower.Width,lower.Height)<960) break;
+            modes.Add(viewer with { Size=lower });
+        }
+        return modes.ToArray();
+    }
+
+    private static PixelSize FitResolution(PixelSize display,double limit=1)
+    {
+        if (display.Width<=0 || display.Height<=0) return default;
         // Keep the monitor's aspect ratio, within a 4K UHD frame in either orientation.
-        double scale=Math.Min(1,Math.Min(3840.0/Math.Max(display.Width,display.Height),
+        double scale=Math.Min(limit,Math.Min(3840.0/Math.Max(display.Width,display.Height),
             2160.0/Math.Min(display.Width,display.Height)));
         int width=(int)(display.Width*scale)&~1;
         int height=(int)(display.Height*scale)&~1;
-        return width>0 && height>0 ? FormattableString.Invariant($"{width}x{height}") : null;
+        return width>0 && height>0 ? new(width,height) : default;
+    }
+
+    internal static ProcessStartInfo ManagedCommand(string executable,string address,bool statistics,MoonlightDisplay display,int fps)
+    {
+        var command=Command(executable,address,pair:false,MoonlightQuality.Adaptive,statistics,display,fps);
+        command.Environment.Remove("MOONLIGHT_CLIPBOARD_HELPER");
+        command.ArgumentList.Add("--display-mode");
+        command.ArgumentList.Add("windowed");
+        command.ArgumentList.Add("--no-ignore-aspect-ratio");
+        command.WindowStyle=ProcessWindowStyle.Hidden;
+        command.RedirectStandardError=true;
+        return command;
     }
 
     internal static ProcessStartInfo Command(string executable,string address,bool pair,MoonlightQuality quality,bool statistics,
@@ -197,12 +223,13 @@ internal static class MoonlightStream
             else if (quality==MoonlightQuality.Adaptive)
             {
                 // V+ recalculates the bitrate recommendation for these dimensions and FPS.
-                if (AutomaticResolution(display.Size) is { } resolution)
+                var resolution=FitResolution(display.Size);
+                if (!resolution.IsEmpty)
                 {
                     start.ArgumentList.Add("--resolution");
-                    start.ArgumentList.Add(resolution);
+                    start.ArgumentList.Add(FormattableString.Invariant($"{resolution.Width}x{resolution.Height}"));
                 }
-                int fps=adaptiveFps ?? MoonlightFrameRate.Initial(display.RefreshHz);
+                int fps=adaptiveFps ?? MoonlightQualityPolicy.Initial(display.RefreshHz);
                 start.ArgumentList.Add("--fps");
                 start.ArgumentList.Add(fps.ToString(CultureInfo.InvariantCulture));
             }

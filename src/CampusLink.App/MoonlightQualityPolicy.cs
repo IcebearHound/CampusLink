@@ -1,25 +1,27 @@
 namespace CampusLink.App;
 
 /// <summary>Changes tiers only after sustained video loss or a long recovery.</summary>
-internal sealed class MoonlightFrameRate
+internal sealed class MoonlightQualityPolicy
 {
     private static readonly int[] Tiers=[240,180,165,150,144,120,90,60,30];
     private static readonly TimeSpan Dwell=TimeSpan.FromSeconds(30), PoorFor=TimeSpan.FromSeconds(10);
     private readonly TimeProvider clock;
-    private readonly int ceiling;
+    private readonly int ceiling, lastResolution;
     private int tier;
     private long started, statusSince;
     private bool poor, lastChangeRaised;
     private int recoverySeconds=90;
 
-    internal MoonlightFrameRate(uint refreshHz,TimeProvider clock)
+    internal MoonlightQualityPolicy(uint refreshHz,TimeProvider clock,int lastResolution=0)
     {
         this.clock=clock;
+        this.lastResolution=lastResolution;
         tier=ceiling=InitialTier(refreshHz);
         Started();
     }
 
     internal int Current => Tiers[tier];
+    internal int Resolution { get; private set; }
     internal static int Initial(uint refreshHz) => Tiers[InitialTier(refreshHz)];
 
     private static int InitialTier(uint refreshHz)
@@ -47,15 +49,17 @@ internal sealed class MoonlightFrameRate
         long now=clock.GetTimestamp();
         if (clock.GetElapsedTime(started,now)<Dwell) return false;
         var held=clock.GetElapsedTime(statusSince,now);
-        if (poor && tier<Tiers.Length-1 && held>=PoorFor)
+        if (poor && (tier<Tiers.Length-1 || Resolution<lastResolution) && held>=PoorFor)
         {
             if (lastChangeRaised) recoverySeconds=Math.Min(recoverySeconds*2,360);
-            tier++;
+            if (tier<Tiers.Length-1) tier++;
+            else Resolution++;
             lastChangeRaised=false;
         }
-        else if (!poor && tier>ceiling && held>=TimeSpan.FromSeconds(recoverySeconds))
+        else if (!poor && (tier>ceiling || Resolution>0) && held>=TimeSpan.FromSeconds(recoverySeconds))
         {
-            tier--;
+            if (Resolution>0) Resolution--;
+            else tier--;
             lastChangeRaised=true;
         }
         else return false;

@@ -137,21 +137,21 @@ internal sealed class RemoteAccessSettings
                     try { desktop.RevokeTrust(grant.Key); ShowTrust(); }
                     catch (IOException ex) { ShowTrustError(ex.Message); }
                 };
-                Note(row,grant.Name+(grant.Control ? " · 可操作" : " · 仅观看"));
+                Note(row,grant.Name+" · 备用远程桌面"+(grant.Control ? "（可操作）" : "（仅观看）"));
                 trusted.Children.Add(row);
             }
             foreach (var grant in streaming)
             {
                 var row=new DockPanel { Margin=new(0,6,0,0) };
                 var button=RevokeButton();
-                AutomationProperties.SetName(button,"取消新版远程桌面信任 "+grant.Name);
+                AutomationProperties.SetName(button,"取消远程桌面信任 "+grant.Name);
                 DockPanel.SetDock(button,Dock.Right);
                 row.Children.Add(button);
                 button.Click+=(_,_)=> {
                     try { desktop.RevokeStreamTrust(grant.Key); ShowTrust(); }
                     catch (IOException ex) { ShowTrustError(ex.Message); }
                 };
-                Note(row,grant.Name+" · 新版远程桌面（可操作"+(grant.Clipboard ? "、剪贴板同步" : "")+"）");
+                Note(row,grant.Name+" · 远程桌面（可操作"+(grant.Clipboard ? "、剪贴板同步" : "")+"）");
                 trusted.Children.Add(row);
             }
         }

@@ -87,7 +87,7 @@ internal static class DesktopReportView
             TextTrimming=TextTrimming.CharacterEllipsis, Foreground=Brushes.White, Margin=new(0,3,0,2), ToolTip=report.Peer };
         AutomationProperties.SetHeadingLevel(peer,AutomationHeadingLevel.Level1);
         pane.Children.Add(peer);
-        var mode=report.Mode switch { RemoteDesktop.Mode.App=>"远程应用", RemoteDesktop.Mode.Streaming=>"Moonlight 串流", _=>"原生远程桌面" };
+        var mode=report.Mode switch { RemoteDesktop.Mode.App=>"远程应用", RemoteDesktop.Mode.Streaming=>"远程桌面", _=>"备用远程桌面" };
         var resolution=report.Width>0 ? $"　·　{report.Width} × {report.Height}" : "";
         pane.Children.Add(Label($"{mode}　·　{(report.Hosting ? "共享端" : "观看端")}{resolution}　·　{report.Started:MM-dd HH:mm}",12,Muted));
         pane.Children.Add(Label(report.Outcome,12,Muted));

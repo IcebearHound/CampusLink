@@ -231,10 +231,16 @@ internal sealed partial class MoonlightViewer : Window
         _=EnumWindows((hwnd,data) =>
         {
             _=GetWindowThreadProcessId(hwnd,out uint owner);
-            if (owner!=process || !IsWindowVisible(hwnd) ||
-                GetClassName(hwnd,name,name.Capacity)==0 || name.ToString()!="SDL_app") return true;
-            found=hwnd;
-            return false;
+            if (owner!=process || !IsWindowVisible(hwnd) || GetClassName(hwnd,name,name.Capacity)==0) return true;
+            string windowClass=name.ToString();
+            if (windowClass=="SDL_app")
+            {
+                if (found==0) found=hwnd;
+            }
+            else if (windowClass.StartsWith("Qt",StringComparison.Ordinal) &&
+                windowClass.Contains("QWindow",StringComparison.Ordinal))
+                _=ShowWindowAsync(hwnd,0); // SW_HIDE. Keep the Qt launcher alive to run the CLI.
+            return true;
         },0);
         return found;
     }
@@ -266,6 +272,7 @@ internal sealed partial class MoonlightViewer : Window
     [DllImport("user32.dll")] private static extern nint GetForegroundWindow();
     [DllImport("user32.dll")] private static extern bool SetForegroundWindow(nint hwnd);
     [DllImport("user32.dll")] private static extern bool ShowWindow(nint hwnd,int command);
+    [DllImport("user32.dll")] private static extern bool ShowWindowAsync(nint hwnd,int command);
     [DllImport("user32.dll",EntryPoint="GetWindowLongW")] private static extern int GetWindowLong(nint hwnd,int index);
     [DllImport("user32.dll",EntryPoint="SetWindowLongW")] private static extern int SetWindowLong(nint hwnd,int index,int value);
     [DllImport("user32.dll")] private static extern bool GetWindowPlacement(nint hwnd,ref WindowPlacement placement);

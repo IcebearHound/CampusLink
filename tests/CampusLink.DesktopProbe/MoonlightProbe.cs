@@ -61,18 +61,19 @@ internal static class MoonlightProbe
             Check(!File.Exists(snapshot),"An upgraded managed host would restore the old display mode on startup.");
             BundledStreamHost.PrepareDisplayRecovery(host,managed:false);
             Check(File.ReadAllText(snapshot)=="previous display mode","A managed connection lost standalone display recovery.");
-            const string savedPreferences="[General]\nwidth=2560\nheight=1440\nscreencombinationmode=3\n[hosts]\n1\\hostname=测试电脑\n";
+            const string savedPreferences="[General]\nwidth=2560\nheight=1440\nscreencombinationmode=3\nstreamresolutionscale=true\n[hosts]\n1\\hostname=测试电脑\n";
             File.WriteAllText(ini,savedPreferences);
             string managed=await bundle.PrepareAsync(BundledStreaming.Client,token,managedClient:true);
             string managedIni=Path.Combine(Path.GetDirectoryName(managed)!,"Moonlight Game Streaming Project","Moonlight.ini");
             var expected=File.ReadAllLines(ini);
             expected[3]="screencombinationmode=-1";
+            expected[4]="streamresolutionscale=false";
             Check(File.ReadAllLines(managedIni).SequenceEqual(expected) && File.ReadAllText(ini)==savedPreferences,
-                "The managed client must ignore a copied layout override and preserve stream size and pairings.");
+                "The managed client must override copied scaling and layout without disturbing the standalone preferences.");
             File.WriteAllText(managedIni,savedPreferences.Replace("screencombinationmode=3","customscreenmode=3",StringComparison.Ordinal));
             await bundle.PrepareAsync(BundledStreaming.Client,token,managedClient:true);
             Check(File.ReadAllLines(managedIni).SequenceEqual(new[] { "[General]", "screencombinationmode=-1",
-                "width=2560", "height=1440", "customscreenmode=3", "[hosts]", "1\\hostname=测试电脑" }),
+                "width=2560", "height=1440", "customscreenmode=3", "streamresolutionscale=false", "[hosts]", "1\\hostname=测试电脑" }),
                 "The managed client must also ignore a layout override in an existing profile.");
             var window=new MoonlightWindow(null,profile,app).Window;
             var content=(ScrollViewer)window.Content;
@@ -174,6 +175,23 @@ internal static class MoonlightProbe
             .SequenceEqual(new[] { "stream","--resolution","2560x1600","--fps","150",
                 "--absolute-mouse","--no-quit-after","--performance-overlay",target,"Desktop" }),
             "Reconnecting at a lower FPS must keep the chosen resolution and automatic bitrate.");
+        var viewer=new MoonlightDisplay(new(2560,1440),165);
+        var source=StreamSourceSize.FromProbeLine("[2026-12-10 13:21:10.098]: Info: Desktop resolution [2560x1600], Desktop format [DXGI]");
+        Check(source==new StreamSourceSize(2560,1600) && StreamSourceSize.Decode(source.Value.Encode())==source &&
+            StreamSourceSize.Decode([0,0,16,9]) is null && StreamSourceSize.Decode([0,0,0]) is null &&
+            StreamSourceSize.FromProbeLine("[...]: Info: Client requested stream resolution (clientViewport): 2560x1440") is null,
+            "The source size must be bounded and distinct from the client-requested stream dimensions.");
+        var nativeModes=MoonlightStream.ManagedResolutions(viewer,source);
+        Check(nativeModes.Select(mode=>mode.Size).SequenceEqual(new System.Drawing.Size[] {
+            new(2560,1600),new(1920,1200),new(1440,900) }) && nativeModes.All(mode=>mode.RefreshHz==165),
+            "A 16:10 host must use its full source dimensions and keep this shape when lowering quality.");
+        Check(MoonlightStream.ManagedResolutions(viewer,null)[0]==viewer &&
+            MoonlightStream.ManagedResolutions(viewer,new(5120,2880))[0].Size==new System.Drawing.Size(3840,2160),
+            "Missing source sizes must use the viewer size, and very large sources must fit within 4K.");
+        var managed=MoonlightStream.ManagedCommand(path,target,true,nativeModes[0],165);
+        Check(managed.ArgumentList.Contains("2560x1600") && managed.ArgumentList.Contains("--no-ignore-aspect-ratio") &&
+            managed.WindowStyle==System.Diagnostics.ProcessWindowStyle.Hidden && managed.RedirectStandardError,
+            "The managed launch must use the full 2560x1600, preserve its aspect ratio, and hide external loading.");
         CheckAdaptiveSettings();
 
         var window=new MoonlightWindow(null,Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N"))).Window;

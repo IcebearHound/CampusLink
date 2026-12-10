@@ -16,13 +16,13 @@ internal sealed partial class RemoteDesktop
         if (!wire.LocalStreaming)
             return "本机没有启用串流组件。请使用完整的 CampusLink 安装包，或解压完整便携包后重新连接。";
         if (!wire.RemoteStreaming)
-            return "对方未报告串流能力。请确认对方运行的是含串流组件的完整 Windows 版，再重新连接；也可使用原生远程桌面。";
+            return "对方未报告串流能力。请确认对方运行的是含串流组件的完整 Windows 版，再重新连接；也可使用备用远程桌面。";
         if (!wire.SupportsTrust)
-            return "当前连接无法验证设备身份。请断开后重新连接，再发起新版远程桌面。";
+            return "当前连接无法验证设备身份。请断开后重新连接，再发起远程桌面。";
         if (wire.Closed.IsCancellationRequested)
             return peer.CanRepair ? null : "远程桌面通道已断开。请重新连接设备，无需重新配对。";
         return StreamAddress(wire.SelectedAddresses().Remote) is not null ? null :
-            "当前网络路径不能用于串流。请通过可互通的局域网或 IPv6 直连后再试，也可改用原生远程桌面。";
+            "当前网络路径不能用于串流。请通过可互通的局域网或 IPv6 直连后再试，也可改用备用远程桌面。";
     }
 
     internal static string? StreamAddress(IPAddress? address)
@@ -40,15 +40,15 @@ internal sealed partial class RemoteDesktop
 
     private void ShowStreamRequest(Session s,string? status=null)
     {
-        var window=new DesktopViewer(s.Peer.Name,_=>{},_=>false,()=>End(s),_=>{},_=>{},_=>{})
-        { Title="新版远程桌面 · "+s.Peer.Name,ShowActivated=status is null };
+        var window=new DesktopViewer(s.Peer.Name,_=>{},_=>false,()=>End(s),_=>{},_=>{},_=>{},streaming:true)
+        { ShowActivated=status is null };
         window.UseNativeFrame();
         if (status is not null) window.SetPending(status);
         s.Window=s.Viewer=window;
         ConfirmViewerClose(s,window);
         window.DisplayPowerChanged+=awake=>
         {
-            if (!awake && session==s) End(s,"本机显示器已关闭，新版远程桌面已结束。");
+            if (!awake && session==s) End(s,"本机显示器已关闭，远程桌面已结束。");
         };
         window.Show();
     }
@@ -71,9 +71,9 @@ internal sealed partial class RemoteDesktop
             { _=StartStreamHost(s,remember:false,grant.Clipboard); return; }
         }
         catch (IOException ex) { notify(ex.Message); }
-        var prompt=requests.Create("新版远程桌面请求",out var panel,448);
+        var prompt=requests.Create("远程桌面请求",out var panel,448);
         s.Window=prompt;
-        Caption(panel,"「"+peer.Name+"」请求观看屏幕并操作鼠标和键盘。只允许你认识的设备。仅观看请改用原生远程桌面。");
+        Caption(panel,"「"+peer.Name+"」请求观看屏幕并操作鼠标和键盘。只允许你认识的设备。仅观看请改用备用远程桌面。");
         var clipboard=new CheckBox { Content="同步新复制的文本和图片",IsChecked=true,Margin=new(0,8,0,0),
             Visibility=peer.Wire.SupportsStreamingClipboard && peer.Clipboard is not null ? Visibility.Visible : Visibility.Collapsed };
         panel.Children.Add(clipboard);
@@ -95,7 +95,7 @@ internal sealed partial class RemoteDesktop
         s.RequestReceived=true;
         Interlocked.Exchange(ref s.LastHeard,clock.GetTimestamp());
         s.Clipboard=clipboard && s.Peer.Wire.SupportsStreamingClipboard && s.Peer.Clipboard is not null;
-        if (!ShowSharingStatus(s,null,s.Clipboard,"正在共享屏幕 · 新版串流")) return;
+        if (!ShowSharingStatus(s,null,s.Clipboard,"正在共享屏幕 · 远程桌面")) return;
         if (!Send(s,DesktopMessage.RequestReceived,[1])) return;
         var token=s.Life.Token;
         try
@@ -106,7 +106,7 @@ internal sealed partial class RemoteDesktop
             s.StreamHost=host;
             int count=await host.ClientCountAsync(token);
             if (session!=s) return;
-            if (count>1) throw new IOException("此设备的串流配置有多个客户端，请改用原生远程桌面。");
+            if (count>1) throw new IOException("此设备的串流配置有多个客户端，请改用备用远程桌面。");
             if (remember)
                 try { Trusted?.TrustStream(new(key,s.Peer.Name,s.Clipboard)); }
                 catch (IOException ex) { notify(ex.Message); }
@@ -129,7 +129,10 @@ internal sealed partial class RemoteDesktop
     private void ReadyToStream(Session s)
     {
         byte features=(byte)(DesktopLinkMonitor.QueueFeature | ClipboardPauseFeature | (s.Clipboard ? ClipboardFeature : 0));
-        if (!Send(s,DesktopMessage.Features,[features]) || !Send(s,DesktopMessage.StreamReady,[0])) return;
+        if (!Send(s,DesktopMessage.Features,[features])) return;
+        // Older viewers ignore this optional message and still accept the original one-byte StreamReady.
+        if (s.StreamHost?.SourceSize is { } source && !Send(s,DesktopMessage.StreamSourceSize,source.Encode())) return;
+        if (!Send(s,DesktopMessage.StreamReady,[0])) return;
         if (s.Clipboard) SetClipboardSession(s,true);
         if (s.StreamHost is { } host) _=WatchStreamPerformance(s,host);
     }
@@ -192,8 +195,12 @@ internal sealed partial class RemoteDesktop
             s.PeerReportsQueue=(body.Span[0]&DesktopLinkMonitor.QueueFeature)!=0;
             s.PeerSupportsClipboardPause=(body.Span[0]&ClipboardPauseFeature)!=0;
             s.Clipboard=s.Peer.Wire.SupportsStreamingClipboard && s.PeerSupportsClipboardPause &&
-                (body.Span[0]&ClipboardFeature)!=0 && s.Peer.Clipboard is not null;
+                 (body.Span[0]&ClipboardFeature)!=0 && s.Peer.Clipboard is not null;
         }
+        else if (kind==DesktopMessage.StreamSourceSize && s.StreamPeerApproved &&
+            (s.Phase==Phase.Requesting || s.Phase==Phase.Viewing && s.AwaitingPin) &&
+            StreamSourceSize.Decode(body.Span) is { } size)
+            s.StreamSource=size;
         else if (kind==DesktopMessage.StreamReady && (s.Phase==Phase.Requesting || s.Phase==Phase.Viewing && s.AwaitingPin) &&
             !s.LaunchingStream && body.Length==1 && body.Span[0]<=1)
         {
@@ -214,7 +221,7 @@ internal sealed partial class RemoteDesktop
         else if (kind==DesktopMessage.Decline && s.Phase==Phase.Requesting)
             End(s,"对方拒绝了请求，或当前无法共享桌面。请确认对方电脑已解锁且没有其他远程桌面会话，再试一次。",send:false);
         else if (kind==DesktopMessage.End && body.IsEmpty)
-            End(s,"对方已结束新版远程桌面。",send:false);
+            End(s,"对方已结束远程桌面。",send:false);
     }
 
     private async Task<bool> ConfirmStreamPin(Session s,string pin)
@@ -257,7 +264,7 @@ internal sealed partial class RemoteDesktop
         try
         {
             if (WorkspaceOwner is not { } workspace || StreamAddress(s.Peer.Wire.SelectedAddresses().Remote) is not { } endpoint)
-                throw new IOException("当前路由不适合新版远程桌面。请使用 IPv6 或局域网直连。");
+                throw new IOException("当前路由不适合远程桌面串流。请使用 IPv6 或局域网直连。");
             s.Viewer?.SetPending(firstPair ? "首次配对：请在 Moonlight 中确认…" : "正在打开串流…");
             string path=await new BundledStreaming(workspace.LocalProfilePath).PrepareAsync(BundledStreaming.Client,token,managedClient:true);
             token.ThrowIfCancellationRequested();
@@ -291,35 +298,31 @@ internal sealed partial class RemoteDesktop
     private async Task RunManagedStream(Session s,MainWindow workspace,string path,string endpoint,CancellationToken token)
     {
         var display=MoonlightStream.DisplayMode(s.Window);
-        var rate=new MoonlightFrameRate(display.RefreshHz,clock);
+        var resolutions=MoonlightStream.ManagedResolutions(display,s.StreamSource);
+        var quality=new MoonlightQualityPolicy(display.RefreshHz,clock,resolutions.Length-1);
         MoonlightViewer.ViewState? viewState=null;
         bool clipboardEnabled=true,showStats=true;
         s.AwaitingPin=false;
         while (session==s)
         {
             token.ThrowIfCancellationRequested();
-            var command=MoonlightStream.Command(path,endpoint,pair:false,MoonlightQuality.Adaptive,
-                statistics:showStats,display,rate.Current);
-            command.Environment.Remove("MOONLIGHT_CLIPBOARD_HELPER");
-            command.ArgumentList.Add("--display-mode");
-            command.ArgumentList.Add("windowed");
-            command.RedirectStandardError=true;
+            var command=MoonlightStream.ManagedCommand(path,endpoint,showStats,resolutions[quality.Resolution],quality.Current);
             using var process=ManagedDesktopProcess.Start(command);
-            rate.Started();
+            quality.Started();
             s.StreamVideo=null;
             s.StreamProcess=process;
             process.Process.ErrorDataReceived+=(_,e)=>
             {
                 if (e.Data is not { } line) return;
                 var video=MoonlightViewer.VideoDescription(line);
-                var poor=MoonlightFrameRate.PoorConnection(line);
+                var poor=MoonlightQualityPolicy.PoorConnection(line);
                 bool statsToggled=line.EndsWith(" - SDL Info (0): Detected stats toggle combo",StringComparison.Ordinal) ||
                     line.EndsWith(" - SDL Info (0): Detected stats toggle gamepad combo",StringComparison.Ordinal);
                 if (video is null && poor is null && !statsToggled) return;
                 _=main.Dispatcher.InvokeAsync(()=>
                 {
                     if (session!=s || s.StreamProcess!=process) return;
-                    if (poor is { } state) rate.ConnectionChanged(state);
+                    if (poor is { } state) quality.ConnectionChanged(state);
                     if (statsToggled) showStats=!showStats;
                     if (video is not null)
                     {
@@ -338,18 +341,19 @@ internal sealed partial class RemoteDesktop
                 await Task.Delay(60,token);
             }
             if (stream==0) throw new IOException("Moonlight 未能打开串流画面。请检查目标显示器和网络后重试。");
-            var viewer=new MoonlightViewer(stream,"新版远程桌面 · "+s.Peer.Name,s.Clipboard,enabled=>
+            var viewer=new MoonlightViewer(stream,"远程桌面 · "+s.Peer.Name,s.Clipboard,enabled=>
             {
                 clipboardEnabled=enabled;
                 SetClipboard(s,enabled);
             }, focused=>workspace.SetRemoteViewFocus(focused),()=>End(s),
-                ()=>End(s,"本机显示器已关闭，新版远程桌面已结束。"),
+                ()=>End(s,"本机显示器已关闭，远程桌面已结束。"),
                 s.Viewer?.WindowState ?? WindowState.Normal,viewState,clipboardEnabled);
             if (session!=s) { viewer.Dismiss(); return; }
             s.StreamViewer=viewer;
             BeginMetrics(s);
             if (s.StreamVideo is { } video) viewer.SetVideo(video);
             var request=s.Viewer;
+            if (request is { IsActive:true,WindowState:not WindowState.Minimized }) viewer.ActivateStream();
             s.Window=s.Viewer=null;
             request?.Close();
             if (viewState is null && s.Clipboard) SetClipboardSession(s,true);
@@ -360,13 +364,15 @@ internal sealed partial class RemoteDesktop
             while (await Task.WhenAny(exit,timer.WaitForNextTickAsync(token).AsTask())!=exit)
             {
                 token.ThrowIfCancellationRequested();
-                if (exit.IsCompleted || !viewer.CanChangeRate || !rate.TryChange()) continue;
+                if (exit.IsCompleted || !viewer.CanChangeRate || !quality.TryChange()) continue;
                 viewState=viewer.CaptureView();
                 if (!viewer.RequestStreamClose()) break;
                 changing=true;
                 s.StreamViewer=null;
                 viewer.Dismiss();
-                ShowStreamRequest(s,$"正在切换至 {rate.Current} FPS…");
+                var size=resolutions[quality.Resolution].Size;
+                ShowStreamRequest(s,size.IsEmpty ? $"正在切换至 {quality.Current} FPS…" :
+                    $"正在切换至 {size.Width} × {size.Height} · {quality.Current} FPS…");
                 break;
             }
 
@@ -375,9 +381,9 @@ internal sealed partial class RemoteDesktop
                 End(s);
                 return;
             }
-            // Let Moonlight release input and end its media connection before resuming at the new rate.
+            // Let Moonlight release input and end its media connection before resuming at the new quality.
             try { await exit.WaitAsync(TimeSpan.FromSeconds(8),token); }
-            catch (TimeoutException) { throw new IOException("Moonlight 未能结束原串流，无法切换帧率。"); }
+            catch (TimeoutException) { throw new IOException("未能结束原串流，无法切换画质。"); }
             s.StreamProcess=null;
         }
     }
@@ -386,7 +392,7 @@ internal sealed partial class RemoteDesktop
     {
         Trusted?.RevokeStream(key);
         if (session is { Streaming:true,VerifiedKey:var active } s && active==key)
-            End(s,"已撤销新版远程桌面信任，并结束共享。");
+            End(s,"已撤销远程桌面信任，并结束共享。");
     }
 
     private static bool StreamFailure(Exception ex) => ex is IOException or InvalidDataException or

@@ -19,6 +19,7 @@ internal sealed class ManagedDesktopHost : IDisposable
     { this.process=process; this.http=http; }
 
     internal bool Running => !process.Process.HasExited;
+    internal StreamSourceSize? SourceSize { get; private set; }
 
     internal static async Task<ManagedDesktopHost> StartAsync(string root,string executable,string verifiedKey,CancellationToken token)
     {
@@ -31,7 +32,7 @@ internal sealed class ManagedDesktopHost : IDisposable
     {
         if (await BundledStreamHost.ListeningAsync(SunshineTarget.DefaultPort,token) ||
             await BundledStreamHost.ListeningAsync(BundledStreamHost.ManagementPort,token))
-            throw new IOException("已有 Sunshine 正在使用串流端口。请先停止它，再开启新版远程桌面。");
+            throw new IOException("已有 Sunshine 正在使用串流端口。请先停止它，再开启远程桌面。");
         string id=Convert.ToHexString(SHA256.HashData(Convert.FromBase64String(verifiedKey)));
         string folder=Path.GetFullPath(Path.Combine(root,"remote-stream-hosts",id));
         Directory.CreateDirectory(folder);
@@ -43,10 +44,27 @@ internal sealed class ManagedDesktopHost : IDisposable
         BundledStreamHost.PrepareDisplayRecovery(executable,managed:true);
         var command=MoonlightStream.OpenClient(executable);
         command.CreateNoWindow=true;
+        command.RedirectStandardOutput=true;
         command.ArgumentList.Add(config);
         var process=ManagedDesktopProcess.Start(command);
         try
         {
+            // Use only this owned process's startup probe, never a size left behind in a log from a prior connection.
+            var capture=new TaskCompletionSource<StreamSourceSize?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            StreamSourceSize? measured=null;
+            bool ambiguous=false;
+            process.Process.OutputDataReceived+=(_,e)=>
+            {
+                if (capture.Task.IsCompleted) return;
+                if (e.Data is not { } line || line.Contains("]: Info: [startup] encoder probe ",StringComparison.Ordinal))
+                    capture.TrySetResult(ambiguous ? null : measured);
+                else if (StreamSourceSize.FromProbeLine(line) is { } size)
+                {
+                    ambiguous|=measured.HasValue && size!=measured.Value;
+                    measured=size;
+                }
+            };
+            process.Process.BeginOutputReadLine();
             using var startup=CancellationTokenSource.CreateLinkedTokenSource(token);
             startup.CancelAfter(TimeSpan.FromSeconds(12));
             while (!process.Process.HasExited)
@@ -71,7 +89,14 @@ internal sealed class ManagedDesktopHost : IDisposable
                         };
                         http.DefaultRequestHeaders.Add("X-Sunshine-Local-Token",localToken);
                         var host=new ManagedDesktopHost(process,http);
-                        try { _=await host.ClientCountAsync(startup.Token); return host; }
+                        try
+                        {
+                            _=await host.ClientCountAsync(startup.Token);
+                            // The management listener can answer before the probe has measured the display.
+                            try { host.SourceSize=await capture.Task.WaitAsync(TimeSpan.FromSeconds(4),token); }
+                            catch (TimeoutException) { capture.TrySetResult(null); }
+                            return host;
+                        }
                         catch (Exception ex) when ((ex is HttpRequestException or OperationCanceledException) &&
                             !startup.IsCancellationRequested) { http.Dispose(); }
                         catch { http.Dispose(); throw; }
@@ -109,6 +134,7 @@ internal sealed class ManagedDesktopHost : IDisposable
             wan_encryption_mode = 2
             install_steam_audio_drivers = disabled
             system_tray = disabled
+            launch_splash = disabled
             clipboard_sync = disabled
             telemetry_consent = off
             telemetry_errors = off

@@ -74,7 +74,7 @@ internal sealed partial class BrowserWorkspace
         {
             if (streaming && room?.Ticket is null && !Connected && !PairBusy && known.Devices is { Count:>0 } remembered)
             {
-                var selected=PickRemoteDevice("新版远程桌面","选择已配对电脑。若目标未在线，将先尝试局域网唤醒，上线后继续发起远程桌面。",
+                var selected=PickRemoteDevice("远程桌面","选择已配对电脑。若目标未在线，将先尝试局域网唤醒，上线后继续发起远程桌面。",
                     remembered.Select(device=>device.Device.Name).ToArray(),"连接并发起");
                 if (selected>=0) _=ReconnectForStreaming(remembered[selected]);
                 return;
@@ -87,7 +87,7 @@ internal sealed partial class BrowserWorkspace
             return;
         }
         if (peers.Length==1) { desktop.Request(peers[0],mode); return; }
-        int choice=PickRemoteDevice(app ? "远程应用" : streaming ? "新版远程桌面" : "远程桌面",
+        int choice=PickRemoteDevice(app ? "远程应用" : streaming ? "远程桌面" : "备用远程桌面",
             app ? "选择要查看应用的 Windows 设备。对方同意后才会显示窗口列表。"
                 : streaming ? "选择要串流的 Windows 设备。新设备需由对方同意键鼠控制。"
                 : "选择要查看的 Windows 设备。对方同意后才会共享。",

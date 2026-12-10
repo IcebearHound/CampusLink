@@ -85,11 +85,13 @@ internal static class StreamingDesktopProbe
                 wire.VerifyTrustProof(Guid.NewGuid(),proof,streaming:true) is null,
                 "A streaming proof was accepted for another scope or request.");
             DesktopProtocol.Send(wire,DesktopMessage.RequestReceived,id);
-            var window=Application.Current.Windows.Cast<Window>().Single(w=>w.Title=="新版远程桌面 · 流式测试电脑");
+            var window=Application.Current.Windows.Cast<Window>().Single(w=>w.Title=="远程桌面 · 流式测试电脑");
             while (!Elements<TextBlock>(window).Any(text=>text.Text.Contains("对方已收到",StringComparison.Ordinal)))
                 await Task.Delay(10,token);
             Check(window.WindowStyle==WindowStyle.SingleBorderWindow && window.ResizeMode==ResizeMode.CanResize,
                 "The requesting window lost the native minimize, maximize and close controls.");
+            Check(Elements<ProgressBar>(window).Any(bar=>bar.IsVisible && bar.IsIndeterminate),
+                "A streaming request should use the CampusLink progress window.");
             if (preview is not null)
             {
                 window.UpdateLayout();
@@ -181,7 +183,7 @@ internal static class StreamingDesktopProbe
         bool stopped=false;
         const int windowChrome=0x00cf0000;
         Check((GetWindowLong(hwnd,-16)&windowChrome)!=windowChrome,"The fixture must start without a native caption.");
-        var viewer=new MoonlightViewer(hwnd,"新版远程桌面",true,enabled=>sync=enabled,_=>{},()=>stopped=true,()=>{});
+        var viewer=new MoonlightViewer(hwnd,"远程桌面",true,enabled=>sync=enabled,_=>{},()=>stopped=true,()=>{});
         try
         {
             await WaitForOverlayAsync();
@@ -350,6 +352,7 @@ internal static class StreamingDesktopProbe
             !config.Contains("resolution_change = automatic") && !config.Contains("dd_configuration_option = disabled"),
             "The managed Foundation host must leave the physical display mode alone when Moonlight connects.");
         Check(config.Contains("clipboard_sync = disabled"),"Sunshine must leave managed clipboard permissions to CampusLink.");
+        Check(config.Contains("launch_splash = disabled"),"Sunshine must leave the managed loading UI to CampusLink.");
         Console.WriteLine("PASS Sunshine desktop app catalog, existing pairings, unchanged host display mode and CampusLink clipboard policy");
     }
 

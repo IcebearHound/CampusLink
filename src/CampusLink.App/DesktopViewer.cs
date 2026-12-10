@@ -63,13 +63,14 @@ internal sealed class DesktopViewer : Window
 
     internal DesktopViewer(string device, Action<DesktopInput> send, Func<string,bool> sendText, Action stop,
         Action<string> listFiles,Action<string> getFile,Action<bool> syncClipboard,
-        (string Title,string Id,ImageSource Icon)? app=null)
+        (string Title,string Id,ImageSource Icon)? app=null,bool streaming=false)
     {
         this.send = send;
         this.listFiles=listFiles;
         this.getFile=getFile;
         this.syncClipboard=syncClipboard;
-        Title = app is { } remote ? remote.Title+" · 远程应用" : "远程桌面 · " + device;
+        Title = app is { } remote ? remote.Title+" · 远程应用" :
+            (streaming ? "远程桌面 · " : "备用远程桌面 · ")+device;
         Width = 360;
         SizeToContent = SizeToContent.Height;
         ResizeMode = ResizeMode.CanMinimize;
@@ -180,6 +181,14 @@ internal sealed class DesktopViewer : Window
         root.SizeChanged+=(_,e)=>fileDock.MaxWidth=Math.Max(0,e.NewSize.Width-260);
 
         var viewport=new Grid();
+        if (streaming)
+        {
+            var progress=new ProgressBar { IsIndeterminate=true,Height=4,Margin=new(0,12,0,0) };
+            progress.SetResourceReference(ForegroundProperty,"Accent");
+            var waiting=new StackPanel { Margin=new(18,14,18,53),Children={
+                MainWindow.CardHeading("正在连接远程桌面","monitor"),progress } };
+            viewport.Children.Add(waiting);
+        }
         viewport.Children.Add(stage);
         viewport.Children.Add(textPanel);
         if (app is not null)
