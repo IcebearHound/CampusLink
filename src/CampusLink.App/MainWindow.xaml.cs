@@ -67,7 +67,7 @@ public partial class MainWindow : Window
         Requests = new(this);
         DataContext = state;
         cache = new(state);
-        browser = new(this,cache,pairingService);
+        browser = new(this,cache,pairingService,state);
         ipv6Status=new(this,ipv6Probe ?? NetworkDiagnostics.CanReachIpv6Async);
         workspaceFolder = new(SharedFiles.Root,state.DataDirectory,state.IsDefaultProfile,state.CacheKey);
         RetiredWorkspaceDrive.Remove(SharedFiles.Root);

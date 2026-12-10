@@ -41,7 +41,7 @@ internal static class StreamingDesktopProbe
             owned.Dispose();
             await exited.WaitAsync(TimeSpan.FromSeconds(5),token);
         }
-        await CheckStreamHudAsync(token);
+        await CheckStreamHudAsync(preview,token);
         var root=Directory.CreateTempSubdirectory("campuslink-stream-probe-");
         var main=new Window {Width=360,Height=175};
         try
@@ -175,33 +175,29 @@ internal static class StreamingDesktopProbe
         const string client="Moonlight.exe", endpoint="192.168.4.6:47989", capture="--capture-system-keys";
         MoonlightDisplay display=new(new(1920,1080),60);
         foreach (int fps in new[] { 60,30 })
+        foreach (bool enabled in new[] { true,false })
         {
-            var args=MoonlightStream.ManagedCommand(client,endpoint,true,display,fps).ArgumentList;
+            var args=MoonlightStream.ManagedCommand(client,endpoint,true,display,fps,forwardSystemShortcuts:enabled).ArgumentList;
             int option=args.IndexOf(capture), mode=args.IndexOf("--display-mode");
-            Check(option>=0 && option+1<args.Count && args[option+1]=="always" &&
+            Check(option>=0 && option+1<args.Count && args[option+1]==(enabled ? "always" : "never") &&
                 mode>=0 && mode+1<args.Count && args[mode+1]=="windowed",
-                "The managed client must grab system shortcuts in its SDL window, including after a quality restart.");
+                "The managed stream must honor both saved shortcut modes, including after a quality restart.");
         }
         foreach (bool pair in new[] { false,true })
             Check(!MoonlightStream.Command(client,endpoint,pair,MoonlightQuality.Adaptive,false,display).ArgumentList.Contains(capture),
                 "Pairing and standalone streams must not override Moonlight's keyboard preferences.");
     }
 
-    private static async Task CheckStreamHudAsync(CancellationToken token)
+    private static async Task CheckStreamHudAsync(string? preview,CancellationToken token)
     {
         using var fixture=StartFixture("--managed-stream-window");
-        nint hwnd;
-        while ((hwnd=fixture.Process.MainWindowHandle)==0)
-        {
-            Check(!fixture.Process.HasExited,"The native stream window fixture exited early.");
-            await Task.Delay(30,token);
-            fixture.Process.Refresh();
-        }
+        nint hwnd=await WaitForStreamWindowAsync(fixture.Process);
         bool? sync=null;
-        bool stopped=false;
+        bool stopped=false, forwardShortcuts=true;
         const int windowChrome=0x00cf0000;
         Check((GetWindowLong(hwnd,-16)&windowChrome)!=windowChrome,"The fixture must start without a native caption.");
-        var viewer=new MoonlightViewer(hwnd,"远程桌面",true,enabled=>sync=enabled,_=>{},()=>stopped=true,()=>{});
+        var viewer=new MoonlightViewer(hwnd,"远程桌面",true,enabled=>sync=enabled,_=>{},()=>stopped=true,()=>{},
+            ()=>forwardShortcuts,enabled=> { forwardShortcuts=enabled; return true; });
         try
         {
             await WaitForOverlayAsync();
@@ -232,6 +228,35 @@ internal static class StreamingDesktopProbe
             Press("隐藏监控数据");
             Check(hud.More.IsVisible && !Elements<TextBlock>(hud).Single(text=>text.Text==status).IsVisible,
                 "The stream HUD must keep its menu after hiding metrics.");
+            var shortcuts=hud.Menu.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,"转发系统快捷键"));
+            hud.More.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            Check(hud.Menu.IsOpen && shortcuts.IsVisible && shortcuts.IsCheckable && shortcuts.IsChecked,
+                "The collapsed HUD must offer a checked shortcut switch in its settings menu.");
+            if (preview is not null)
+            {
+                var menu=hud.Menu;
+                var image=new RenderTargetBitmap((int)Math.Ceiling(menu.ActualWidth),(int)Math.Ceiling(menu.ActualHeight),96,96,PixelFormats.Pbgra32);
+                image.Render(menu);
+                var png=new PngBitmapEncoder();
+                png.Frames.Add(BitmapFrame.Create(image));
+                using var file=File.Create(Path.ChangeExtension(preview,"hud.png"));
+                png.Save(file);
+            }
+            shortcuts.IsChecked=false;
+            Press("转发系统快捷键");
+            Check(!forwardShortcuts && !stopped,"The HUD shortcut switch must save off without ending the session.");
+            hud.Menu.IsOpen=false;
+            forwardShortcuts=true; // Simulate changing the shared preference from Remote Access.
+            hud.More.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            Check(shortcuts.IsChecked,"Reopening the HUD menu must read the current saved preference.");
+            shortcuts.IsChecked=false;
+            Press("转发系统快捷键");
+            shortcuts.IsChecked=true;
+            Press("转发系统快捷键");
+            Check(forwardShortcuts,"The HUD shortcut switch must save on again.");
+            hud.Menu.IsOpen=false;
             Press("显示监控数据");
             Check(GetWindowRect(hwnd,out var original),"Could not query the native stream bounds.");
             var screen=System.Windows.Forms.Screen.FromHandle(hwnd).Bounds;
@@ -247,12 +272,16 @@ internal static class StreamingDesktopProbe
             await WaitForOverlayAsync();
             Check(buttons.All(button=>button.IsVisible) && hud.More.IsVisible,
                 "Fullscreen must show the same three compact controls and HUD as the native viewer.");
+            Press("隐藏监控数据");
             buttons[0].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            Check(IsIconic(hwnd),"Fullscreen minimize must target the actual stream window.");
+            var minimizedView=viewer.CaptureView();
+            Check(IsIconic(hwnd) && minimizedView is { Fullscreen:true, Minimized:true, MonitorVisible:false },
+                "A stream restarted for new shortcut settings must remember when fullscreen was minimized.");
             viewer.ActivateStream();
             await WaitForOverlayAsync();
             Check(buttons.All(button=>button.IsVisible) && GetWindowRect(hwnd,out var resumed) && resumed==full,
                 "Restoring from minimized must keep the fullscreen chrome and geometry.");
+            Press("显示监控数据");
             buttons[1].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             await WaitForOverlayAsync();
             Check(IsZoomed(hwnd) && buttons.All(button=>!button.IsVisible),
@@ -278,6 +307,21 @@ internal static class StreamingDesktopProbe
             await fixture.Process.WaitForExitAsync(token);
             Check(!stopped,"Dismissing the viewer during a tier change must keep the CampusLink session alive.");
 
+            using var replacement=StartFixture("--managed-stream-window");
+            var replacementHwnd=await WaitForStreamWindowAsync(replacement.Process);
+            var replacementViewer=new MoonlightViewer(replacementHwnd,"远程桌面",true,_=>{},_=>{},()=>stopped=true,()=>{},
+                ()=>false,_=>true,priorView:minimizedView);
+            try
+            {
+                Check(replacementViewer.CaptureView() is { Fullscreen:true, Minimized:true, MonitorVisible:false },
+                    "Replacing the video window must retain fullscreen, minimized state and the folded HUD.");
+                replacementViewer.ActivateStream();
+                Check(replacementViewer.CaptureView() is { Fullscreen:true, Minimized:false } &&
+                    GetWindowRect(replacementHwnd,out var resumedReplacement) && resumedReplacement==full,
+                    "Restoring the replacement must keep the original fullscreen geometry.");
+            }
+            finally { replacementViewer.Dismiss(); }
+
             void Press(string name) => hud.Menu.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,name))
                 .RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
 
@@ -293,7 +337,19 @@ internal static class StreamingDesktopProbe
             }
         }
         finally { viewer.Dismiss(); }
-        Console.WriteLine("PASS streaming HUD, clipboard commands, native caption and fullscreen controls");
+        Console.WriteLine("PASS system shortcut switch in the folded streaming HUD; clipboard, native caption and fullscreen restart state");
+
+        async Task<nint> WaitForStreamWindowAsync(Process process)
+        {
+            nint handle;
+            while ((handle=process.MainWindowHandle)==0)
+            {
+                Check(!process.HasExited,"The native stream window fixture exited early.");
+                await Task.Delay(30,token);
+                process.Refresh();
+            }
+            return handle;
+        }
 
         async Task WaitForOverlayAsync()
         {

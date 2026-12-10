@@ -38,6 +38,7 @@ internal sealed class RemoteAccessSettings
             Content=new ScrollViewer {Content=body,VerticalScrollBarVisibility=ScrollBarVisibility.Auto}
         };
         AddOverview(body,window);
+        AddShortcutSettings(body,window);
         if (desktop.LastReport is not null)
         {
             var reports=new WrapPanel { Margin=new(0,10,0,0) };
@@ -53,6 +54,26 @@ internal sealed class RemoteAccessSettings
         AddAdvanced(body,window);
         ShowTrust();
         window.ShowDialog();
+    }
+
+    private void AddShortcutSettings(Panel root,Window window)
+    {
+        var row=new StackPanel { Margin=new(0,8,0,0) };
+        root.Children.Add(row);
+        var toggle=MainWindow.SettingsToggle(row,"keyboard","转发系统快捷键",
+            "远程画面有焦点时，Win 等系统快捷键发往对方电脑。会话中更改会短暂重连画面。");
+        toggle.IsChecked=desktop.ForwardStreamSystemShortcuts;
+        var error=new TextBlock { Visibility=Visibility.Collapsed,TextWrapping=TextWrapping.Wrap,
+            Text="无法保存快捷键设置，仍使用原设置。",Margin=new(10,0,10,4) };
+        error.SetResourceReference(TextBlock.ForegroundProperty,"Warn");
+        row.Children.Add(error);
+        window.Activated+=(_,_)=>toggle.IsChecked=desktop.ForwardStreamSystemShortcuts;
+        toggle.Click+=(_,_) =>
+        {
+            bool saved=desktop.TrySetStreamSystemShortcuts(toggle.IsChecked==true);
+            toggle.IsChecked=desktop.ForwardStreamSystemShortcuts;
+            error.Visibility=saved ? Visibility.Collapsed : Visibility.Visible;
+        };
     }
 
     private void AddOverview(Panel root,Window window)

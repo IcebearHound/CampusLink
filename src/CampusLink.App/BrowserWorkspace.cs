@@ -80,12 +80,12 @@ internal sealed partial class BrowserWorkspace : IDisposable
     private bool PairBusy => attempt is not null || transfers.Peer is not null || sending is not null;
     public bool SessionBusy => PairBusy || nearbyDiscovery is not null || rooms.Any(r=>r.Starting || r.Ticket is not null || r.Members.Count>0);
 
-    public BrowserWorkspace(MainWindow main, CacheLocations cache, Uri service)
+    public BrowserWorkspace(MainWindow main, CacheLocations cache, Uri service,RelayState preferences)
     {
         this.main = main;
         known=new(main.LocalProfilePath);
         desktop = new(main,main.ToastMessage,new DesktopTrustedDevices(main.LocalProfilePath),known.AllowsAutomaticDesktop,
-            allowTrustedApps:known.AllowsTrustedApps);
+            allowTrustedApps:known.AllowsTrustedApps,preferences:preferences);
         desktop.ClipboardSessionChanged += DesktopClipboardChanged;
         this.cache = cache;
         this.service = service;

@@ -215,7 +215,7 @@ public partial class MainWindow
         return toggle;
     }
 
-    private static CheckBox SettingsToggle(Panel group, string icon, string title, string detail)
+    internal static CheckBox SettingsToggle(Panel group, string icon, string title, string detail)
     {
         // The complete row is the switch target, not just the track at the right.
         var content = new StackPanel();

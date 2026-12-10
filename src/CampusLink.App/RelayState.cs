@@ -74,6 +74,19 @@ public sealed class RelayState(Profile profile) : INotifyPropertyChanged
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Say("无法保存本地设置。"); }
     }
 
+    internal bool TrySetStreamSystemShortcuts(bool enabled)
+    {
+        bool previous=Options.ForwardStreamSystemShortcuts;
+        if (enabled==previous) return true;
+        Options.ForwardStreamSystemShortcuts=enabled;
+        try { profile.Save(); return true; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Options.ForwardStreamSystemShortcuts=previous;
+            return false;
+        }
+    }
+
     public void SetReceiveDirectory(string dir)
     {
         Options.ReceiveDirectory = dir;

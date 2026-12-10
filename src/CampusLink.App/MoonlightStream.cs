@@ -191,7 +191,7 @@ internal static class MoonlightStream
     }
 
     internal static ProcessStartInfo ManagedCommand(string executable,string address,bool statistics,MoonlightDisplay display,int fps,
-        RemoteStreamPreset? preset=null)
+        RemoteStreamPreset? preset=null,bool forwardSystemShortcuts=true)
     {
         var command=Command(executable,address,pair:false,MoonlightQuality.Adaptive,statistics,display,fps,preset?.Bitrate(display,fps));
         command.Environment.Remove("MOONLIGHT_CLIPBOARD_HELPER");
@@ -199,7 +199,7 @@ internal static class MoonlightStream
         command.ArgumentList.Add("windowed");
         // CampusLink's fullscreen changes the Win32 frame, not Moonlight's SDL display mode.
         command.ArgumentList.Add("--capture-system-keys");
-        command.ArgumentList.Add("always");
+        command.ArgumentList.Add(forwardSystemShortcuts ? "always" : "never");
         command.ArgumentList.Add("--no-ignore-aspect-ratio");
         command.WindowStyle=ProcessWindowStyle.Hidden;
         command.RedirectStandardError=true;

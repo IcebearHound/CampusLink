@@ -36,6 +36,7 @@ public sealed class Preferences
     public List<SavedWorkbenchGroup> WorkbenchGroups { get; set; } = [];
     public bool AutoCheckUpdates { get; set; } = true;
     public bool UpdatePrompts { get; set; } = true;
+    public bool ForwardStreamSystemShortcuts { get; set; } = true;
     public DateTimeOffset? LastUpdateCheck { get; set; }
     // Keep settings from an older or newer installation intact when saving this profile.
     [JsonExtensionData] public Dictionary<string,JsonElement>? Unrecognized { get; set; }

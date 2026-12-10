@@ -99,6 +99,9 @@ internal sealed partial class RemoteDesktop : IDisposable
     private readonly DeviceRequestAlerts requests;
     private readonly Func<KnownDevice,bool>? allowAutomatic;
     private readonly Func<KnownDevice,bool>? allowTrustedApps;
+    private readonly RelayState? preferences;
+    internal bool ForwardStreamSystemShortcuts => preferences?.Options.ForwardStreamSystemShortcuts ?? true;
+    internal bool TrySetStreamSystemShortcuts(bool enabled) => preferences?.TrySetStreamSystemShortcuts(enabled)==true;
     internal DesktopTrustedDevices? Trusted { get; }
     internal event Action<Peer,bool>? ClipboardSessionChanged;
     private volatile Session? session;
@@ -115,7 +118,7 @@ internal sealed partial class RemoteDesktop : IDisposable
     private const int StopHotkey = 0x3a19;
 
     internal RemoteDesktop(Window main,Action<string> notify,DesktopTrustedDevices? trusted=null,Func<KnownDevice,bool>? allowAutomatic=null,TimeProvider? clock=null,
-        Func<KnownDevice,bool>? allowTrustedApps=null)
+        Func<KnownDevice,bool>? allowTrustedApps=null,RelayState? preferences=null)
     {
         this.main = main;
         this.clock = clock ?? TimeProvider.System;
@@ -124,6 +127,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         Trusted=trusted;
         this.allowAutomatic=allowAutomatic;
         this.allowTrustedApps=allowTrustedApps;
+        this.preferences=preferences;
         SystemEvents.SessionSwitch += SessionSwitch;
         SystemEvents.DisplaySettingsChanged += DisplayChanged;
     }

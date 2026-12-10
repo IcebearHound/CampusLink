@@ -39,7 +39,8 @@ internal static class KnownSettingsProbe
                 throw new IOException("Restart lost the approved peer identity or automatically learned remote-access information.");
 
             fixture.Show();
-            using var desktop=new RemoteDesktop(fixture,_=>{});
+            var preferences=new RelayState(new Profile(receiver));
+            using var desktop=new RemoteDesktop(fixture,_=>{},preferences:preferences);
             string targets=Path.Combine(receiver,"remote-computers.json");
             File.WriteAllBytes(targets,JsonSerializer.SerializeToUtf8Bytes(new[]{new RemoteComputer("旧电脑","lab-pc:3390","24D09B19AB04")}));
             bool openedDevices=false;
@@ -54,6 +55,24 @@ internal static class KnownSettingsProbe
                 !Find<TextBlock>(dialog).Any(t=>t.IsVisible && t.Text=="已配对 1 台  ·  已获取 1 台的唤醒资料"))
                 throw new IOException("Default settings must show automatic discovery without manual fields or connection actions.");
             await Capture(capture);
+            var shortcuts=Find<CheckBox>(dialog).Single(box=>AutomationProperties.GetName(box)=="转发系统快捷键");
+            if (!shortcuts.IsVisible || shortcuts.IsChecked!=true)
+                throw new IOException("System shortcut forwarding must default on and be visible in remote settings.");
+            SetShortcuts(false);
+            if (desktop.ForwardStreamSystemShortcuts || new Profile(receiver).Settings.ForwardStreamSystemShortcuts)
+                throw new IOException("Turning off system shortcut forwarding did not update the saved preference.");
+            string unavailable=Path.Combine(receiver,"settings.json.tmp");
+            Directory.CreateDirectory(unavailable);
+            try
+            {
+                SetShortcuts(true);
+                if (shortcuts.IsChecked!=false || desktop.ForwardStreamSystemShortcuts)
+                    throw new IOException("A failed save must restore the system shortcut switch.");
+            }
+            finally { Directory.Delete(unavailable); }
+            SetShortcuts(true);
+            if (!desktop.ForwardStreamSystemShortcuts || !new Profile(receiver).Settings.ForwardStreamSystemShortcuts)
+                throw new IOException("Turning system shortcut forwarding back on did not update the saved preference.");
             advanced.IsExpanded=true;
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             var inputs=Find<TextBox>(dialog).Where(t=>t.IsVisible).ToArray();
@@ -76,6 +95,12 @@ internal static class KnownSettingsProbe
             await flow.Task.WaitAsync(ct);
             if (!openedDevices) throw new IOException("The overview did not navigate to saved devices.");
 
+            void SetShortcuts(bool value)
+            {
+                shortcuts.IsChecked=value;
+                shortcuts.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            }
+
             async Task Capture(string? destination)
             {
                 if (destination is null) return;
@@ -90,7 +115,7 @@ internal static class KnownSettingsProbe
             restarted.Forget(peer.Mailbox);
             if (new KnownDevicesStore(receiver).Find(peer.Mailbox) is not null)
                 throw new IOException("The forgotten peer remained eligible to reconnect.");
-            Console.WriteLine("PASS saved identity and learned wake details, collapsed settings, advanced controls, devices navigation, and durable forget");
+            Console.WriteLine("PASS remote settings, persistent system shortcut switch and failed-save recovery, wake details, and durable forget");
         }
         finally
         {
@@ -99,6 +124,7 @@ internal static class KnownSettingsProbe
                 if (Directory.Exists(dir))
                 {
                     File.Delete(Path.Combine(dir,"remote-computers.json"));
+                    File.Delete(Path.Combine(dir,"settings.json"));
                     File.Delete(Path.Combine(dir,"paired-devices.dat"));
                     File.Delete(Path.Combine(dir,"paired-devices.dat.tmp"));
                     Directory.Delete(dir);

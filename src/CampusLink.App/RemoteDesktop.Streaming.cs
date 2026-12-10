@@ -325,7 +325,9 @@ internal sealed partial class RemoteDesktop
         while (session==s)
         {
             token.ThrowIfCancellationRequested();
-            var command=MoonlightStream.ManagedCommand(path,endpoint,showStats,resolutions[quality.Resolution],quality.Current,s.StreamPreset);
+            bool forwardSystemShortcuts=ForwardStreamSystemShortcuts;
+            var command=MoonlightStream.ManagedCommand(path,endpoint,showStats,resolutions[quality.Resolution],quality.Current,
+                s.StreamPreset,forwardSystemShortcuts);
             using var process=ManagedDesktopProcess.Start(command);
             quality.Started();
             s.StreamVideo=null;
@@ -366,6 +368,7 @@ internal sealed partial class RemoteDesktop
                 SetClipboard(s,enabled);
             }, focused=>workspace.SetRemoteViewFocus(focused),()=>End(s),
                 ()=>End(s,"本机显示器已关闭，远程桌面已结束。"),
+                ()=>ForwardStreamSystemShortcuts,TrySetStreamSystemShortcuts,
                 s.Viewer?.WindowState ?? WindowState.Normal,viewState,clipboardEnabled,
                 s.Peer.Wire.SupportsRemoteAppWindows ? ()=>OpenAppPicker(s) : null);
             if (session!=s) { viewer.Dismiss(); return; }
@@ -381,30 +384,32 @@ internal sealed partial class RemoteDesktop
 
             var exit=process.Process.WaitForExitAsync(token);
             using var timer=new PeriodicTimer(TimeSpan.FromSeconds(1));
-            bool changing=false;
+            string? restartFailure=null;
             while (await Task.WhenAny(exit,timer.WaitForNextTickAsync(token).AsTask())!=exit)
             {
                 token.ThrowIfCancellationRequested();
-                if (exit.IsCompleted || !viewer.CanChangeRate || !quality.TryChange()) continue;
+                bool shortcutsChanged=forwardSystemShortcuts!=ForwardStreamSystemShortcuts;
+                if (exit.IsCompleted || (!shortcutsChanged && (!viewer.CanChangeRate || !quality.TryChange()))) continue;
                 viewState=viewer.CaptureView();
                 if (!viewer.RequestStreamClose()) break;
-                changing=true;
+                restartFailure=shortcutsChanged ? "未能结束原串流，快捷键设置将在下次连接时生效。" : "未能结束原串流，无法切换画质。";
                 s.StreamViewer=null;
                 viewer.Dismiss();
                 var size=resolutions[quality.Resolution].Size;
-                ShowStreamRequest(s,size.IsEmpty ? $"正在切换至 {quality.Current} FPS…" :
+                ShowStreamRequest(s,shortcutsChanged ? "正在应用快捷键设置，重新连接画面…" :
+                    size.IsEmpty ? $"正在切换至 {quality.Current} FPS…" :
                     $"正在切换至 {size.Width} × {size.Height} · {quality.Current} FPS…");
                 break;
             }
 
-            if (!changing)
+            if (restartFailure is null)
             {
                 End(s);
                 return;
             }
-            // Let Moonlight release input and end its media connection before resuming at the new quality.
+            // Release input and restart only the media connection; keep the approved CampusLink session.
             try { await exit.WaitAsync(TimeSpan.FromSeconds(8),token); }
-            catch (TimeoutException) { throw new IOException("未能结束原串流，无法切换画质。"); }
+            catch (TimeoutException) { throw new IOException(restartFailure); }
             s.StreamProcess=null;
         }
     }
