@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Interop;
@@ -37,34 +38,27 @@ internal static class RemoteShortcutProbe
                 Directory.GetFiles(startFolder,"*.lnk").Length!=2)
                 throw new IOException("The Start menu cannot distinguish same-named devices or recreated duplicate links.");
             var cls=Type.GetTypeFromCLSID(new("00021401-0000-0000-C000-000000000046"),throwOnError:true)!;
-            foreach (var (file,id) in new[] { (path,target.AppId), (Path.Combine(startFolder,start+".lnk"),target.AppId),
-                (Path.Combine(startFolder,otherStart+".lnk"),other.AppId) })
+            foreach (var (file,expected) in new[] { (path,target), (Path.Combine(startFolder,start+".lnk"),target),
+                (Path.Combine(startFolder,otherStart+".lnk"),other) })
             {
                 var link=Activator.CreateInstance(cls)!;
                 try
                 {
                     ((IPersistFile)link).Load(file,0);
-                    if (RemoteDesktopTaskbar.ReadAppId((RemoteDesktopTaskbar.IPropertyStore)link)!=id)
+                    if (RemoteDesktopTaskbar.ReadAppId((RemoteDesktopTaskbar.IPropertyStore)link)!=expected.AppId)
                         throw new IOException($"The saved Shell Link '{Path.GetFileName(file)}' does not carry the device AppUserModelID.");
+                    var shell=(RemoteDeviceShortcut.IShellLinkW)link;
+                    var exe=new StringBuilder(1024);
+                    var arguments=new StringBuilder(256);
+                    shell.GetPath(exe,exe.Capacity,0,4); // SLGP_RAWPATH: read the stored Unicode target.
+                    shell.GetArguments(arguments,arguments.Capacity);
+                    if (!string.Equals(exe.ToString(),expected.Executable,StringComparison.OrdinalIgnoreCase))
+                        throw new IOException($"The saved Shell Link targets '{exe}' instead of '{expected.Executable}'.");
+                    if (arguments.ToString()!=expected.Arguments)
+                        throw new IOException($"The saved Shell Link has arguments '{arguments}' instead of '{expected.Arguments}'.");
                 }
                 finally { Marshal.ReleaseComObject(link); }
             }
-            var wscript=Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell",throwOnError:true)!)!;
-            try
-            {
-                var properties=((dynamic)wscript).CreateShortcut(path);
-                try
-                {
-                    string actualExe=properties.TargetPath, actualArguments=properties.Arguments;
-                    if (!string.Equals(actualExe,target.Executable,StringComparison.OrdinalIgnoreCase))
-                        throw new IOException($"The saved Shell Link targets '{actualExe}' instead of '{target.Executable}'.");
-                    if (actualArguments!=target.Arguments)
-                        throw new IOException($"The saved Shell Link has arguments '{actualArguments}' instead of '{target.Arguments}'.");
-                }
-                finally { Marshal.ReleaseComObject(properties); }
-            }
-            finally { Marshal.ReleaseComObject(wscript); }
-
             // Keep the HWND relaunch command short independently of the build checkout path.
             var windowTarget=target with { Executable=Path.Combine(root.FullName,"CampusLink.exe") };
             File.Copy(target.Executable,windowTarget.Executable);

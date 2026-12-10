@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
+using System.Text;
 using Microsoft.Win32;
 
 namespace CampusLink.App;
@@ -95,14 +96,15 @@ internal sealed record RemoteDeviceShortcut(string Mailbox,string Name,string Ex
     private class ShellLink;
 
     [ComImport, Guid("000214F9-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IShellLinkW
+    internal interface IShellLinkW
     {
         // Unused getters keep their vtable slots.
-        void GetPath(); void GetIDList(); void SetIDList(); void GetDescription();
+        void GetPath([Out,MarshalAs(UnmanagedType.LPWStr)] StringBuilder path,int capacity,nint findData,uint flags);
+        void GetIDList(); void SetIDList(); void GetDescription();
         void SetDescription([MarshalAs(UnmanagedType.LPWStr)] string description);
         void GetWorkingDirectory();
         void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string directory);
-        void GetArguments();
+        void GetArguments([Out,MarshalAs(UnmanagedType.LPWStr)] StringBuilder arguments,int capacity);
         void SetArguments([MarshalAs(UnmanagedType.LPWStr)] string arguments);
         void GetHotkey(); void SetHotkey(); void GetShowCmd(); void SetShowCmd(); void GetIconLocation();
         void SetIconLocation([MarshalAs(UnmanagedType.LPWStr)] string path,int index);
