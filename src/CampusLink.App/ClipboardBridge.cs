@@ -12,8 +12,10 @@ namespace CampusLink.App;
 public sealed class ClipboardBridge : IDisposable
 {
     private const uint Update = 0x031D;
-    internal const string Origin = "CampusLink.Clipboard.v1";
-    internal const string Private = "ExcludeClipboardContentFromMonitorProcessing";
+    private const string Origin = "CampusLink.Clipboard.v1";
+    private const string Private = "ExcludeClipboardContentFromMonitorProcessing";
+    private const string IncludeInHistory = "CanIncludeInClipboardHistory";
+    private const string UploadToCloud = "CanUploadToCloudClipboard";
     private const long MaxPixels = 16_000_000;
     private readonly HwndSource source;
     private readonly Action<string> feedback;
@@ -74,7 +76,7 @@ public sealed class ClipboardBridge : IDisposable
                 {
                     var data = Clipboard.GetDataObject();
                     if (data is null || data.GetDataPresent(Origin,false) || data.GetDataPresent(Private,false) ||
-                        Excludes(data,"CanIncludeInClipboardHistory") || Excludes(data,"CanUploadToCloudClipboard") ||
+                        Excludes(data,IncludeInHistory) || Excludes(data,UploadToCloud) ||
                         data.GetDataPresent(DataFormats.FileDrop,false)) return;
                     if (data.GetDataPresent(DataFormats.UnicodeText) && data.GetData(DataFormats.UnicodeText) is string { Length: > 0 } text)
                     {
@@ -120,6 +122,20 @@ public sealed class ClipboardBridge : IDisposable
         if (!value.Any(char.IsAsciiDigit) && !value.All(c => char.IsAsciiLetterUpper(c) || c == '-')) return false;
         return value.Length == 8 && value.All(char.IsAsciiLetterOrDigit) ||
             value.Length == 9 && value[4] == '-' && value.Remove(4,1).All(char.IsAsciiLetterOrDigit);
+    }
+
+    internal static DataObject MarkLocalCopy(DataObject data, bool includeInHistory)
+    {
+        data.SetData(Origin,"local-only",autoConvert:false);
+        if (includeInHistory)
+        {
+            // The full exclusion flag would also hide this item from Win+V.
+            // Allow local history without handing CampusLink data to Windows cloud sync.
+            data.SetData(IncludeInHistory,new MemoryStream(new byte[] { 1, 0, 0, 0 }),autoConvert:false);
+            data.SetData(UploadToCloud,new MemoryStream(new byte[4]),autoConvert:false);
+        }
+        else data.SetData(Private,new MemoryStream(new byte[1]),autoConvert:false);
+        return data;
     }
 
     private static bool Excludes(IDataObject data, string format)

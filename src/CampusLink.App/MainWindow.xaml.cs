@@ -497,9 +497,7 @@ public partial class MainWindow : Window
         {
             var data = new DataObject();
             data.SetText(value);
-            data.SetData("CampusLink.Clipboard.v1", "local-only");
-            data.SetData("ExcludeClipboardContentFromMonitorProcessing", new MemoryStream(new byte[1]));
-            Clipboard.SetDataObject(data, true);
+            Clipboard.SetDataObject(ClipboardBridge.MarkLocalCopy(data,includeInHistory:false),true);
             state.Say(notification);
             return true;
         }

@@ -144,11 +144,7 @@ public partial class MainWindow
     }
 
     private static void WriteBoundData(DataObject content)
-    {
-        content.SetData(ClipboardBridge.Origin,"local-only");
-        content.SetData(ClipboardBridge.Private,new MemoryStream(new byte[1]));
-        Clipboard.SetDataObject(content,true);
-    }
+        => Clipboard.SetDataObject(ClipboardBridge.MarkLocalCopy(content,includeInHistory:true),true);
 
     private void RecordBoundClipboard(string kind, byte[] bytes, string source)
     {

@@ -975,7 +975,19 @@ internal sealed partial class BrowserWorkspace : IDisposable
         if(main.CacheCleaning) { main.ToastMessage("正在清理缓存，请稍后再复制。"); return; }
         try
         {
-            if(row.Kind=="text") main.CopyPrivate(File.ReadAllText(row.Path),"已复制跨平台剪贴板文本。");
+            var data=new DataObject();
+            if(row.Kind=="text")
+            {
+                string value=File.ReadAllText(row.Path);
+                if(value.Length==0) return;
+                // Explicit transfers can still contain a pairing link or short code.
+                if(WebInvitationLink.MayContainInvite(value) || ClipboardBridge.IsShortCode(value))
+                {
+                    main.CopyPrivate(value,"已复制跨平台剪贴板文本。");
+                    return;
+                }
+                data.SetText(value);
+            }
             else
             {
                 using var image=File.OpenRead(row.Path);
@@ -988,11 +1000,10 @@ internal sealed partial class BrowserWorkspace : IDisposable
                 image.Position=0;
                 var frame=new PngBitmapDecoder(image,BitmapCreateOptions.None,BitmapCacheOption.OnLoad).Frames[0];
                 if((long)frame.PixelWidth*frame.PixelHeight>16_000_000) throw new IOException("图片超过可复制的像素限制。可保存文件。");
-                var data=new DataObject();
-                data.SetImage(frame); data.SetData("CampusLink.Clipboard.v1","local-only");
-                Clipboard.SetDataObject(data,true);
-                main.ToastMessage("已复制图片。");
+                data.SetImage(frame);
             }
+            Clipboard.SetDataObject(ClipboardBridge.MarkLocalCopy(data,includeInHistory:true),true);
+            main.ToastMessage(row.Kind=="text" ? "已复制跨平台剪贴板文本。" : "已复制图片。");
         }
         catch(Exception ex) when(Expected(ex)) { main.ToastMessage(Message(ex)); }
     }
