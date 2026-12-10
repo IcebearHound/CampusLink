@@ -18,8 +18,9 @@ internal static class RemoteShortcutProbe
         var root=Directory.CreateTempSubdirectory("campuslink-device-shortcut-");
         try
         {
-            string executable=Path.Combine(AppContext.BaseDirectory,"CampusLink.exe");
-            var target=new RemoteDeviceShortcut(DeviceId,"实验室电脑",executable);
+            // The test output need not contain a CampusLink apphost beside the probe. Explorer
+            // resolves a real executable here, just as it does in the installed application.
+            var target=RemoteDeviceShortcut.For(DeviceId,"实验室电脑") ?? throw new IOException("The probe has no executable path.");
             var other=target with { Mailbox=new string('b',64) };
             if (RemoteDeviceShortcut.Parse([RemoteDeviceShortcut.Switch,DeviceId])!=DeviceId ||
                 RemoteDeviceShortcut.Parse([RemoteDeviceShortcut.Switch,DeviceId,"--tray"]) is not null ||
@@ -64,10 +65,11 @@ internal static class RemoteShortcutProbe
             }
             finally { Marshal.ReleaseComObject(wscript); }
 
-            var viewer=new DesktopViewer(target.Name,_=>{},_=>false,()=>{},_=>{},_=>{},_=>{},shortcut:target);
-            viewer.Show();
-            try { CheckWindowIdentity(new WindowInteropHelper(viewer).Handle,target); }
-            finally { viewer.Close(); }
+            // Keep the HWND relaunch command short independently of the build checkout path.
+            var windowTarget=target with { Executable=Path.Combine(root.FullName,"CampusLink.exe") };
+            File.Copy(target.Executable,windowTarget.Executable);
+            CheckViewer(windowTarget,canPin:true);
+            CheckViewer(target with { Executable=Path.Combine(root.FullName,new string('a',200),"CampusLink.exe") },canPin:false);
 
             string pipe="CampusLink.ShortcutProbe."+Guid.NewGuid().ToString("N");
             var received=new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -86,20 +88,33 @@ internal static class RemoteShortcutProbe
         finally { root.Delete(true); }
     }
 
-    internal static void CheckWindowIdentity(nint hwnd,RemoteDeviceShortcut? target)
+    private static void CheckViewer(RemoteDeviceShortcut target,bool canPin)
+    {
+        var viewer=new DesktopViewer(target.Name,_=>{},_=>false,()=>{},_=>{},_=>{},_=>{},shortcut:target);
+        viewer.Show();
+        try { CheckWindowIdentity(new WindowInteropHelper(viewer).Handle,target,canPin); }
+        finally { viewer.Close(); }
+    }
+
+    private static void CheckWindowIdentity(nint hwnd,RemoteDeviceShortcut target,bool canPin)
     {
         var iid=typeof(RemoteDesktopTaskbar.IPropertyStore).GUID;
         Marshal.ThrowExceptionForHR(SHGetPropertyStoreForWindow(hwnd,in iid,out var store));
         try
         {
-            if (ReadProperty(store,5)!=target?.AppId || ReadProperty(store,2)!=target?.Command ||
-                ReadProperty(store,3)!=target?.IconResource || ReadProperty(store,4)!=target?.DisplayName)
-                throw new IOException("The taskbar window has incorrect device relaunch properties.");
+            foreach (var (key,expected) in new[] { (5,target.AppId), (2,canPin ? target.Command : null),
+                (3,canPin ? target.IconResource : null), (4,canPin ? target.DisplayName : null) })
+            {
+                var actual=ReadProperty(store,key);
+                if (actual!=expected)
+                    throw new IOException($"The taskbar window property {key} is '{actual}' instead of '{expected}'.");
+            }
             var prevent=new RemoteDesktopTaskbar.PropertyKey(AppProperties,9);
             store.GetValue(in prevent,out var value);
             try
             {
-                if (value.Type!=0) throw new IOException("Windows was told not to pin this device.");
+                if (canPin ? value.Type!=0 : value.Type!=11)
+                    throw new IOException("The taskbar pinning policy does not match whether the window can relaunch.");
             }
             finally { _=PropVariantClear(ref value); }
         }

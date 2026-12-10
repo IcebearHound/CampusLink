@@ -9,6 +9,7 @@ namespace CampusLink.App;
 internal static class RemoteDesktopTaskbar
 {
     internal const string AppId = "CampusLink.RemoteDesktop";
+    private const int RelaunchCommandCapacity=260; // The HWND property includes its terminating NUL.
     private static readonly Guid appProperties = new("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3");
     private static readonly PropertyKey commandKey = new(appProperties,2);
     private static readonly PropertyKey iconKey = new(appProperties,3);
@@ -38,7 +39,8 @@ internal static class RemoteDesktopTaskbar
             {
                 if (appId is not null)
                 {
-                    if (shortcut is null)
+                    // For long portable paths, the Start menu link still works: it stores the path and arguments separately.
+                    if (shortcut is null || shortcut.Command.Length>=RelaunchCommandCapacity)
                         store.SetValue(in preventPinningKey,new() { Type=11,Value=-1 }); // VT_BOOL
                     else
                     {
