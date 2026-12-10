@@ -45,18 +45,18 @@ internal sealed partial class BrowserWorkspace : IDisposable
     private string peerName = "", channel = "", detail = "";
     public FrameworkElement PairingPanel { get; }
     public FrameworkElement ActivityPanel { get; }
-    internal BrowserClipboard? ClipboardBinding => ClipboardRoomPeer is not null || desktopClipboardDirect || PrimaryOnly ? ClipboardEngine.Clipboard : null;
+    internal BrowserClipboard? ClipboardBinding => ClipboardRoomPeer is not null || desktopClipboardDirect || SinglePeer?.Engine==transfers ? ClipboardEngine.Clipboard : null;
     internal string ClipboardPeerName => ClipboardRoomPeer?.Member.Name ?? peerName;
     public bool HasActivity => incoming.Count != 0 || sent.Text.Length != 0 || roomOutgoingList.Children.Count != 0;
-    public object? FileConnection => PrimaryOnly ? transfers.Connection : null;
+    public object? FileConnection => SinglePeer?.Engine.Connection;
     public bool Connected => room is null ? transfers.Peer is not null : RoomConnected;
     public bool Pairing => attempt is not null || room is { Starting:true } or { Active:false,Ticket:not null };
     internal bool HasConnectedDevice => transfers.Peer is not null || AllRoomPeers.Any(p=>!p.Ended && p.Engine.Peer is not null);
     internal bool PairingAnyDevice => attempt is not null || rooms.Any(r=>r is { Starting:true } or { Active:false,Ticket:not null }) ||
         AllRoomPeers.Any(p=>p.Started && !p.Ended && p.Engine.Peer is null);
     public string PeerName => room?.Name ?? peerName;
-    public string Channel => PrimaryOnly ? channel : "设备直连 · " + ReadyRoomPeers.Count() + " 台";
-    public string Detail => room?.Notice ?? detail;
+    public string Channel => SinglePeer?.State ?? "设备直连 · " + ReadyRoomPeers.Count() + " 台";
+    public string Detail => attempt is not null || knownNotice.Text.Length>0 ? detail : room?.Notice ?? detail;
 
     private sealed class Attempt(bool host,bool nearby)
     {
@@ -225,9 +225,6 @@ internal sealed partial class BrowserWorkspace : IDisposable
         RefreshGroups();
         choices.IsEnabled=attempt is null && !rooms.Any(r=>r.Starting);
         RefreshKnownControls();
-        Show(currentPair,PrimaryOnly);
-        currentPeer.Text=peerName;
-        disconnectButton.IsEnabled=attempt is null;
         Show(pause,sending is not null && sendStage != "checking");
         Show(cancel,(sending is not null && sendStage != "checking") || (outgoing is not null && sendStage is "paused" or "interrupted"));
         retry.Content = sendStage == "paused" ? "继续发送" : "重试发送";
@@ -281,7 +278,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
         if (attempt is not null || knownConnection && PairBusy)
             throw new InvalidOperationException("请先完成或取消当前配对。");
         if (!knownConnection) { CancelRecovery(); knownNotice.Text=""; }
-        var current=new Attempt(host,nearby) { Target=knownConnection ? primaryRoom : room };
+        var current=new Attempt(host,nearby);
         attempt=current;
         if (!knownConnection) Progress(cloud?CloudNetworkHint:"正在准备连接…",cloud);
         return current;
@@ -398,12 +395,13 @@ internal sealed partial class BrowserWorkspace : IDisposable
         current.Lifetime.Cancel();
     }
 
-    private async Task ManualOffer()
+    private async Task ManualOffer(Room? target=null)
     {
         Attempt? current=null;
         try
         {
             current=Begin(true);
+            current.Target=target;
             current.Offline=true;
             var ct=current.Lifetime.Token;
             var sdp=await current.Rtc.LocalDescriptionAsync(true,ct);
@@ -557,13 +555,11 @@ internal sealed partial class BrowserWorkspace : IDisposable
     {
         var token=current.Lifetime.Token;
         name=string.IsNullOrWhiteSpace(name) ? "对方设备" : name;
-        var target=current.Target;
-        if (transfers.Peer is not null || sending is not null ||
-            target is not null && primaryRoom is not null && target!=primaryRoom)
+        var target=current.Target ?? CreateGroup();
+        if (transfers.Connection is not null || sending is not null)
         {
-            var group=target ?? NewGroup();
             var member=new MeshMember(Guid.NewGuid().ToString("N"),name);
-            var peer=MakeRoomPeer(group,member,cloud:false);
+            var peer=MakeRoomPeer(target,member,cloud:false);
             peer.Rtc=bluetooth is null ? current.Rtc : null;
             try
             {
@@ -572,32 +568,34 @@ internal sealed partial class BrowserWorkspace : IDisposable
                 token.ThrowIfCancellationRequested();
                 peer.State=bluetooth is not null ? "蓝牙传输" :
                     current.Rtc.AddressFamilyLabel() is { } route ? route+" 直连" : "已直连";
-                AddMember(group,peer);
+                if (!rooms.Contains(target)) rooms.Add(target);
+                AddMember(target,peer);
                 current.Attached=true;
                 TrackGroupPeer(peer);
-                room=group;
+                room=target;
+                RecordPairing(peer);
+                _=LearnDeviceAsync(peer,current.SavedDevice);
                 DismissDialog();
                 Refresh();
+                main.ShowWorkspaceAfterPairing();
                 return;
             }
             catch { FinishPeer(peer,"连接未建立"); bluetooth?.Dispose(); throw; }
         }
-        target ??= primaryRoom is { } previous && rooms.Contains(previous) ? previous : CreateGroup();
         transfers.SetReceiveWorkspace(target.Files);
-        if (bluetooth is null) await transfers.AttachAsync(current.Rtc,token,wait);
-        else
+        try
         {
-            try { await transfers.AttachAsync(bluetooth,token); token.ThrowIfCancellationRequested(); }
-            catch { bluetooth.Dispose(); throw; }
+            if (bluetooth is null) await transfers.AttachAsync(current.Rtc,token,wait);
+            else await transfers.AttachAsync(bluetooth,token);
+            token.ThrowIfCancellationRequested();
         }
-        token.ThrowIfCancellationRequested();
+        catch { bluetooth?.Dispose(); throw; }
         current.Attached=true;
         knownNotice.Text="";
         string? family=bluetooth is null ? current.Rtc.AddressFamilyLabel() : null;
         peerName = name;
         // Saved-device signaling authenticates this WebRTC link against the saved key.
         TrackDirectDesktop(current.SavedDevice);
-        _=LearnDeviceAsync(current.SavedDevice);
         if (transfers.Clipboard is { } live)
         {
             string source = peerName;
@@ -624,9 +622,11 @@ internal sealed partial class BrowserWorkspace : IDisposable
         channel = bluetooth is not null ? "蓝牙 · 文件与剪贴板" :
             current.Nearby ? (family=="IPv6" ? "IPv6" : "局域网") + " · 加密直连" :
             family is null ? "WebRTC · 加密直连" : family + " · WebRTC 加密直连";
-        if (!rooms.Contains(target)) { rooms.Add(target); StoreGroups(); }
+        if (!rooms.Contains(target)) rooms.Add(target);
         var primary=AddPrimaryPeer(peerName,target);
         primary.Desktop=desktopPeer;
+        RecordPairing(primary);
+        _=LearnDeviceAsync(primary,current.SavedDevice);
         Status($"已与「{peerName}」建立加密直连。");
         DismissDialog();
         Refresh();
@@ -649,7 +649,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
             else if(failure is not null)
             {
                 Status(failure);
-                if (current.Nearby) ShowNearbyFailure(failure);
+                if (current.Nearby) ShowNearbyFailure(failure,current.Target);
                 else ShowFailure(failure,current.Offline?"offline":dialogScene);
             }
             Refresh();

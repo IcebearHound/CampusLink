@@ -17,10 +17,14 @@ test("three web room members connect directly, send to one, broadcast, and survi
     await expect(page.locator("#room-status")).toContainText("等待房主允许");
     await host.getByRole("button",{name:"允许加入",exact:true}).click();
   };
-  const send=async (page,name,body,target)=>{
+  const send=async (page,name,body,target,single=false)=>{
     await page.locator("#files").setInputFiles({name,mimeType:"text/plain",buffer:Buffer.from(body)});
+    if (single) {
+      await expect(page.locator("#import-detail")).toContainText("发送进度见传输记录");
+      await expect(page.locator("#room-send")).toBeHidden();
+      return;
+    }
     await page.getByRole("button",{name:"发送刚添加的文件…"}).click();
-    if (!await page.locator("#room-send").isVisible()) return;
     const d=page.getByRole("dialog",{name:"选择接收设备"});
     const confirm=d.getByRole("button",{name:"发送",exact:true});
     await expect(confirm).toBeDisabled();
@@ -45,11 +49,13 @@ test("three web room members connect directly, send to one, broadcast, and survi
     await expect(host.locator("#room-code")).toHaveText(/^[A-Z0-9]{8}$/);
     const code=await host.locator("#room-code").textContent();
     await join(first,code);
-    await expect(first.locator("#connection")).toHaveText("设备组 · 1 台已直连",{timeout:30_000});
+    await expect(first.locator("#connection")).toHaveText(/直连$/,{timeout:30_000});
+    await send(first,"第一台设备.txt","first pair uses direct send",undefined,true);
+    await accept(host,"第一台设备.txt","first pair uses direct send");
     await host.getByRole("button",{name:"换新邀请码",exact:true}).click();
     await host.getByRole("dialog").getByRole("button",{name:"换新邀请码",exact:true}).click();
     await expect(host.locator("#room-code")).not.toHaveText(code);
-    await expect(first.locator("#connection")).toHaveText("设备组 · 1 台已直连");
+    await expect(first.locator("#connection")).toHaveText(/直连$/);
     await join(second,await host.locator("#room-code").textContent());
     for (const p of [host,first,second]) {
       await expect(p.locator("#connection")).toHaveText("设备组 · 2 台已直连",{timeout:45000});
@@ -98,12 +104,12 @@ test("three web room members connect directly, send to one, broadcast, and survi
     await pending.getByRole("checkbox",{name:"甲电脑",exact:true}).check();
     await host.getByRole("button",{name:"离开设备组",exact:true}).click();
     await host.locator("#confirm-dialog").getByRole("button",{name:"删除",exact:true}).click();
-    for (const p of [first,second]) await expect(p.locator("#connection")).toHaveText("设备组 · 1 台已直连");
+    for (const p of [first,second]) await expect(p.locator("#connection")).toHaveText(/直连$/);
     await expect(pending.getByRole("checkbox",{name:"甲电脑",exact:true})).toHaveCount(0);
     await expect(pending.getByRole("button",{name:"发送",exact:true})).toBeDisabled();
     await expect(pending.getByRole("status")).toHaveText("所选设备已断开，请重新选择。");
     await pending.getByRole("button",{name:"取消",exact:true}).click();
-    await send(second,"房主离开后.txt","C to B still direct","乙手机");
+    await send(second,"房主离开后.txt","C to B still direct",undefined,true);
     await accept(first,"房主离开后.txt","C to B still direct");
   } finally { await Promise.all([a,b,c].map(({context})=>context.close())); }
 });
@@ -129,10 +135,12 @@ test("device groups coexist with a direct pair and keep broadcasts in the select
     await expect(host.locator("#workspace-files")).toContainText(name);
   }
   const select=host.getByLabel("当前连接",{exact:true});
-  const existing=host.locator("#connected-pair");
-  const groupConnected="设备组 · 1 台已直连";
+  const existing=host.locator("#room-roster");
+  const groupConnected=/直连$/;
   try {
+    await expect(host.locator("#room-active")).toBeHidden();
     await host.locator("#create").click();
+    await expect(host.locator("#room-active")).toBeHidden();
     await expect(host.locator("#ticket-code")).toHaveText(/^[A-Z0-9]{8}$/);
     await join(direct,await host.locator("#ticket-code").textContent(),"加入配对");
     await host.getByRole("button",{name:"允许连接",exact:true}).click();
@@ -166,7 +174,7 @@ test("device groups coexist with a direct pair and keep broadcasts in the select
     await host.locator(".connect").screenshot({path:testInfo.outputPath("device-groups-mobile.png")});
     await host.setViewportSize(desktop);
     await addFile("仅发甲组.txt");
-    await host.getByRole("button",{name:"发送刚添加的文件…"}).click();
+    await expect(host.locator("#import-detail")).toContainText("发送进度见传输记录");
     await expect(host.getByRole("dialog",{name:"选择接收设备"})).toBeHidden();
     await first.locator("#transfers li").filter({hasText:"仅发甲组.txt"}).getByRole("button",{name:"接收",exact:true}).click();
     await expect(first.locator("#workspace-files")).toContainText("仅发甲组.txt");
@@ -179,7 +187,7 @@ test("device groups coexist with a direct pair and keep broadcasts in the select
     await expect(host.locator("#room-title")).toHaveText("甲组成员");
     await expect(first.locator("#connection")).toHaveText(groupConnected);
     await select.selectOption({label:"原直连"});
-    await expect(existing).toBeVisible();
+    await expect(existing).toContainText("原直连");
     await addFile("原直连仍可发送.txt");
     await expect(direct.locator("#workspace-files")).toContainText("原直连仍可发送.txt");
     await expect(first.locator("#transfers")).not.toContainText("原直连仍可发送.txt");

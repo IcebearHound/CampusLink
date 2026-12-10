@@ -128,12 +128,15 @@ internal static class KnownReconnectProbe
             SwitchToDevices(a); SwitchToDevices(b);
             Field<TextBox>(left,"device").Text="测试电脑 A";
             Field<TextBox>(right,"device").Text="测试电脑 B";
+            left.CreateWorkbenchGroup();
+            Guid explicitlyCreated=a.SavedGroups.Single().Id;
 
             left.GuideCreate();
             string? code=null;
             await Until(()=> (code=Application.Current.Windows.OfType<Window>().Where(w=>w.Owner==a && w.IsVisible)
                 .SelectMany(Elements<TextBlock>).Select(t=>t.Text)
                 .FirstOrDefault(s=>Regex.IsMatch(s,"^[0-9A-HJKMNP-TV-Z]{8}$"))) is not null,token,"pair code");
+            if (a.SavedGroups.Count!=1) throw new IOException("An unused pairing invitation created a device group.");
             right.GuideJoin();
             var join=await Dialog(b,"加入",token);
             Elements<TextBox>(join).First(t=>t.IsVisible).Text=code!;
@@ -143,13 +146,18 @@ internal static class KnownReconnectProbe
             CheckRequest(a,approve);
             Click(approve,"允许连接");
             await Until(()=>left.Connected && right.Connected && Trust(b) is not null,token,"first Windows pairing");
+            await Until(()=>a.SavedGroups.Count==2 && a.SavedGroups.Any(g=>g.Id!=explicitlyCreated && g.Pairings is [{Mailbox:not null}]),
+                token,"standalone pairing is recorded in a separate card");
+            Guid pairingGroup=a.SavedGroups.Single(g=>g.Id!=explicitlyCreated).Id;
+            if (a.SavedGroups.Single(g=>g.Id==explicitlyCreated).Pairings?.Count!=0)
+                throw new IOException("Standalone pairing joined the previously selected device group.");
             a.Show();
             await CheckIncomingActions();
             if (requestsOnly)
             {
                 left.Stop();
                 await Until(()=>!left.SessionBusy && !right.SessionBusy && Trust(a) is not null,token,"disconnect before a manual reconnect");
-                await CheckManualReconnectAndRemote();
+                await CheckManualReconnectAndRemote(pairingGroup);
                 return;
             }
             if (Trust(b)!.IsChecked==true) throw new IOException("Automatic reconnect was not opt-in.");
@@ -205,7 +213,7 @@ internal static class KnownReconnectProbe
                 Application.Current.Windows.OfType<Window>().Any(w=>w.Owner==b && w.IsVisible))
                 throw new IOException($"A revoked automatic attempt was not denied without prompting. Status: {reconnectNotice.Text}");
 
-            await CheckManualReconnectAndRemote();
+            await CheckManualReconnectAndRemote(pairingGroup);
             Console.WriteLine("PASS Windows trusted reconnect and remote desktop: explicit opt-in, hidden receiver, view-only sharing, revocation, and manual compatibility");
         }
         finally
@@ -252,7 +260,7 @@ internal static class KnownReconnectProbe
             finally { b.Show(); }
         }
 
-        async Task CheckManualReconnectAndRemote()
+        async Task CheckManualReconnectAndRemote(Guid pairingGroup)
         {
             b.WindowState=WindowState.Minimized;
             Click(left.PairingPanel,"连接");
@@ -260,6 +268,8 @@ internal static class KnownReconnectProbe
             CheckRequest(b,manual);
             Click(manual,"允许连接");
             await Until(()=>left.Connected && right.Connected,token,"manual saved-device reconnect still asks for consent");
+            if (a.SavedGroups.Count!=2 || a.SavedGroups.Single(g=>g.Id==pairingGroup).Pairings is not [{Mailbox:not null}])
+                throw new IOException("Saved-device reconnect did not reuse the recorded group.");
             await Until(()=>left.DesktopAvailable && right.DesktopAvailable,token,"desktop available after manual reconnect");
             left.OpenDesktop();
             var remoteRequest=await Dialog(b,"开始共享",token);

@@ -9,8 +9,8 @@ test("offline invites add peers to the same group without a server; selection fo
       await page.goto(baseURL);
       await page.locator("#name").fill(name);
     }
-    async function pair(guest) {
-      await host.locator("#manual-open").click();
+    async function pair(guest, scoped=false) {
+      await host.locator(scoped ? "#room-offline" : "#manual-open").click();
       await expect(host.locator("#manual-output")).toHaveValue(/#invite=/,{timeout:16000});
       await guest.locator("#join-open").click();
       await guest.locator("#code").fill(await host.locator("#manual-output").inputValue());
@@ -27,7 +27,7 @@ test("offline invites add peers to the same group without a server; selection fo
     await expect(first.locator("#workspace-files")).toContainText("只有一台.txt");
     await expect(host.locator("#room-send")).toBeHidden();
 
-    await pair(second);
+    await pair(second,true);
     await expect(host.locator("#room-title")).toHaveText("平板");
     await expect(host.locator("#connection")).toHaveText("设备组 · 2 台已直连");
     await add("只给笔记本.txt");

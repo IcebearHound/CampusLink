@@ -11,7 +11,7 @@ internal sealed partial class BrowserWorkspace
     private bool desktopClipboardDirect;
     private RoomPeer? DesktopClipboardRoomPeer => desktopClipboardRoomPeer is { Ended:false } peer ? peer : null;
     private RoomPeer? ClipboardRoomPeer => DesktopClipboardRoomPeer ??
-        (!desktopClipboardDirect && ReadyRoomPeers.Take(2).ToArray() is [var peer] && peer.Engine!=transfers ? peer : null);
+        (!desktopClipboardDirect && SinglePeer is { } peer && peer.Engine!=transfers ? peer : null);
     private BrowserTransfers ClipboardEngine => ClipboardRoomPeer?.Engine ?? transfers;
 
     private void DesktopClipboardChanged(RemoteDesktop.Peer peer, bool active)
@@ -29,7 +29,7 @@ internal sealed partial class BrowserWorkspace
 
     private void TrackRoomDesktop(RoomPeer peer) =>
         peer.Desktop=desktop.Track(peer.Engine.Desktop,peer.Member.Name,peer.Engine.Clipboard,
-            offerFile:path=>SendToRoomPeers([main.SharedFiles.BrowseFile(path)],[peer]),repair:peer.Engine.RepairDesktop);
+            offerFile:path=>SendToPeer([main.SharedFiles.BrowseFile(path)],peer),repair:peer.Engine.RepairDesktop);
 
     private static bool CanRequestDesktop(RemoteDesktop.Peer peer) => !peer.Wire.Closed.IsCancellationRequested || peer.CanRepair;
 

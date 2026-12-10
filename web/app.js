@@ -24,7 +24,7 @@ let cloudAvailable, cloudCheck;
 function setCloudAvailability(available) {
   cloudAvailable = available;
   $("create").toggleAttribute("data-unavailable",!available);
-  text("create-detail",available ? "让对方扫码，或分享配对码和链接" : "配对服务不可用 · 点击查看");
+  text("create-detail",available ? "与一台设备直连 · 分享配对码或链接" : "配对服务不可用 · 点击查看");
 }
 function refreshCloudAvailability() {
   cloudCheck ??= checkPairingService().then(available=>{
@@ -56,7 +56,7 @@ function refreshCode() {
   paintCode();
   $("join").disabled = !codeField.value.trim();
 }
-let scene = "", sceneEpoch = 0, ticketTimer, opener, manualLink = "";
+let scene = "", sceneEpoch = 0, ticketTimer, opener, disconnectPeer, manualLink = "";
 let offlineAttempt = false;
 const dialogParts = ["join-form","ticket","ticket-link-field","approval","manual","disconnect-actions","failure-actions","pair-progress","dialog-foot","cloud-alternative","cloud-unavailable"];
 const feedback = message => text("pair-feedback",message);
@@ -93,6 +93,7 @@ function closePair() {
   clearInterval(ticketTimer);
   sceneEpoch++;
   scene = "";
+  disconnectPeer = undefined;
   manualLink = "";
   $("code").value = $("manual-output").value = $("manual-input").value = $("ticket-link").value = "";
   $("qr").removeAttribute("src");
@@ -128,9 +129,9 @@ const closeScanner = pairingScanner({
   },
   onManual:() => openJoin()
 });
-function startDirect(mode, inviteOrCode) {
+function startDirect(mode, inviteOrCode, target) {
   if (pairing?.active && !pairing.active.connected) throw new Error("请先完成或取消正在进行的配对。");
-  let target = mesh.room, peer;
+  let peer;
   let session;
   const ready = () => session.markConnected();
   const usePrimary = primaryTransfers.link?.channel.readyState !== "open" && ![...mesh.rooms].some(r=>[...r.peers.values()].some(p=>p.engine === primaryTransfers));
@@ -199,7 +200,7 @@ function startDirect(mode, inviteOrCode) {
       if (!mesh.addLocal(target,peer)) { session.stop(); return; }
       ticketLink = "";
       closePair();
-      if ($("stop").getClientRects().length) $("stop").focus();
+      $("stop")?.focus();
       workState();
       note("");
     },
@@ -226,8 +227,6 @@ function soloPeer() { const peers=usablePeers(); return peers.length === 1 ? pee
 const roomDialog = $("room-send");
 function renderRoom(message) {
   const room = mesh.room, solo = soloPeer(), peers = usablePeers();
-  hidden("connected-pair",!solo?.local);
-  text("peer-name",solo?.name ?? "");
   $("create").disabled = !!pairing?.active && !pairing.active.connected || [...mesh.rooms].some(r=>r.state === "opening");
   const options = [...mesh.rooms].map(r=>[r.id,r.name+(r.pending.length ? " · "+r.pending.length+" 个加入请求" : "")]);
   const optionSignature = JSON.stringify(options);
@@ -242,9 +241,9 @@ function renderRoom(message) {
   clipboard.changed();
   const mode = peers.map(p=>p.id).join(",");
   if (mode !== sendMode) { sendMode = mode; scheduleWorkspace(); }
-  $("workspace-tools").toggleAttribute("data-room",!!room && !solo?.local);
-  hidden("room-import-send",!lastImported.length || !peers.length || !!solo?.local);
-  text("import-hint",room && !solo?.local ? "添加后可发送给当前组的设备。" : "拖入文件或文件夹。已连接时共享；超过 100 MB 需对方确认。未连接时只存本机。");
+  hidden("room-import-send",!lastImported.length || !peers.length || lastImportShared);
+  text("import-hint",peers.length > 1 ? "添加后可选择要发送到的设备。" :
+    "拖入文件或文件夹。只有一台设备在线时直接发送；未连接时只存本机。");
   if (message !== undefined) error(message);
   if (roomDialog.open && room !== roomSendScope) roomDialog.close();
   if (!room) {
@@ -254,15 +253,16 @@ function renderRoom(message) {
   }
   text("room-title",room.name);
   if (!pairing?.active || pairing.active.connected)
-    status(solo?.local ? solo.state : peers.length ? "设备组 · "+peers.length+" 台已直连" :
+    status(solo ? solo.state : peers.length ? "设备组 · "+peers.length+" 台已直连" :
       room.state === "pending" ? "等待加入" : "未连接",peers.length>0);
   text("room-status",room.message || (room.state === "opening" ? "正在连接房间服务…" :
     room.state === "pending" ? "等待房主允许…" :
-    room.peers.size ? "可单发或发给全部已直连的设备。" : "等待其他设备加入。"));
+    solo ? "已建立加密直连。" : peers.length > 1 ? "可单发或发给全部已直连的设备。" : "等待其他设备加入。"));
   const canInvite = room.ticket?.owner && !room.signalingEnded && room.state === "active";
   const invite = canInvite && room.inviting && room.showInvite;
   hidden("room-add",Boolean(room.ticket) && !canInvite);
   $("room-add").disabled = Boolean(room.renewing || room.state === "opening" || pairing?.active && !pairing.active.connected);
+  $("room-offline").disabled = Boolean(room.state === "opening" || room.state === "pending" || pairing?.active && !pairing.active.connected);
   $("room-add").setAttribute("aria-expanded",String(Boolean(invite)));
   text("room-add-label",!room.ticket ? "在线组邀请" : room.renewing ? "正在更新…" : !room.inviting ? "更新邀请" : invite ? "收起邀请" : "邀请设备");
   hidden("room-invite",!invite);
@@ -278,7 +278,7 @@ function renderRoom(message) {
     $("room-qr").src = qr.createDataURL(3,12);
   }
   // Do not rebuild focused approval controls on an unchanged poll.
-  const signature = JSON.stringify([room.id,room.pending,[...room.peers.values()].map(p=>[p.id,p.state])]);
+  const signature = JSON.stringify([room.id,room.pending,[...room.peers.values()].map(p=>[p.id,p.state]),mode]);
   if (signature !== paintedRoster) {
     paintedRoster = signature;
     $("room-roster").replaceChildren();
@@ -293,7 +293,16 @@ function renderRoom(message) {
     }
     for (const p of room.peers.values()) {
       const li = document.createElement("li");
-      li.textContent = p.name+" · "+p.state;
+      const name = document.createElement("span");
+      name.textContent = p.name+" · "+p.state;
+      li.append(name);
+      if (peers.includes(p)) {
+        const button = addButton(li,"断开连接",()=>{
+          disconnectPeer = p;
+          renderPair("disconnect","断开连接？","将断开与「"+p.name+"」的连接。已保存的文件会保留。","link",["disconnect-actions"]);
+        },false,"close");
+        if (p === solo) button.id = "stop";
+      }
       $("room-roster").append(li);
     }
     if (roomDialog.open) renderRecipients();
@@ -303,7 +312,11 @@ function renderRoom(message) {
 async function openRoomSend(files,opener) {
   const peers = usablePeers();
   if (!peers.length || !files.length) return;
-  if (peers.length === 1) { await sendTo(files,peers); return; }
+  if (peers.length === 1) {
+    const {engine} = peers[0];
+    note(await sendWorkspace(files,engine.link,engine) ? "已发出文件邀请。" : "设备已断开。");
+    return;
+  }
   roomFiles = files; roomOpener = opener;
   roomSendScope = mesh.room;
   // A peer that joins while the picker is open is not part of this send.
@@ -360,7 +373,7 @@ roomDialog.addEventListener("close",()=>{
   roomSendScope = undefined;
   recipientSnapshot = undefined;
 });
-let lastImported = [];
+let lastImported = [], lastImportShared = false;
 const workspace = new Map();
 const workspacePageSize = 60;
 let renderQueued = false, shown = workspacePageSize, fileUrls = [], libraryPhase = "loading";
@@ -385,6 +398,7 @@ function addButton(parent,label,fn,primary = false,glyph) {
   if (primary) button.className = "primary";
   button.addEventListener("click",fn);
   parent.append(button);
+  return button;
 }
 function addLink(parent,row) {
   const link = document.createElement("a");
@@ -559,11 +573,15 @@ codeField.addEventListener("input",() => { refreshCode(); targetHint(""); error(
 $("manual-input").addEventListener("input",() => { error(""); feedback(""); });
 handle("approve",() => pairing.decide(true));
 handle("deny",() => pairing.decide(false));
-handle("stop",() => renderPair("disconnect","断开连接？","正在进行的传输会暂停。保留双方工作台，重新配对后可继续。","link",["disconnect-actions"]));
 handle("keep-connected",closePair);
-handle("disconnect",() => { soloPeer()?.stop?.(); closePair(); });
+handle("disconnect",() => {
+  const peer = disconnectPeer;
+  closePair();
+  if (peer && usablePeers().includes(peer)) mesh.finish(peer,"连接已断开");
+});
 const startOffline = () => { offlineAttempt = true; return startDirect("manual"); };
 handle("manual-open",startOffline);
+handle("room-offline",() => { offlineAttempt = true; return startDirect("manual",undefined,mesh.room); });
 handle("unavailable-offline",startOffline);
 handle("cloud-offline",() => { pairing.stop(); return startOffline(); });
 handle("try-offline",startOffline);
@@ -762,7 +780,7 @@ function scheduleWorkspace() {
           await removeFile(file);
           workspace.delete(file.pathKey);
           lastImported = lastImported.filter(item=>item.pathKey!==file.pathKey);
-          hidden("room-import-send",!lastImported.length || !usablePeers().length);
+          hidden("room-import-send",!lastImported.length || !usablePeers().length || lastImportShared);
           focusLocation = true; scheduleWorkspace();
         }
         catch (e) { note(e.message); }
@@ -810,7 +828,7 @@ async function sendWorkspace(files, link, engine) {
 
 async function importFiles(read) {
   if (folderBusy) return;
-  const peer = soloPeer(), link = peer?.local ? peer.engine.link : null;
+  const peer = soloPeer(), link = peer?.engine.link;
   folderBusy = true; workState();
   const meter = $("import-progress");
   const files = [];
@@ -830,11 +848,13 @@ async function importFiles(read) {
       text("import-detail",files.length + " / " + entries.length + " 项");
     }
     lastImported = files;
-    hidden("room-import-send",!usablePeers().length || !!soloPeer()?.local);
-    const sharing = !!link && peer === soloPeer() && link === peer.engine.link;
+    lastImportShared = false;
+    lastImportShared = !!link && peer === soloPeer() && link === peer.engine.link &&
+      await sendWorkspace(files,link,peer.engine);
+    hidden("room-import-send",!usablePeers().length || lastImportShared);
+    const sharing = lastImportShared;
     workspaceFeedback("workspace-import","saved","已存入共享工作区",files.length + " 项 · " + (sharing ? "发送进度见传输记录" : "保留在本机"));
     meter.hidden = true;
-    if (sharing) await sendWorkspace(files,link,peer.engine);
   } catch (e) {
     workspaceFeedback("workspace-import","error","操作未完成",(files.length ? "已保存 " + files.length + " 项。" : "") + e.message);
   } finally { meter.hidden = true; folderBusy = false; workState(); scheduleWorkspace(); }

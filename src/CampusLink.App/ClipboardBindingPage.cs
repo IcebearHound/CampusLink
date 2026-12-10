@@ -66,7 +66,7 @@ public partial class MainWindow
         bindingToggle.SetResourceReference(StyleProperty, enabled ? "Control" : "Primary");
         bindingToggle.IsEnabled = needsPeer || live is not null && (enabled || live.ManualAvailable);
         bindingStatus.Text = clipboardProblem ?? (live is null
-            ? browser.InRoom ? "房间内只与当前远程桌面的设备自动绑定。"
+            ? browser.HasMultipleRecipients ? "有多台设备在线时，只与当前远程桌面的设备自动绑定。"
                 : browser.Connected ? "对方版本不支持绑定，请更新两端。" : "先配对设备，再请求绑定。"
             : active ? $"已与「{browser.ClipboardPeerName}」{(live.Automatic ? "自动绑定 · 远程会话期间" : "绑定 · 正在双向同步")}"
             : live.StartingWithDesktop ? "正在绑定本次远程会话。"

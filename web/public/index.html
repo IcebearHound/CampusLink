@@ -57,7 +57,7 @@
         <div class="card-title connect-title"><h2 id="connect-title">配对设备</h2><span id="connection" class="status" role="status">未连接</span></div>
         <div id="pair-form">
           <div class="pair-options">
-            <button type="button" class="pair-option featured" id="create"><span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-qr"/></svg></span><span class="option-copy"><strong>创建配对</strong><small id="create-detail">让对方扫码，或分享配对码和链接</small></span><svg class="icon option-arrow" aria-hidden="true"><use href="#i-arrow"/></svg></button>
+            <button type="button" class="pair-option featured" id="create"><span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-qr"/></svg></span><span class="option-copy"><strong>创建配对</strong><small id="create-detail">与一台设备直连 · 分享配对码或链接</small></span><svg class="icon option-arrow" aria-hidden="true"><use href="#i-arrow"/></svg></button>
             <button type="button" class="pair-option" id="scan-open" hidden aria-haspopup="dialog"><span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-scan"/></svg></span><span class="option-copy"><strong>扫码加入</strong><small>用手机扫描对方的配对二维码</small></span><svg class="icon option-arrow" aria-hidden="true"><use href="#i-arrow"/></svg></button>
             <button type="button" class="pair-option" id="join-open"><span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-enter"/></svg></span><span class="option-copy"><strong>加入配对</strong><small>输入对方的配对码，或粘贴链接</small></span><svg class="icon option-arrow" aria-hidden="true"><use href="#i-arrow"/></svg></button>
             <button type="button" class="pair-option" id="manual-open"><span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg></span><span class="option-copy"><strong>离线配对</strong><small>无配对服务，直接交换邀请链接</small></span><svg class="icon option-arrow" aria-hidden="true"><use href="#i-arrow"/></svg></button>
@@ -73,7 +73,7 @@
         <label id="group-switch" class="group-switch" hidden>当前连接 <select id="group-select" aria-label="当前连接"></select></label>
         <div class="room-section" id="room-active" hidden>
           <div class="room-heading"><h3 id="room-title">设备组</h3>
-            <div class="actions"><button id="room-add" type="button" aria-controls="room-invite" hidden><svg class="icon" aria-hidden="true"><use href="#i-qr"/></svg><span id="room-add-label">邀请设备</span></button><button id="room-rename" type="button" class="flat"><svg class="icon" aria-hidden="true"><use href="#i-edit"/></svg>重命名</button><button id="room-leave" type="button" class="flat"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>离开设备组</button></div>
+            <div class="actions"><button id="room-add" type="button" aria-controls="room-invite" hidden><svg class="icon" aria-hidden="true"><use href="#i-qr"/></svg><span id="room-add-label">邀请设备</span></button><button id="room-offline" type="button"><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg>组内离线配对</button><button id="room-rename" type="button" class="flat"><svg class="icon" aria-hidden="true"><use href="#i-edit"/></svg>重命名</button><button id="room-leave" type="button" class="flat"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>离开设备组</button></div>
           </div>
           <p id="room-status" role="status"></p>
           <div id="room-invite" class="room-invite" hidden>
@@ -84,11 +84,6 @@
             <input id="room-link" aria-label="房间邀请链接" readonly hidden>
           </div>
           <ul id="room-roster" aria-label="房间设备"></ul>
-        </div>
-        <div class="current-pair" id="connected-pair" hidden>
-          <span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg></span>
-          <div><strong id="peer-name"></strong><p>已建立加密直连</p></div>
-          <button type="button" id="stop">断开连接</button>
         </div>
         <p id="pair-error" class="error" role="alert" hidden></p>
         <button type="button" id="last-pair-debug" class="flat pairing-debug" aria-haspopup="dialog" hidden>查看上次配对诊断</button>

@@ -17,19 +17,20 @@ internal sealed partial class BrowserWorkspace
 
     private CancellationTokenSource? nearbyDiscovery;
 
-    private void ShowNearbyFailure(string message)
+    private void ShowNearbyFailure(string message,Room? target)
     {
         var body=Present("nearby-failed","附近配对未完成",message,"radar");
-        DialogButton(Actions(body),"重新搜索","radar",async ()=>await OpenNearby(),true);
+        DialogButton(Actions(body),"重新搜索","radar",async ()=>await OpenNearby(target),true);
     }
 
-    internal async Task OpenNearby()
+    internal Task OpenNearby() => OpenNearby(null);
+
+    private async Task OpenNearby(Room? target)
     {
-        if (nearbyDiscovery is not null || attempt is not null) return;
+        if (nearbyDiscovery is not null || attempt is not null || target is not null && !rooms.Contains(target)) return;
         CancelRecovery();
         using var lifetime=new CancellationTokenSource(NearbyWindow);
         nearbyDiscovery=lifetime;
-        var target=room;
         var body=Present("nearby","附近配对","让对方也打开附近配对，核对编号后即可请求连接。","radar",compact:true);
         var radar=new NearbyRadarView(body);
         var list=DeviceChoices("附近设备");
@@ -120,7 +121,7 @@ internal sealed partial class BrowserWorkspace
                 else winner=incoming;
                 using var link=await winner;
                 lifetime.Cancel();
-                await RunNearby(link,networks,winner==incoming,target);
+                if (target is null || rooms.Contains(target)) await RunNearby(link,networks,winner==incoming,target);
             }
             finally
             {
@@ -141,7 +142,7 @@ internal sealed partial class BrowserWorkspace
         finally
         {
             nearbyDiscovery=null;
-            if (!closed && failure is not null && dialog is not null) ShowNearbyFailure(failure);
+            if (!closed && failure is not null && dialog is not null) ShowNearbyFailure(failure,target);
         }
     }
 
@@ -157,9 +158,9 @@ internal sealed partial class BrowserWorkspace
         {
             var active=Begin(host,nearby:true);
             current=active;
+            current.Target=target;
             current.Lifetime.CancelAfter(NearbyWindow);
             var token=current.Lifetime.Token;
-            active.Target=target;
             bool preferLan=true;
             Window? verification = null;
             try

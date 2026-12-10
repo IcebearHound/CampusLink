@@ -11,9 +11,6 @@ internal sealed partial class BrowserWorkspace
 {
     private readonly TextBox device = new() { MaxLength = 48, Width = 165 };
     private readonly StackPanel choices = new();
-    private readonly StackPanel currentPair = new();
-    private readonly TextBlock currentPeer = new();
-    private readonly Button disconnectButton = new();
     private Window? dialog;
     private TextBlock? dialogFeedback;
     private DispatcherTimer? codeClock;
@@ -28,13 +25,12 @@ internal sealed partial class BrowserWorkspace
         var root = new StackPanel();
         var groups = Card(root, "设备组", "devices");
         AddRoomDetails(groups);
-        groups.Children.Add(currentPair);
 
         var pair = Card(root, "配对设备", "link");
-        Caption(pair, "在线配对适合跨网络；附近和离线配对不依赖在线配对服务。");
+        Caption(pair, "单独配对会建立独立连接。要邀请设备加入同一组，请从上方的设备组操作。");
         pair.Children.Add(choices);
         var onlineChoices = PairChoices("在线配对");
-        (createPairButton, createPairCaption) = PairChoice(onlineChoices, "qr", "创建配对", "分享在线邀请码、二维码或链接",
+        (createPairButton, createPairCaption) = PairChoice(onlineChoices, "qr", "创建配对", "与一台设备直连 · 分享配对码或链接",
             async () => await StartOnline(), true);
         PairChoice(onlineChoices, "enter", "加入配对", "输入配对码或粘贴邀请链接", OpenJoin);
         var directChoices = PairChoices("直接配对");
@@ -53,25 +49,6 @@ internal sealed partial class BrowserWorkspace
         AutomationProperties.SetName(device, "本机名称");
         identity.Children.Add(device);
 
-        currentPair.Margin = new(0, 10, 0, 0);
-        var online = new DockPanel { LastChildFill = true };
-        currentPair.Children.Add(online);
-        var tile = IconTile("check",42);
-        tile.Margin = new(0,0,12,0);
-        online.Children.Add(tile);
-        LabelButton(disconnectButton,"断开连接","close");
-        disconnectButton.SetResourceReference(FrameworkElement.StyleProperty, "Caution");
-        disconnectButton.VerticalAlignment=VerticalAlignment.Center;
-        disconnectButton.Click += (_,_) => OpenDisconnect();
-        DockPanel.SetDock(disconnectButton,Dock.Right);
-        online.Children.Add(disconnectButton);
-        var info = new StackPanel();
-        online.Children.Add(info);
-        currentPeer.FontSize=18;
-        currentPeer.FontWeight=FontWeights.SemiBold;
-        currentPeer.TextWrapping=TextWrapping.Wrap;
-        info.Children.Add(currentPeer);
-        Caption(info,"已建立加密直连");
         AddKnownDevices(root);
         return root;
     }
@@ -312,13 +289,16 @@ internal sealed partial class BrowserWorkspace
         Refresh();
     }
 
-    private void OpenDisconnect()
+    private void OpenDisconnect(RoomPeer peer)
     {
-        var body=Present("disconnect","断开连接？","正在进行的传输会暂停，这次断开不会自动重连。保留双方工作台，重新连接后可继续。","link");
+        var body=Present("disconnect","断开连接？",$"将断开与「{peer.Name}」的连接。已保存的文件会保留。","link");
         var actions=Actions(body);
         actions.HorizontalAlignment=HorizontalAlignment.Right;
         DialogButton(actions,"保持连接","check",DismissDialog);
-        DialogButton(actions,"断开连接","close",()=>{ DismissDialog(); Stop(); }).SetResourceReference(FrameworkElement.StyleProperty, "Caution");
+        DialogButton(actions,"断开连接","close",()=>{
+            DismissDialog();
+            if (Listed(peer) && Ready(peer)) { RemoveMember(peer); Refresh(); }
+        }).SetResourceReference(FrameworkElement.StyleProperty, "Caution");
     }
 
     private void ShowFailure(string message,string previousScene)

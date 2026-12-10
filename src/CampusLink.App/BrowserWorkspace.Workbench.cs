@@ -284,6 +284,7 @@ internal sealed partial class BrowserWorkspace
                 ReleaseRetiredIfEmpty(peer.Origin);
             }
             if (peer.Engine==transfers) primaryRoom=target;
+            if (peer.Pairing is { }) RecordPairing(peer);
             main.ToastMessage($"已将「{peer.Name}」移到「{target.Name}」。");
         }
         Refresh();

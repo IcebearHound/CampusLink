@@ -6,7 +6,8 @@ using Microsoft.Win32;
 
 namespace CampusLink.App;
 
-public sealed record SavedWorkbenchGroup(Guid Id, string? Name);
+public sealed record SavedWorkbenchGroup(Guid Id, string? Name, List<GroupPairing>? Pairings = null);
+public sealed record GroupPairing(string Name, DateTimeOffset At, string? Mailbox = null);
 
 public sealed class Preferences
 {

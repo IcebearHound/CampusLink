@@ -43,7 +43,7 @@ public partial class MainWindow : Window
     internal bool ChangingWorkspace => importing || removingWorkspaceItems;
     internal WorkspaceFiles SharedFiles => state.Workspace;
     private object? FileConnection => browser.FileConnection;
-    internal bool InMeshRoom => browser.InRoom;
+    internal bool HasMultipleRecipients => browser.HasMultipleRecipients;
     internal bool WebSessionBusy => browser.SessionBusy;
     internal bool MaintenanceBusy => WebSessionBusy || BundledStreamHost.Running;
     internal Window? RemoteViewer => browser.RemoteViewer;
@@ -175,7 +175,7 @@ public partial class MainWindow : Window
         var (deviceStatus, deviceBrush) = browser.HasConnectedDevice ? ("已连接", "Success") :
             browser.PairingAnyDevice ? ("配对中", "Accent") : ("未连接", "InputLine");
         TitleDeviceStatus.Text = "设备 · " + deviceStatus;
-        TitleDeviceStatus.ToolTip = "设备连接：" + deviceStatus + "（所有设备组和直连设备）";
+        TitleDeviceStatus.ToolTip = "设备连接：" + deviceStatus + "（所有设备组）";
         TitleDeviceDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, deviceBrush);
     }
 
@@ -360,7 +360,7 @@ public partial class MainWindow : Window
     }
 
     private Task ShareFilesAsync(object target, IReadOnlyList<Source> items) =>
-        ReferenceEquals(target, FileConnection) ? browser.ShareAsync(items) : Task.CompletedTask;
+        browser.ShareToSinglePeerAsync(target,items);
 
     private void ConfigureWorkspace()
     {

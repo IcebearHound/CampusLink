@@ -13,7 +13,7 @@
 .room-invite span,.room-invite strong { display:block; }
 .room-invite strong { font:600 1.25rem ui-monospace,monospace; }
 #room-roster { padding:0; list-style:none; }
-#room-roster li { padding:6px 0; overflow-wrap:anywhere; }
+#room-roster li { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px; padding:6px 0; overflow-wrap:anywhere; }
 #room-roster li+li { border-top: 1px solid var(--line); }
 #room-send { width:min(29rem, calc(100% - 28px)); }
 #room-send-count { overflow-wrap:anywhere; }
@@ -36,7 +36,6 @@
 .recipient-option strong,.recipient-option small { display:block; overflow-wrap:anywhere; }
 .recipient-option strong { font-size:.93rem; color:var(--ink); }
 .recipient-option small { font-size:.8rem; font-weight:500; }
-#workspace-tools[data-room] .workspace-column { display:contents; }
 :root {
   color-scheme: light;
   --bg: #f4f7fc;
@@ -216,9 +215,7 @@ button .icon, .action-link .icon { width: 16px; height: 16px; }
 .pair-meta .icon, .dialog-actions .icon, #copy-manual .icon { width: 17px; height: 17px; }
 .device-name { display: flex; align-items: center; gap: 7px; min-width: 0; font-size: .78rem; white-space: nowrap; }
 .device-name input { margin: 0; width: min(132px,21vw); min-width: 0; height: 34px; padding: 4px 7px; font-size: .81rem; }
-.current-pair { display: grid; grid-template-columns: auto minmax(0,1fr) auto; align-items: center; gap: 12px; padding: 13px; border-radius: 12px; background: var(--inset); }
 #peer-name { overflow-wrap: anywhere; }
-.current-pair p { color: var(--soft); font-size: .83rem; }
 
 .modal {
   width: min(510px,calc(100% - 28px)); max-height: calc(100% - 28px); overflow: auto;

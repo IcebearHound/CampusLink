@@ -146,12 +146,12 @@ public partial class WidgetWindow : Window
     {
         if (!ReferenceEquals(displayedFiles,main.WidgetWorkspace)) RefreshWorkspace();
         WidgetStatus.Text = main.DeviceConnectionStatus;
-        WidgetPeer.Text = main.InMeshRoom ? "房间内可选择接收设备" : main.DeviceConnected
+        WidgetPeer.Text = main.HasMultipleRecipients ? "可选择接收设备" : main.DeviceConnected
             ? (string.IsNullOrWhiteSpace(main.DeviceDisplayName) ? "与当前设备共享新文件" : $"与 {main.DeviceDisplayName} 共享新文件")
             : "未连接 · 添加后保存在本机";
         SendLabel.Text = dropState switch
         {
-            DropState.Ready => main.InMeshRoom && main.DeviceConnected ? "松开后选择接收设备" :
+            DropState.Ready => main.HasMultipleRecipients ? "松开后选择接收设备" :
                 main.DeviceConnected ? "松开添加并共享" : "松开添加到本机",
             DropState.Busy => "工作区忙，请稍候",
             DropState.CopyUnavailable => "请按住 Ctrl 拖入副本",

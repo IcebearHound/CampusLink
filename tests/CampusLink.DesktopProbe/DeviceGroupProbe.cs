@@ -47,8 +47,12 @@ internal static partial class Program
                 throw new IOException("标题栏设备状态应为："+status);
         }
         CheckDeviceStatus("未连接",host,guest);
+        if (host.SavedGroups.Count!=0 || guest.SavedGroups.Count!=0)
+            throw new IOException("启动时建立了默认设备组。");
         await JoinGroup(false);
         CheckDeviceStatus("已连接",host,guest);
+        await Until(()=>new Profile(host.LocalProfilePath).Settings.WorkbenchGroups.Single().Pairings is [{Mailbox:not null}],
+            "保存组内配对记录和设备身份");
         string first=InviteCode();
         var confirm=host.Dispatcher.InvokeAsync(()=>Press(host,"换新邀请码"));
         Press(await WaitWindow("换新邀请码？",ct),"换新邀请码");
@@ -133,6 +137,8 @@ internal static partial class Program
             if (output is null) await Move(second,"实验室电脑",0,place:1);
             else await Drag(second,first,"实验室电脑","乙电脑",after:true);
             await Until(()=>Rows(first).SequenceEqual(new[]{"设备 乙电脑","设备 实验室电脑"}) && Rows(second).Count()==0,"跨组移动");
+            scopes.SelectedIndex=0;
+            if (!host.HasMultipleRecipients) throw new IOException("同组有两台在线设备时未启用多接收端。");
             await Move(first,"实验室电脑",0,place:0);
             await Until(()=>Rows(first).SequenceEqual(new[]{"设备 实验室电脑","设备 乙电脑"}),"组内重排");
             if (output is not null)
@@ -164,6 +170,7 @@ internal static partial class Program
             Press(await WaitWindow("移除「实验室电脑」？",ct),"移除");
             await remove; await removing;
             await Until(()=>Rows(first).SequenceEqual(new[]{"设备 乙电脑"}) && host.DeviceConnected,"移除设备不影响其他链接");
+            if (host.HasMultipleRecipients) throw new IOException("只剩一台设备在线时未恢复单接收端。");
             var saved=new Profile(host.LocalProfilePath).Settings.WorkbenchGroups;
             if (saved.Count!=1 || saved[0].Name!="甲组" || Path.Combine(host.GroupWorkspaceRoot,saved[0].Id.ToString("N"))!=firstFiles)
                 throw new IOException("组名和工作区位置未保存在本机。");

@@ -14,7 +14,7 @@ internal sealed partial class BrowserWorkspace
     private void RefreshCloudPairing()
     {
         ApplyCloudAppearance(createPairButton,featured:true);
-        createPairCaption.Text=CloudUnavailable ? "配对服务不可用 · 点击查看" : "分享在线邀请码、二维码或链接";
+        createPairCaption.Text=CloudUnavailable ? "配对服务不可用 · 点击查看" : "与一台设备直连 · 分享配对码或链接";
         main.RefreshConnectionView();
     }
 
