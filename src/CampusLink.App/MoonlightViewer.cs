@@ -20,6 +20,7 @@ internal sealed partial class MoonlightViewer : Window
     private readonly DesktopKeyboardCapture keys;
     private readonly MenuItem full;
     private readonly Border fullscreenControls;
+    private readonly Border desktopCover;
     private DesktopDisplayPower? power;
     private WindowPlacement placement;
     private int originalStyle;
@@ -27,7 +28,7 @@ internal sealed partial class MoonlightViewer : Window
 
     internal MoonlightViewer(nint stream,string title,bool clipboard,Action<bool> syncClipboard,
         Action<bool> focusChanged,Action stop,Action displayOff,WindowState initialState=WindowState.Normal,
-        ViewState? priorView=null,bool clipboardEnabled=true)
+         ViewState? priorView=null,bool clipboardEnabled=true,Action? openApps=null)
     {
         this.stream=stream;
         this.focusChanged=focusChanged;
@@ -67,6 +68,7 @@ internal sealed partial class MoonlightViewer : Window
         hud.Action("最小化","minimize",MinimizeStream);
         hud.MonitorVisible=priorView?.MonitorVisible ?? true;
         hud.AddMonitorAction(initiallyVisible:true);
+        if (openApps is not null) hud.Action("打开远程应用…","window",openApps);
         hud.Menu.Items.Add(new Separator());
         hud.Action("结束会话","close",stop);
         fullscreenControls=hud.FullscreenControls(MinimizeStream,RestoreCaption,()=>
@@ -75,7 +77,13 @@ internal sealed partial class MoonlightViewer : Window
                 "远程桌面将关闭，你将返回 CampusLink 主界面。","关闭远程桌面")) stop();
             else ActivateStream();
         });
-        Content=new Grid { Children={hud,fullscreenControls} };
+        desktopCover=new Border
+        {
+            Visibility=Visibility.Collapsed, CornerRadius=new(7), Background=hud.Background, Padding=new(14),
+            HorizontalAlignment=HorizontalAlignment.Center, VerticalAlignment=VerticalAlignment.Center,
+            Child=new TextBlock { Text=DesktopViewer.SecureDesktopText,Foreground=Brushes.WhiteSmoke,TextWrapping=TextWrapping.Wrap }
+        };
+        Content=new Grid { Children={hud,fullscreenControls,desktopCover} };
         keys=new(Dispatcher,stream,()=>IsVisible,vk=>vk!=0x7a && (vk!=0x1b || !fullscreen),(vk,down)=>
         {
             if (down) ToggleFullscreen();
@@ -212,6 +220,7 @@ internal sealed partial class MoonlightViewer : Window
 
     internal void UpdateLink(DesktopLinkQuality quality) => hud.UpdateLink(quality,"CampusLink 控制通道");
     internal void SetVideo(string description) => hud.Text="串流中 · "+description;
+    internal void DesktopPaused(bool paused) => desktopCover.Visibility=paused ? Visibility.Visible : Visibility.Collapsed;
 
     // Moonlight 6.5.11 reports the negotiated stream during decoder setup, not its live rendered FPS.
     internal static string? VideoDescription(string line)

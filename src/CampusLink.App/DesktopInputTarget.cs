@@ -20,16 +20,22 @@ internal sealed class DesktopInputTarget(Drawing.Rectangle monitor)
         }
     }
 
-    public void Apply(DesktopInput input)
+    internal void Apply(DesktopInput input,RemoteAppWindows.Target? surface=null,Drawing.Size size=default)
     {
         if (input.Kind == DesktopInputKind.ReleaseAll) { Release(); return; }
+        if (surface is not null && (!surface.Available ||
+            RemoteAppWindows.Foreground!=surface.Handle && input.Kind!=DesktopInputKind.MouseDown))
+        {
+            Release();
+            return;
+        }
         if (input.Kind is DesktopInputKind.KeyDown or DesktopInputKind.KeyUp)
         {
             bool down = input.Kind == DesktopInputKind.KeyDown;
             int code = input.Detail;
             if (!down && !keys.Contains(code)) return;
             // Avoid typing blindly into an application on a monitor that is not shared.
-            if (down && !ForegroundOnSharedMonitor()) return;
+            if (down && surface is null && !ForegroundOnSharedMonitor()) return;
             if (Submit([Key(code,!down)]))
             {
                 if (down) keys.Add(code);
@@ -38,8 +44,23 @@ internal sealed class DesktopInputTarget(Drawing.Rectangle monitor)
             return;
         }
 
-        int x = monitor.X + (int)((long)(monitor.Width-1) * input.X / 65535);
-        int y = monitor.Y + (int)((long)(monitor.Height-1) * input.Y / 65535);
+        var area=monitor;
+        if (surface is not null)
+        {
+            if (RemoteAppWindows.CaptureBounds(surface.Handle,size) is not { } current)
+            {
+                if (input.Kind==DesktopInputKind.MouseUp) Release();
+                return;
+            }
+            area=current;
+        }
+        int x = area.X + (int)((long)(area.Width-1) * input.X / 65535);
+        int y = area.Y + (int)((long)(area.Height-1) * input.Y / 65535);
+        if (surface is not null && RemoteAppWindows.WindowAt(new(x,y))!=surface.Handle)
+        {
+            if (input.Kind==DesktopInputKind.MouseUp) Release();
+            return;
+        }
         int absX = (int)(((long)(x-desktop.X)*65536+32768) / Math.Max(1,desktop.Width));
         int absY = (int)(((long)(y-desktop.Y)*65536+32768) / Math.Max(1,desktop.Height));
         var move = Mouse(0xc001,0,absX,absY); // pixel-center, absolute virtual-desktop coordinates

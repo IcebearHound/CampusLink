@@ -23,7 +23,7 @@ internal sealed partial class DesktopStream(DesktopVideoFormats formats=DesktopV
         Action<int,long>? frameSent=null)
     {
         using var clock=new DesktopFrameClock(ct);
-        using var gpu=draw is null ? DesktopDuplication.TryOpen(area) : null;
+        var gpu=draw is null ? DesktopDuplication.TryOpen(area) : null;
         using var encoder=video;
         using var pipeline=formats==DesktopVideoFormats.None ? null : new DesktopVideoPipeline(video,ct);
         pacing.SetCapture(gpu is not null);
@@ -31,7 +31,7 @@ internal sealed partial class DesktopStream(DesktopVideoFormats formats=DesktopV
         var cursor=new byte[5];
         var priorCursor=new byte[5];
         int edge=0,next=1,previousEpoch=0;
-        bool refreshing=false;
+        bool refreshing=false,paused=false;
         long lastChange=Stopwatch.GetTimestamp(),captureAt=0;
         try
         {
@@ -39,7 +39,30 @@ internal sealed partial class DesktopStream(DesktopVideoFormats formats=DesktopV
             while (!ct.IsCancellationRequested)
             {
                 long started=Stopwatch.GetTimestamp();
-                if (!DesktopInputTarget.IsInteractiveDesktop()) throw new IOException("Windows 已锁定或切换到安全桌面，共享已停止。");
+                if (!DesktopInputTarget.IsInteractiveDesktop())
+                {
+                    if (!wire.SupportsRemoteAppWindows)
+                        throw new IOException("Windows 已锁定或切换到安全桌面，共享已停止。");
+                    if (!paused)
+                    {
+                        paused=true;
+                        gpu?.Dispose();
+                        gpu=null;
+                        DesktopProtocol.Send(wire,DesktopMessage.DesktopPaused,id,[1]);
+                    }
+                    clock.Wait(80);
+                    continue;
+                }
+                if (paused)
+                {
+                    gpu=draw is null ? DesktopDuplication.TryOpen(area) : null;
+                    pacing.SetCapture(gpu is not null);
+                    capture?.Refresh();
+                    refreshing=true;
+                    captureAt=0;
+                    paused=false;
+                    DesktopProtocol.Send(wire,DesktopMessage.DesktopPaused,id,[0]);
+                }
                 int epoch=pacing.DisplayEpoch;
                 if ((epoch&1)!=0) { clock.Wait(20); continue; }
                 if (epoch!=previousEpoch)
@@ -86,7 +109,22 @@ internal sealed partial class DesktopStream(DesktopVideoFormats formats=DesktopV
                         long before=Stopwatch.GetTimestamp();
                         DesktopCapture.FrameCost cost;
                         DesktopFrame? update;
-                        if (draw is null) update=capture.Capture(plan.MotionQuality,gpu,plan.Fps>60,out cost,pipeline,plan.Video);
+                        if (draw is null)
+                        {
+                            try { update=capture.Capture(plan.MotionQuality,gpu,plan.Fps>60,out cost,pipeline,plan.Video); }
+                            catch (IOException ex) when (wire.SupportsRemoteAppWindows &&
+                                (!DesktopInputTarget.IsInteractiveDesktop() || ex.InnerException?.HResult==unchecked((int)0x887a0026)))
+                            {
+                                // Desktop duplication can lose access during the switch and report it
+                                // after the user has already returned to the ordinary desktop.
+                                gpu?.Dispose();
+                                gpu=null;
+                                pacing.SetCapture(false);
+                                capture.Refresh();
+                                refreshing=true;
+                                continue;
+                            }
+                        }
                         else
                         {
                             draw(capture);
@@ -137,7 +175,7 @@ internal sealed partial class DesktopStream(DesktopVideoFormats formats=DesktopV
                 }
             }
         }
-        finally { capture?.Dispose(); }
+        finally { capture?.Dispose(); gpu?.Dispose(); }
     }
 }
 

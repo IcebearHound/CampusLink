@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -20,6 +21,8 @@ internal static partial class Program
     private const string AppProbeTitle="CampusLink test · project notes";
     private const string AppProbeOther="CampusLink test · unrelated window";
     private const string AppProbeProtected="CampusLink test · capture protected";
+    private const string AppProbeMinimized="CampusLink test · minimized window";
+    private static readonly Color NoteColor=Color.FromRgb(13,91,82), DialogColor=Color.FromRgb(211,104,30);
 
     private static async Task RemoteAppFixture()
     {
@@ -29,7 +32,7 @@ internal static partial class Program
             Icon=BitmapFrame.Create(new Uri("pack://application:,,,/CampusLink;component/Assets/RemoteDesktop.ico")),
             Content=new Grid
             {
-                Background=new SolidColorBrush(Color.FromRgb(13,91,82)),
+                Background=new SolidColorBrush(NoteColor),
                 Children={new TextBlock { Text="Project notes\nSingle-window capture",FontSize=30,Foreground=Brushes.White,Margin=new(30) }}
             }
         };
@@ -37,18 +40,51 @@ internal static partial class Program
             WindowStartupLocation=WindowStartupLocation.Manual };
         var protectedWindow=new Window { Title=AppProbeProtected,Width=260,Height=120,Left=35,Top=35,
             WindowStartupLocation=WindowStartupLocation.Manual };
+        var minimized=new Window { Title=AppProbeMinimized,Width=360,Height=250,Left=420,Top=160,Background=Brushes.DarkBlue,
+            WindowStartupLocation=WindowStartupLocation.Manual };
         target.Show();
+        minimized.Show();
+        minimized.WindowState=WindowState.Minimized;
         protectedWindow.Show();
         if (!SetWindowDisplayAffinity(new WindowInteropHelper(protectedWindow).Handle,0x11))
             throw new IOException("Could not protect the test window from capture.");
         other.Show(); // Deliberately covers the selected app for the entire capture.
         target.Activate();
         Console.WriteLine(new WindowInteropHelper(target).Handle.ToInt64());
-        if (await Task.Run(Console.ReadLine)=="close selected")
+        Window? dialog=null;
+        while (await Task.Run(Console.ReadLine) is { Length:>0 } command)
         {
-            target.Close();
-            Console.WriteLine("closed");
-            await Task.Run(Console.ReadLine);
+            if (command=="open dialog")
+            {
+                var editor=new TextBox { Margin=new(18),VerticalAlignment=VerticalAlignment.Top };
+                editor.PreviewKeyDown+=(_,e)=>
+                {
+                    if (e.Key==Key.F8 || e.Key==Key.ImeProcessed && e.ImeProcessedKey==Key.F8) Console.WriteLine("physical key");
+                };
+                dialog=new Window
+                {
+                    Title="CampusLink test · owned dialog",Owner=target,ShowInTaskbar=false,Topmost=true,
+                    Width=300,Height=180,WindowStartupLocation=WindowStartupLocation.CenterOwner,
+                    Content=new Grid { Background=new SolidColorBrush(DialogColor),Children={editor} }
+                };
+                dialog.Loaded+=(_,_) =>
+                {
+                    editor.Focus();
+                    Console.WriteLine(new WindowInteropHelper(dialog).Handle.ToInt64());
+                };
+                _=dialog.Dispatcher.InvokeAsync(()=>dialog.ShowDialog());
+            }
+            else if (command=="close dialog")
+            {
+                dialog?.Close();
+                dialog=null;
+                Console.WriteLine("dialog closed");
+            }
+            else if (command=="close selected")
+            {
+                target.Close();
+                Console.WriteLine("closed");
+            }
         }
     }
 
@@ -60,8 +96,8 @@ internal static partial class Program
 
         var catalog=RemoteDesktop.ReadAppCatalog("[{\"Id\":1,\"App\":\"笔记\",\"Title\":\"项目周报\"},{\"Id\":2,\"App\":\"计算器\",\"Title\":\"计算器\"},{\"Id\":3,\"App\":\"照片\",\"Title\":\"设计参考.png\"}]"u8)
             ?? throw new IOException("Could not decode a valid app catalog.");
-        RemoteAppWindows.Entry? picked=null;
-        var picker=new RemoteAppPicker("测试电脑",x=>picked=x,()=>{}) { ShowActivated=false };
+        RemoteAppWindows.Entry[]? picked=null;
+        var picker=new RemoteAppPicker("测试电脑",3,x=>picked=x,()=>{}) { ShowActivated=false };
         picker.Show();
         try
         {
@@ -69,12 +105,24 @@ internal static partial class Program
             if (list.IsVisible || list.Items.Count!=0) throw new IOException("Waiting picker displayed a window title.");
             picker.ShowEntries(catalog);
             if (preview is not null) await SaveWindow(picker,Path.ChangeExtension(preview,".picker.png"));
-            list.SelectedIndex=1;
+            list.SelectedItems.Add(list.Items[0]);
+            list.SelectedItems.Add(list.Items[2]);
             Click(picker,"打开窗口");
-            if (picked!=catalog[1] || list.IsEnabled) throw new IOException("The picker did not open exactly the selected entry.");
+            if (picked is null || !picked.SequenceEqual(new[]{catalog[0],catalog[2]}) || list.IsEnabled)
+                throw new IOException("The picker did not open exactly the selected entries.");
         }
         finally { picker.Close(); }
-        Console.WriteLine("PASS catalog validation, app selection and one-shot open.");
+        var area=new Rect(80,40,1440,900);
+        foreach (int count in Enumerable.Range(2,RemoteAppWindows.OpenLimit-1))
+        {
+            var cells=RemoteDesktop.AppTiles(area,count);
+            if (cells.Length!=count || Math.Abs(cells.Sum(t=>t.Width*t.Height)-area.Width*area.Height)>1 ||
+                cells.Any(t=>!area.Contains(t)) ||
+                cells.Where((left,i)=>cells.Skip(i+1).Any(right=>
+                    Rect.Intersect(left,right) is { Width:>0.001,Height:>0.001 })).Any())
+                throw new IOException("Remote app tiles overlapped or did not fill the work area.");
+        }
+        Console.WriteLine("PASS catalog validation, multi-selection and proportional tiling.");
     }
 
 
@@ -99,8 +147,8 @@ internal static partial class Program
             hostRtc.RemoteDescription(await localRtc.LocalDescriptionAsync(true,token),true);
             localRtc.RemoteDescription(await hostRtc.LocalDescriptionAsync(false,token),false);
             await Task.WhenAll(localFiles.AttachAsync(localRtc,token),hostFiles.AttachAsync(hostRtc,token));
-            if (localFiles.Desktop?.SupportsRemoteApp!=true || hostFiles.Desktop?.SupportsRemoteApp!=true)
-                throw new IOException("Single-window capability was not negotiated.");
+            if (localFiles.Desktop?.SupportsRemoteAppWindows!=true || hostFiles.Desktop?.SupportsRemoteAppWindows!=true)
+                throw new IOException("Multi-window capability was not negotiated.");
 
             var notices=new System.Collections.Generic.List<string>();
             using var requester=new RemoteDesktop(localMain,m=>{ notices.Add(m); Console.WriteLine("viewer: "+m); });
@@ -115,17 +163,27 @@ internal static partial class Program
             var list=Elements<ListBox>(picker).Single();
             if (list.IsVisible || list.Items.Count!=0 || requester.Viewer is not null)
                 throw new IOException("A peer received window metadata before host approval.");
+            bool canControl=DesktopInputTarget.CanControl;
+            if (canControl) Elements<CheckBox>(approval).Single().IsChecked=true;
             Click(approval,"允许选择窗口");
             await Until(()=>list.IsVisible);
             var items=list.Items.Cast<ListBoxItem>().ToArray();
             if (!items.Any(i=>(i.Tag as RemoteAppWindows.Entry)?.Title==AppProbeOther) ||
+                !items.Any(i=>(i.Tag as RemoteAppWindows.Entry)?.Title==AppProbeMinimized) ||
                 items.Any(i=>(i.Tag as RemoteAppWindows.Entry)?.Title==AppProbeProtected))
                 throw new IOException("The list did not filter protected or non-shareable windows.");
-            list.SelectedItem=items.Single(i=>(i.Tag as RemoteAppWindows.Entry)?.Title==AppProbeTitle);
+            list.SelectedItems.Add(items.Single(i=>(i.Tag as RemoteAppWindows.Entry)?.Title==AppProbeTitle));
+            list.SelectedItems.Add(items.Single(i=>(i.Tag as RemoteAppWindows.Entry)?.Title==AppProbeMinimized));
             if (preview is not null) await RemoteAppUi(preview);
             Click(picker,"打开窗口");
-            await Until(()=>requester.Viewer is { } viewer && Elements<Image>(viewer).Any(i=>i.Source is WriteableBitmap));
-            var remote=requester.Viewer!;
+            await Until(()=>WindowsWithFrame(AppProbeTitle).Any() && WindowsWithFrame(AppProbeMinimized).Any());
+            var remote=WindowsWithFrame(AppProbeTitle).Single();
+            var second=WindowsWithFrame(AppProbeMinimized).Single();
+            if (Rect.Intersect(new(remote.Left,remote.Top,remote.Width,remote.Height),
+                new(second.Left,second.Top,second.Width,second.Height)) is { Width:>1,Height:>1 })
+                throw new IOException("The selected windows were not tiled without overlap.");
+            second.Close();
+            await Until(()=>requester.Viewer==remote);
             var image=Elements<Image>(remote).Single(i=>i.Source is WriteableBitmap);
             if (picker.IsVisible || remote.Title!=AppProbeTitle+" · 远程应用" || !remote.ShowInTaskbar ||
                 remote.WindowStyle!=WindowStyle.SingleBorderWindow || remote.ResizeMode!=ResizeMode.CanResize ||
@@ -155,6 +213,41 @@ internal static partial class Program
             SendMessage(hwnd,0x0112,0xf120,0); // SC_RESTORE
             if (remote.WindowState!=WindowState.Normal) throw new IOException("The remote app cannot restore.");
 
+            await fixture.StandardInput.WriteLineAsync("open dialog");
+            if (!long.TryParse(await fixture.StandardOutput.ReadLineAsync(token),out long dialog))
+                throw new IOException("Could not open the fixture dialog.");
+            await Until(()=>HasSampleColor(image,DialogColor));
+            if (canControl)
+            {
+                if (!remote.CanForwardInput) throw new IOException("Host approval did not enable app keyboard and mouse.");
+                var shellId=ReadShellAppId(new WindowInteropHelper(remote).Handle)!;
+                var appId=Guid.ParseExact(shellId["CampusLink.RemoteApp.".Length..],"N");
+                DesktopProtocol.Send(localFiles.Desktop,DesktopMessage.AppFocus,appId);
+                bool haveCursor=ReadGroupProbeCursor(out var cursor);
+                try
+                {
+                    DesktopProtocol.Send(localFiles.Desktop,DesktopMessage.Input,appId,
+                        new DesktopInput(DesktopInputKind.MouseDown,32768,16384,1).Encode());
+                    DesktopProtocol.Send(localFiles.Desktop,DesktopMessage.Input,appId,
+                        new DesktopInput(DesktopInputKind.MouseUp,32768,16384,1).Encode());
+                    await Task.Delay(150,token);
+                    if (RemoteAppWindows.Foreground==(nint)dialog)
+                    {
+                        DesktopProtocol.Send(localFiles.Desktop,DesktopMessage.Input,appId,new DesktopInput(DesktopInputKind.KeyDown,Detail:0x77).Encode());
+                        DesktopProtocol.Send(localFiles.Desktop,DesktopMessage.Input,appId,new DesktopInput(DesktopInputKind.KeyUp,Detail:0x77).Encode());
+                        if (await fixture.StandardOutput.ReadLineAsync(token)!="physical key")
+                            throw new IOException("The host dialog did not receive the forwarded physical key.");
+                        Console.WriteLine("PASS physical keyboard input reaches the host's focused editor through the app stream.");
+                    }
+                    else Console.WriteLine("SKIP physical keyboard injection: Windows did not foreground the fixture dialog.");
+                }
+                finally { if (haveCursor) SetGroupProbeCursor(cursor.X,cursor.Y); }
+            }
+            await fixture.StandardInput.WriteLineAsync("close dialog");
+            if (await fixture.StandardOutput.ReadLineAsync(token)!="dialog closed") throw new IOException("Could not close the fixture dialog.");
+            await Until(()=>HasSampleColor(image,NoteColor));
+            Console.WriteLine("PASS an owned dialog replaces the app frame and closing it restores the selected app.");
+
             int oldWidth=((BitmapSource)image.Source).PixelWidth;
             if (!SetWindowPos(target,0,0,0,oldWidth-80,300,0x16)) throw new IOException("Cannot resize target fixture.");
             await Until(()=>((BitmapSource)image.Source).PixelWidth<oldWidth-35);
@@ -183,6 +276,26 @@ internal static partial class Program
             if (report.IsVisible || requester.LastReport is null || localFiles.Peer is null)
                 throw new IOException("Closing the report must keep the report available and file transfer connected.");
             Console.WriteLine("PASS closing the selected app ends sharing instead of switching targets.");
+
+            requester.Request(peer);
+            var desktopApproval=await WaitWindow("远程协助请求",token);
+            Click(desktopApproval,"开始共享");
+            var desktop=requester.Viewer ?? throw new IOException("No desktop viewer.");
+            await Until(()=>Elements<Image>(desktop).Any(i=>i.Source is WriteableBitmap));
+            var more=Elements<Button>(desktop).Single(button=>Equals(button.Content,"⋯"));
+            var openApps=more.ContextMenu.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,"打开远程应用…"));
+            openApps.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            var embeddedPicker=await WaitWindow("远程应用",token);
+            var embeddedList=Elements<ListBox>(embeddedPicker).Single();
+            await Until(()=>embeddedList.IsVisible);
+            embeddedList.SelectedItem=embeddedList.Items.Cast<ListBoxItem>()
+                .Single(item=>(item.Tag as RemoteAppWindows.Entry)?.Title==AppProbeMinimized);
+            Click(embeddedPicker,"打开窗口");
+            await Until(()=>WindowsWithFrame(AppProbeMinimized).Any());
+            WindowsWithFrame(AppProbeMinimized).Single().Close();
+            if (requester.Viewer!=desktop || !desktop.IsVisible || requester.Viewer.CanForwardInput)
+                throw new IOException("Opening or closing an app ended the parent desktop or widened its permissions.");
+            Console.WriteLine("PASS opening and closing an app from a view-only desktop leaves the desktop connected.");
         }
         finally
         {
@@ -200,15 +313,23 @@ internal static partial class Program
         {
             while (!condition()) await Task.Delay(15,token);
         }
+        static System.Collections.Generic.IEnumerable<DesktopViewer> WindowsWithFrame(string title) =>
+            Application.Current.Windows.OfType<DesktopViewer>().Where(viewer=>viewer.Title==title+" · 远程应用" &&
+                Elements<Image>(viewer).Any(image=>image.Source is WriteableBitmap));
     }
 
     private static void CheckPixels(Image image)
     {
+        if (!HasSampleColor(image,NoteColor))
+            throw new IOException("Shared pixels include the overlapping unrelated window or wrong target.");
+    }
+
+    private static bool HasSampleColor(Image image,Color color)
+    {
         var bitmap=(BitmapSource)image.Source;
         var pixel=new byte[4];
-        bitmap.CopyPixels(new Int32Rect(bitmap.PixelWidth/2,bitmap.PixelHeight*2/3,1,1),pixel,4,0);
-        if (Math.Abs(pixel[0]-82)>10 || Math.Abs(pixel[1]-91)>10 || Math.Abs(pixel[2]-13)>10)
-            throw new IOException($"Shared pixels include the overlapping unrelated window or wrong target: RGB {pixel[2]},{pixel[1]},{pixel[0]}.");
+        bitmap.CopyPixels(new Int32Rect(bitmap.PixelWidth*5/6,bitmap.PixelHeight*5/6,1,1),pixel,4,0);
+        return Math.Abs(pixel[0]-color.B)<=10 && Math.Abs(pixel[1]-color.G)<=10 && Math.Abs(pixel[2]-color.R)<=10;
     }
 
     private static byte[] ImageBits(BitmapSource image)

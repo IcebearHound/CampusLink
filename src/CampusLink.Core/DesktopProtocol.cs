@@ -4,7 +4,7 @@ using System.IO.Compression;
 
 namespace CampusLink.Core;
 
-public enum DesktopMessage : byte { Request = 1, Accept, Decline, End, Pulse, Frame, Pixels, Presented, Input, Cursor, InputText, Probe, ProbeReply, Features, WorkspaceList, WorkspaceEntries, WorkspaceGet, VideoFallback, RequestReceived, ViewerDisplay, StreamRequest, StreamReady, StreamPaired, StreamPin, AppRequest, AppCatalog, AppPick, AppStarted, AppPaused, AppUnavailable, StreamMetrics, StreamSourceSize, LinkCheck, LinkCheckReply }
+public enum DesktopMessage : byte { Request = 1, Accept, Decline, End, Pulse, Frame, Pixels, Presented, Input, Cursor, InputText, Probe, ProbeReply, Features, WorkspaceList, WorkspaceEntries, WorkspaceGet, VideoFallback, RequestReceived, ViewerDisplay, StreamRequest, StreamReady, StreamPaired, StreamPin, AppRequest, AppCatalog, AppPick, AppStarted, AppPaused, AppUnavailable, StreamMetrics, StreamSourceSize, LinkCheck, LinkCheckReply, AppListRequest, AppFocus, DesktopPaused }
 public enum DesktopPixels : byte { Jpeg, LosslessBgr32, H264, Av1, Hevc, Scroll }
 
 [Flags]
@@ -68,7 +68,7 @@ public static class DesktopProtocol
     {
         kind = 0;
         session = default;
-        if (packet.Length < HeaderSize || packet[0] is < (byte)DesktopMessage.Request or > (byte)DesktopMessage.LinkCheckReply) return false;
+        if (packet.Length < HeaderSize || packet[0] is < (byte)DesktopMessage.Request or > (byte)DesktopMessage.DesktopPaused) return false;
         kind = (DesktopMessage)packet[0];
         session = new Guid(packet.Slice(1,16));
         return session != Guid.Empty;
@@ -130,13 +130,11 @@ public sealed record DesktopFrame(int Sequence, DesktopRegion Region, byte[] Ima
         BinaryPrimitives.WriteUInt16LittleEndian(header[14..], (ushort)Region.Y);
         BinaryPrimitives.WriteUInt16LittleEndian(header[16..], (ushort)Region.RegionWidth);
         BinaryPrimitives.WriteUInt16LittleEndian(header[18..], (ushort)Region.RegionHeight);
-        wire.WaitForFrameSpace(DesktopProtocol.HeaderSize+header.Length,ct);
-        DesktopProtocol.Send(wire, DesktopMessage.Frame, session, header);
+        wire.SendFramePacket(DesktopMessage.Frame,session,header,ct);
         for (int offset = 0; offset < Image.Length;)
         {
             int size = Math.Min(DesktopTransport.MessageLimit - DesktopProtocol.HeaderSize, Image.Length - offset);
-            wire.WaitForFrameSpace(DesktopProtocol.HeaderSize+size,ct);
-            DesktopProtocol.Send(wire, DesktopMessage.Pixels, session, Image.AsSpan(offset, size));
+            wire.SendFramePacket(DesktopMessage.Pixels,session,Image.AsSpan(offset,size),ct);
             offset += size;
         }
     }

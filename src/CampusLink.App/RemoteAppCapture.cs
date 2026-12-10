@@ -17,6 +17,7 @@ internal sealed class RemoteAppCapture : IDisposable
     private static readonly Guid ItemInterop=new("3628E81B-3CAC-4C60-B7F4-23CE0E0C3356");
     private static readonly Guid ItemInterface=new("79C3F95B-31F7-4EC2-A464-632EF5D30760");
     private static readonly Guid DxgiAccess=new("A9B3D012-3DF2-4EE3-B8D1-8695F457D3C1");
+    private static readonly Guid Session6=new("D7419236-BE20-5E9F-BCD6-C4E98FD6AFDC");
     private readonly RemoteAppWindows.Target target;
     private readonly GraphicsCaptureItem item;
     private readonly ID3D11Device device;
@@ -27,13 +28,15 @@ internal sealed class RemoteAppCapture : IDisposable
     private ID3D11Texture2D? staging;
     private SizeInt32 poolSize;
     private int closed;
+    private readonly bool secondaryWindows;
 
     internal static bool Supported => OperatingSystem.IsWindowsVersionAtLeast(10,0,19041) && GraphicsCaptureSession.IsSupported();
 
-    internal RemoteAppCapture(RemoteAppWindows.Target target)
+    internal RemoteAppCapture(RemoteAppWindows.Target target,bool secondaryWindows=false)
     {
         if (!Supported || !target.Available) throw new IOException("当前应用窗口无法共享。");
         this.target=target;
+        this.secondaryWindows=secondaryWindows;
         item=CreateWindowItem(target.Handle);
         D3D11.D3D11CreateDevice(null,DriverType.Hardware,DeviceCreationFlags.BgraSupport,[FeatureLevel.Level_11_0],out device,out context).CheckError();
         try
@@ -52,8 +55,6 @@ internal sealed class RemoteAppCapture : IDisposable
     internal bool Closed => Volatile.Read(ref closed)!=0 || !target.Exists;
     internal bool Available => target.Available;
 
-    internal void ResetFrames() => StartCapture(item.Size);
-
     private void StartCapture(SizeInt32 size)
     {
         if (size.Width is <1 or >16384 || size.Height is <1 or >16384)
@@ -65,7 +66,22 @@ internal sealed class RemoteAppCapture : IDisposable
         pool=Direct3D11CaptureFramePool.CreateFreeThreaded(graphics!,DirectXPixelFormat.B8G8R8A8UIntNormalized,2,poolSize);
         session=pool.CreateCaptureSession(item);
         if (OperatingSystem.IsWindowsVersionAtLeast(10,0,19041)) session.IsCursorCaptureEnabled=false;
+        if (secondaryWindows) IncludeSecondaryWindows(session);
         session.StartCapture();
+    }
+
+    // IGraphicsCaptureSession6 is available on Windows 11 24H2 and later. Query
+    // the optional interface so older Windows builds can still capture the main item.
+    private static unsafe void IncludeSecondaryWindows(GraphicsCaptureSession session)
+    {
+        using var reference=MarshalInspectable<GraphicsCaptureSession>.CreateMarshaler(session);
+        if (Marshal.QueryInterface(reference!.ThisPtr,in Session6,out nint pointer)!=0) return;
+        try
+        {
+            var set=(delegate* unmanaged[Stdcall]<nint,byte,int>)(*(nint**)pointer)[7];
+            _=set(pointer,1);
+        }
+        finally { Marshal.Release(pointer); }
     }
 
     private void StopCapture()

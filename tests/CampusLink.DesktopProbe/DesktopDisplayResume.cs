@@ -77,6 +77,14 @@ internal static partial class Program
                 }
                 void SendText()=>send.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
 
+                DesktopProtocol.Send(host,DesktopMessage.DesktopPaused,id,[1]);
+                while (viewer.CanForwardInput) await Task.Delay(15,ct);
+                if (!Elements<TextBlock>(viewer).Any(text=>text.IsVisible && text.Text==DesktopViewer.SecureDesktopText))
+                    throw new IOException("The viewer did not explain a protected host desktop.");
+                DesktopProtocol.Send(host,DesktopMessage.DesktopPaused,id,[0]);
+                while (!viewer.CanForwardInput) await Task.Delay(15,ct);
+                if (remote.Viewer!=viewer) throw new IOException("A protected host desktop replaced the active viewer.");
+
                 NotifyDisplayPower(viewer,2); // dim is not off
                 OpenText("正常");
                 SendText();

@@ -1,4 +1,6 @@
 using System.Windows.Automation;
+using System.Windows.Interop;
+using System.Windows.Media;
 using CampusLink.UI;
 
 namespace CampusLink.App;
@@ -8,9 +10,13 @@ internal sealed class RemoteAppPicker : Window
     private readonly TextBlock status;
     private readonly ListBox list;
     private readonly Button open=new() { Content="打开窗口",IsDefault=true,IsEnabled=false,Margin=new(8,0,0,0) };
+    private readonly int limit;
+    private readonly bool restore;
 
-    internal RemoteAppPicker(string peer,Action<RemoteAppWindows.Entry> pick,Action cancel)
+    internal RemoteAppPicker(string peer,int limit,Action<RemoteAppWindows.Entry[]> pick,Action cancel,bool restore=true)
     {
+        this.limit=limit;
+        this.restore=restore;
         Title="远程应用";
         Width=Math.Min(480,SystemParameters.WorkArea.Width);
         WindowStartupLocation=WindowStartupLocation.CenterScreen;
@@ -29,14 +35,15 @@ internal sealed class RemoteAppPicker : Window
         body.Children.Add(status);
 
         list=new ListBox { MaxHeight=Math.Max(115,Math.Min(340,SystemParameters.WorkArea.Height-260)),
-            Visibility=Visibility.Collapsed,BorderThickness=new(0),Padding=new(0),Background=System.Windows.Media.Brushes.Transparent };
+            SelectionMode=limit>1 ? SelectionMode.Multiple : SelectionMode.Single,
+            Visibility=Visibility.Collapsed,BorderThickness=new(0),Padding=new(0),Background=Brushes.Transparent };
         list.SetResourceReference(Control.ForegroundProperty,"Ink");
         ScrollViewer.SetHorizontalScrollBarVisibility(list,ScrollBarVisibility.Disabled);
         AutomationProperties.SetName(list,"可共享的应用窗口");
-        list.SelectionChanged+=(_,_)=>open.IsEnabled=list.SelectedItem is ListBoxItem;
+        list.SelectionChanged+=(_,_)=>open.IsEnabled=list.SelectedItems.Count>0;
         list.MouseDoubleClick+=(_,e)=>
         {
-            if (e.OriginalSource is DependencyObject child && ItemsControl.ContainerFromElement(list,child) is ListBoxItem)
+            if (limit==1 && e.OriginalSource is DependencyObject child && ItemsControl.ContainerFromElement(list,child) is ListBoxItem)
                 Pick();
         };
         body.Children.Add(list);
@@ -54,36 +61,57 @@ internal sealed class RemoteAppPicker : Window
 
         void Pick()
         {
-            if (!open.IsEnabled || list.SelectedItem is not ListBoxItem { Tag: RemoteAppWindows.Entry entry }) return;
+            if (!open.IsEnabled) return;
+            var entries=list.SelectedItems.Cast<ListBoxItem>().Select(item=>(RemoteAppWindows.Entry)item.Tag).ToArray();
+            if (entries.Length>this.limit)
+            {
+                SetStatus($"本次最多打开 {this.limit} 个窗口，请减少选择。");
+                return;
+            }
             open.IsEnabled=false;
             list.IsEnabled=false;
             SetStatus("正在打开远程窗口…");
-            pick(entry);
+            pick(entries);
         }
     }
 
     internal void SetStatus(string value) => status.Text=value;
 
+    internal Rect WorkArea
+    {
+        get
+        {
+            if (PresentationSource.FromVisual(this) is not HwndSource { CompositionTarget:{ } target } source)
+                return SystemParameters.WorkArea;
+            var area=System.Windows.Forms.Screen.FromHandle(source.Handle).WorkingArea;
+            var transform=target.TransformFromDevice;
+            return new(transform.Transform(new Point(area.Left,area.Top)),transform.Transform(new Point(area.Right,area.Bottom)));
+        }
+    }
+
     internal void ShowEntries(RemoteAppWindows.Entry[] entries)
     {
-        SetStatus("选择一个窗口。仅观看，不共享桌面或其他窗口。");
+        SetStatus(entries.Length==0 ? "当前没有其他可共享窗口。" : limit>1
+            ? $"点选一个或多个窗口（最多 {limit} 个）。键鼠功能取决于对方的授权。"
+            : "请选择要打开的窗口。");
         foreach (var entry in entries)
         {
             var title=new TextBlock { Text=entry.Title,TextTrimming=TextTrimming.CharacterEllipsis,FontWeight=FontWeights.SemiBold };
-            var name=new TextBlock { Text=entry.App,TextTrimming=TextTrimming.CharacterEllipsis };
+            string detail=entry.Minimized ? entry.App+(restore ? " · 已最小化" : " · 请先在目标电脑还原") : entry.App;
+            var name=new TextBlock { Text=detail,TextTrimming=TextTrimming.CharacterEllipsis };
             name.SetResourceReference(StyleProperty,"Low");
             var tile=new Border { Width=30,Height=30,Margin=new(0,0,10,0),VerticalAlignment=VerticalAlignment.Center,
                 Child=new Glyph { Kind="window",Width=16,Height=16 } };
             tile.SetResourceReference(StyleProperty,"IconTile");
             DockPanel.SetDock(tile,Dock.Left);
             var row=new DockPanel { Children={tile,new StackPanel { Children={title,name} }} };
-            var item=new ListBoxItem { Content=row,Tag=entry,ToolTip=entry.Title };
+            var item=new ListBoxItem { Content=row,Tag=entry,ToolTip=entry.Title,IsEnabled=restore || !entry.Minimized };
             item.SetResourceReference(StyleProperty,"DeviceChoiceItem");
-            AutomationProperties.SetName(item,entry.Title+" · "+entry.App);
+            AutomationProperties.SetName(item,entry.Title+" · "+detail);
             list.Items.Add(item);
         }
         list.Visibility=Visibility.Visible;
-        list.SelectedIndex=0;
+        if (limit==1 && entries.Length>0) list.SelectedIndex=0;
         list.Focus();
     }
 }

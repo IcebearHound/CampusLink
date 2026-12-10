@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Buffers.Binary;
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Windows.Automation;
@@ -34,7 +35,7 @@ internal sealed partial class RemoteDesktop : IDisposable
 
     internal enum Mode { Screen, Streaming, App }
     private enum Phase { Requesting, Approval, AppPicking, AppOpening, Viewing, Hosting }
-    private sealed class Session(Peer peer, Guid id, Phase phase, long started,Mode mode=Mode.Screen)
+    private sealed class Session(Peer peer, Guid id, Phase phase, long started,Mode mode=Mode.Screen,Session? parent=null)
     {
         public readonly Peer Peer = peer;
         public readonly Guid Id = id;
@@ -43,6 +44,8 @@ internal sealed partial class RemoteDesktop : IDisposable
         public readonly Mode SessionMode=mode;
         public bool Streaming => SessionMode==Mode.Streaming;
         public bool App => SessionMode==Mode.App;
+        public readonly Session? Parent=parent;
+        public bool AppGroup => App && Parent is null && Peer.Wire.SupportsRemoteAppWindows;
         public ManagedDesktopHost? StreamHost;
         public ManagedDesktopProcess? StreamProcess;
         public MoonlightViewer? StreamViewer;
@@ -58,6 +61,13 @@ internal sealed partial class RemoteDesktop : IDisposable
         public RemoteAppWindows.Target[]? AppTargets;
         public RemoteAppWindows.Entry? AppChoice;
         public RemoteAppPicker? AppPicker;
+        public Guid AppCatalogId;
+        public List<RemoteAppWindows.Entry>? AppEntries;
+        public long AppPickerStarted;
+        public Rect AppWorkArea;
+        public System.Drawing.Rectangle? SharedArea;
+        public RemoteAppWindows.Target? AppTarget;
+        public volatile Session? ActiveApp;
         public Window? Window;
         public DesktopViewer? Viewer;
         public DesktopInputTarget? Input;
@@ -73,6 +83,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         public DesktopVideoFormats VideoRejected;
         public HwndSource? Source;
         public bool Hotkey, Control;
+        public bool DesktopPaused;
         public string? VerifiedKey, AutomaticMailbox;
         public long LastWorkspaceRequest;
         public DesktopLinkMonitor? Link;
@@ -90,8 +101,11 @@ internal sealed partial class RemoteDesktop : IDisposable
     internal DesktopTrustedDevices? Trusted { get; }
     internal event Action<Peer,bool>? ClipboardSessionChanged;
     private volatile Session? session;
+    private readonly ConcurrentDictionary<Guid,Session> appWindows=new();
     private (Peer Peer,long At,Mode Mode,RemoteStreamPreset? Preset)? pendingRepair;
-    internal DesktopViewer? Viewer => session?.Viewer;
+    internal DesktopViewer? Viewer => session?.Viewer ?? appWindows.Values.FirstOrDefault(s=>s.Viewer is not null)?.Viewer;
+    private bool IsCurrent(Session s) => s.Parent is null ? session==s :
+        session==s.Parent && appWindows.TryGetValue(s.Id,out var current) && current==s;
     private bool disposed;
     private static readonly TimeSpan ConsentTime = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan DeliveryTime = TimeSpan.FromSeconds(8);
@@ -136,7 +150,15 @@ internal sealed partial class RemoteDesktop : IDisposable
         if (app && !peer.Wire.SupportsRemoteApp) { notify("对方的 Windows 版 CampusLink 不支持远程应用。"); return; }
         if (session is { } current && !EndIfExpired(current))
         {
+            if (app && current.Peer==peer && current.Peer.Wire.SupportsRemoteAppWindows &&
+                !current.App && current.Phase==Phase.Viewing)
+            {
+                OpenAppPicker(current);
+                return;
+            }
             if (current.StreamViewer is { } stream) stream.ActivateStream();
+            else if (current.AppGroup && Viewer is { } appViewer)
+            { if (appViewer.WindowState==WindowState.Minimized) appViewer.WindowState=WindowState.Normal; appViewer.Activate(); }
             else if (current.Window is { } window) { if (window.WindowState == WindowState.Minimized) window.WindowState=WindowState.Normal; window.Activate(); }
             notify("请先结束当前的远程桌面会话。");
             return;
@@ -162,16 +184,14 @@ internal sealed partial class RemoteDesktop : IDisposable
         }
         if (app)
         {
-            var picker=s.AppPicker=new RemoteAppPicker(peer.Name,entry=>PickApp(s,entry),()=>End(s));
-            s.Window=picker;
-            picker.Closed+=(_,_)=> { if (s.Window==picker) End(s,close:false); };
-            picker.Show();
+            OpenAppPicker(s);
             _=Watch(s);
             _=BeginRequest(s);
             return;
         }
         var viewer=new DesktopViewer(peer.Name,input=>SendInput(s,input),text=>SendText(s,text),()=>End(s),
-            folder=>RequestWorkspace(s,folder),path=>RequestFile(s,path),enabled=>SetClipboard(s,enabled));
+            folder=>RequestWorkspace(s,folder),path=>RequestFile(s,path),enabled=>SetClipboard(s,enabled),
+            openApps:peer.Wire.SupportsRemoteAppWindows ? ()=>OpenAppPicker(s) : null);
         s.Window=s.Viewer=viewer;
         viewer.DisplayPowerChanged+=awake=>
         {
@@ -222,10 +242,14 @@ internal sealed partial class RemoteDesktop : IDisposable
             using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
             while (await timer.WaitForNextTickAsync(ct))
             {
-                if (session!=s || EndIfExpired(s)) return;
+                if (!IsCurrent(s) || EndIfExpired(s)) return;
+                if (s.AppPicker is not null && !s.App && clock.GetElapsedTime(s.AppPickerStarted)>TimeSpan.FromMinutes(1))
+                { CloseAppPicker(s); notify("选择远程应用已超时。"); }
                 if (s.Streaming && s.StreamHost is { Running:false })
                 { End(s,"串流主机已退出，远程桌面已结束。"); return; }
                 if (s.Phase is not (Phase.Viewing or Phase.Hosting)) continue;
+                if (s.Parent is null && s.Phase==Phase.Hosting && s.Streaming)
+                    UpdateStreamDesktopPause(s);
                 int queued=s.Peer.Wire.BufferedBytes;
                 const int pauseAt=384*1024;
                 if (queued<pauseAt && !Send(s,DesktopMessage.Pulse)) return;
@@ -281,7 +305,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         else if (clock.GetElapsedTime(Interlocked.Read(ref s.LastHeard))>SilenceTime)
         {
             // Do not send the next request behind the old stream's queued pixels.
-            s.Peer.NeedsFreshChannel=s.Peer.CanRepair;
+            if (s.Parent is null) s.Peer.NeedsFreshChannel=s.Peer.CanRepair;
             End(s,"远程桌面连接超时（超过 6 秒未收到对方响应），已结束。");
         }
         else return false;
@@ -358,7 +382,8 @@ internal sealed partial class RemoteDesktop : IDisposable
                     }
                     continue;
                 }
-                if (s is null || s.Peer!=peer || s.Id!=id) continue;
+                if (s?.Id!=id && !appWindows.TryGetValue(id,out s)) continue;
+                if (s is null || s.Peer!=peer) continue;
                 try
                 {
                     if (kind==DesktopMessage.Pulse)
@@ -404,7 +429,7 @@ internal sealed partial class RemoteDesktop : IDisposable
                         if (s.Phase!=Phase.Hosting || !s.Control || DesktopText.Read(body.Span) is not { } text) continue;
                         await main.Dispatcher.InvokeAsync(() =>
                         {
-                            if (CanApplyInput(s)) s.Input?.TypeText(text);
+                            if (!s.App && CanApplyInput(s)) s.Input?.TypeText(text);
                         },DispatcherPriority.Input);
                     }
                     else await main.Dispatcher.InvokeAsync(()=>Signal(s,kind,body),DispatcherPriority.Input);
@@ -432,7 +457,7 @@ internal sealed partial class RemoteDesktop : IDisposable
 
     private async Task Display(Session s, DesktopFrame frame)
     {
-        s.Metrics?.NativeFrame(frame,sent:false);
+        (s.Metrics ?? (s.Parent?.AppGroup==true ? s.Parent.Metrics : null))?.NativeFrame(frame,sent:false);
         if (frame.Format==DesktopPixels.Scroll)
         {
             if (!s.Peer.Wire.LocalScroll) throw new IOException("对方发送了未经协商的滚动区域。");
@@ -448,7 +473,7 @@ internal sealed partial class RemoteDesktop : IDisposable
             var video=DesktopVideoEncoder.Flag(frame.Format);
             if (video!=DesktopVideoFormats.None)
             {
-                if ((s.Peer.Wire.LocalVideo&video)==0) throw new IOException("对方发送了未经协商的视频格式。");
+                if (s.App || (s.Peer.Wire.LocalVideo&video)==0) throw new IOException("对方发送了未经协商的视频格式。");
                 s.VideoBounds.Check(frame);
                 if (s.LastVideoFormat!=frame.Format || s.LastVideoRegion!=region)
                 {
@@ -491,9 +516,9 @@ internal sealed partial class RemoteDesktop : IDisposable
         Interlocked.Exchange(ref s.LastHeard,clock.GetTimestamp());
         bool drawn=await main.Dispatcher.InvokeAsync(() =>
         {
-            if (session!=s || s.Peer.Wire.Closed.IsCancellationRequested || s.Viewer is null) return false;
+            if (!IsCurrent(s) || s.Peer.Wire.Closed.IsCancellationRequested || s.Viewer is null) return false;
             paint(s.Viewer);
-            s.Metrics?.Presented();
+            (s.Metrics ?? (s.Parent?.AppGroup==true ? s.Parent.Metrics : null))?.Presented();
             return true;
         },DispatcherPriority.Input);
         if (drawn) DesktopPresentation.Acknowledge(s.Peer.Wire,s.Id,sequence);
@@ -501,20 +526,38 @@ internal sealed partial class RemoteDesktop : IDisposable
 
     private void ApplyInput(Session s,DesktopInput input)
     {
-        if (CanApplyInput(s)) s.Input?.Apply(input);
+        if (!IsCurrent(s) || input.Kind==DesktopInputKind.ReleaseAll) { s.Input?.Release(); return; }
+        if (!CanApplyInput(s)) return;
+        if (s.Parent is { } parent)
+        {
+            if (parent.ActiveApp==s && s.Stream?.AppSurface is { } surface && surface.Target.OnScreen(s.SharedArea))
+                s.Input?.Apply(input,surface.Target,surface.Size);
+            else s.Input?.Release();
+        }
+        else
+        {
+            if (input.Kind is DesktopInputKind.KeyDown or DesktopInputKind.MouseDown)
+            {
+                s.ActiveApp?.Input?.Release();
+                s.ActiveApp=null;
+            }
+            s.Input?.Apply(input);
+        }
     }
 
     private bool CanApplyInput(Session s)
     {
-        if (session!=s || s.Phase!=Phase.Hosting || !s.Control || s.Peer.Wire.Closed.IsCancellationRequested) return false;
+        if (!IsCurrent(s) || s.Phase!=Phase.Hosting || !s.Control || s.Peer.Wire.Closed.IsCancellationRequested) return false;
         if (DesktopInputTarget.IsInteractiveDesktop()) return s.Stream?.ViewerAwake==true;
+        s.Input?.Release();
+        if (s.Peer.Wire.SupportsRemoteAppWindows) return false;
         End(s,"Windows 已锁定或切换到安全桌面，共享已停止。");
         return false;
     }
 
     private void Signal(Session s, DesktopMessage kind, ReadOnlyMemory<byte> body)
     {
-        if (session!=s) return;
+        if (!IsCurrent(s)) return;
         if (kind==DesktopMessage.RequestReceived && s.Phase==Phase.Requesting && !s.RequestReceived &&
             s.Peer.Wire.SupportsRequestReceipt && body.IsEmpty)
         {
@@ -540,7 +583,10 @@ internal sealed partial class RemoteDesktop : IDisposable
             s.Stream?.SetViewerAwake(awake);
             if (!awake) s.Input?.Release();
         }
-        else if (s.App ? AppSignal(s,kind,body) : FeatureSignal(s,kind,body)) return;
+        else if (kind==DesktopMessage.DesktopPaused && s.Peer.Wire.SupportsRemoteAppWindows && !s.App &&
+            s.Phase==Phase.Viewing && body.Length==1 && body.Span[0]<=1)
+            s.Viewer?.DesktopPaused(body.Span[0]==1);
+        else if (AppSignal(s,kind,body) || !s.App && FeatureSignal(s,kind,body)) return;
         else if (kind==DesktopMessage.Decline && s.Phase==Phase.Requesting)
         {
             if (body.IsEmpty)
@@ -553,7 +599,7 @@ internal sealed partial class RemoteDesktop : IDisposable
 
     private void ProbeSignal(Session s,DesktopMessage kind,ReadOnlyMemory<byte> body)
     {
-        if (session!=s) return;
+        if (!IsCurrent(s)) return;
         if (kind==DesktopMessage.Probe && (s.Phase==Phase.Hosting || s.Phase==Phase.Viewing && s.Metrics is not null))
         {
             Span<byte> reply=stackalloc byte[sizeof(long)+sizeof(int)];
@@ -598,6 +644,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         var window = requests.Create("远程协助请求",out var body,444);
         s.Window = window;
         Caption(body,"「"+peer.Name+"」想查看你的屏幕。只同意你信任的设备，开始前先关闭敏感内容。");
+        if (peer.Wire.SupportsRemoteAppWindows) Caption(body,"对方也可从共享屏幕中选取应用窗口单独查看。");
         var picker=new ComboBox { Margin=new(0,12,0,10) };
         AutomationProperties.SetName(picker,"要共享的显示器");
         for (int i=0;i<monitors.Length;i++)
@@ -648,6 +695,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         if (!ShowSharingStatus(s,allow ? monitor.Bounds : null,clipboard,"正在共享屏幕")) return;
 
         s.Control=allow;
+        s.SharedArea=monitor.Bounds;
         Interlocked.Exchange(ref s.LastHeard,clock.GetTimestamp());
         s.Phase=Phase.Hosting;
         // Throttle repeated unanswered or rejected prompts, not a new request after sharing.
@@ -674,7 +722,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         _=CaptureAsync(s,area,ct);
     }
 
-    private bool ShowSharingStatus(Session s,System.Drawing.Rectangle? controlArea,bool clipboard,string sharing)
+    private bool ShowSharingStatus(Session s,System.Drawing.Rectangle? controlArea,bool clipboard,string sharing,bool appControl=false)
     {
         var approval=s.Window;
         const double panelWidth=232, iconSize=44;
@@ -692,7 +740,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         approval?.Close();
 
         string? shortcut=null;
-        bool control=s.Streaming || controlArea.HasValue;
+        bool control=s.Streaming || controlArea.HasValue || appControl;
         if (control)
         {
             s.Source=HwndSource.FromHwnd(new WindowInteropHelper(window).EnsureHandle());
@@ -900,7 +948,7 @@ internal sealed partial class RemoteDesktop : IDisposable
 
     private void SendInput(Session s,DesktopInput input)
     {
-        if (session!=s || s.Phase!=Phase.Viewing || !s.Control ||
+        if (!IsCurrent(s) || s.Phase!=Phase.Viewing || !s.Control ||
             input.Kind!=DesktopInputKind.ReleaseAll && s.Viewer?.CanForwardInput!=true) return;
         if (input.Kind!=DesktopInputKind.ReleaseAll && s.Peer.Wire.BufferedBytes>96*1024)
         {
@@ -947,8 +995,27 @@ internal sealed partial class RemoteDesktop : IDisposable
 
     private void End(Session s,string? notice=null,bool decline=false,bool send=true,bool close=true)
     {
-        if (session!=s) return;
+        if (!IsCurrent(s)) return;
+        if (s.Parent is { } parent)
+        {
+            appWindows.TryRemove(s.Id,out _);
+            if (parent.ActiveApp==s) parent.ActiveApp=null;
+            CloseAppWindow(s,send,close);
+            if (parent.AppGroup && appWindows.IsEmpty) End(parent,notice,send:false);
+            else
+            {
+                TileAppWindows(parent);
+                if (!disposed && notice is not null) notify(notice);
+            }
+            return;
+        }
         session=null;
+        CloseAppPicker(s);
+        foreach (var app in appWindows.Values)
+        {
+            appWindows.TryRemove(app.Id,out _);
+            CloseAppWindow(app,send:false,close:true);
+        }
         var report=s.Metrics?.Finish(s.Peer.Name,s.SessionMode,s.Phase==Phase.Hosting,notice ?? "会话已结束。",
             s.Link?.Snapshot() ?? default);
         bool returnToWorkspace=!s.App && (s.Viewer is not null || s.StreamViewer is not null);

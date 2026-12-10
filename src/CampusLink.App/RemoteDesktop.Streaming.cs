@@ -74,6 +74,7 @@ internal sealed partial class RemoteDesktop
         var prompt=requests.Create("远程桌面请求",out var panel,448);
         s.Window=prompt;
         Caption(panel,"「"+peer.Name+"」请求观看屏幕并操作鼠标和键盘。只允许你认识的设备。仅观看请改用备用远程桌面。");
+        if (peer.Wire.SupportsRemoteAppWindows) Caption(panel,"对方也可从共享屏幕中选取应用窗口单独查看。");
         var clipboard=new CheckBox { Content="同步新复制的文本和图片",IsChecked=true,Margin=new(0,8,0,0),
             Visibility=peer.Wire.SupportsStreamingClipboard && peer.Clipboard is not null ? Visibility.Visible : Visibility.Collapsed };
         panel.Children.Add(clipboard);
@@ -112,6 +113,7 @@ internal sealed partial class RemoteDesktop
                 catch (IOException ex) { notify(ex.Message); }
             s.AwaitingPin=count==0;
             s.Phase=Phase.Hosting;
+            s.SharedArea=System.Windows.Forms.Screen.PrimaryScreen?.Bounds;
             s.Peer.LastRequest=0;
             Interlocked.Exchange(ref s.LastHeard,clock.GetTimestamp());
             if (s.AwaitingPin)
@@ -218,10 +220,27 @@ internal sealed partial class RemoteDesktop
         else if (kind==DesktopMessage.StreamMetrics && s.Phase==Phase.Viewing && !s.AwaitingPin &&
             StreamPerformance.Decode(body.Span) is { } sample)
             BeginMetrics(s).UpdateStream(sample);
+        else if (kind==DesktopMessage.DesktopPaused && s.Peer.Wire.SupportsRemoteAppWindows &&
+            s.Phase==Phase.Viewing && body.Length==1 && body.Span[0]<=1)
+        {
+            s.DesktopPaused=body.Span[0]==1;
+            s.StreamViewer?.DesktopPaused(s.DesktopPaused);
+        }
+        else if (AppSignal(s,kind,body)) return;
         else if (kind==DesktopMessage.Decline && s.Phase==Phase.Requesting)
             End(s,"对方拒绝了请求，或当前无法共享桌面。请确认对方电脑已解锁且没有其他远程桌面会话，再试一次。",send:false);
         else if (kind==DesktopMessage.End && body.IsEmpty)
             End(s,"对方已结束远程桌面。",send:false);
+    }
+
+    private void UpdateStreamDesktopPause(Session s)
+    {
+        if (!s.Peer.Wire.SupportsRemoteAppWindows) return;
+        bool paused=!DesktopInputTarget.IsInteractiveDesktop();
+        if (paused==s.DesktopPaused) return;
+        s.DesktopPaused=paused;
+        if (paused) s.ActiveApp?.Input?.Release();
+        Send(s,DesktopMessage.DesktopPaused,[(byte)(paused ? 1 : 0)]);
     }
 
     private async Task<bool> ConfirmStreamPin(Session s,string pin)
@@ -347,9 +366,11 @@ internal sealed partial class RemoteDesktop
                 SetClipboard(s,enabled);
             }, focused=>workspace.SetRemoteViewFocus(focused),()=>End(s),
                 ()=>End(s,"本机显示器已关闭，远程桌面已结束。"),
-                s.Viewer?.WindowState ?? WindowState.Normal,viewState,clipboardEnabled);
+                s.Viewer?.WindowState ?? WindowState.Normal,viewState,clipboardEnabled,
+                s.Peer.Wire.SupportsRemoteAppWindows ? ()=>OpenAppPicker(s) : null);
             if (session!=s) { viewer.Dismiss(); return; }
             s.StreamViewer=viewer;
+            viewer.DesktopPaused(s.DesktopPaused);
             BeginMetrics(s);
             if (s.StreamVideo is { } video) viewer.SetVideo(video);
             var request=s.Viewer;

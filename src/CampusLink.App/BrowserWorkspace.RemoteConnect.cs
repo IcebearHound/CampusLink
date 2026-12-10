@@ -132,7 +132,8 @@ internal sealed partial class BrowserWorkspace
             checkAgain.IsEnabled=!measuring && remote?.Wire.SupportsLinkCheck==true;
             desktopDetail.Text=streaming ? "观看和控制整个桌面" : remote is not null ?
                 "串流不可用，将使用备用远程桌面" : "此设备当前无法共享桌面";
-            appDetail.Text=canApp ? "仅观看对方授权的一个窗口" : "此设备当前不支持远程应用";
+            appDetail.Text=remote?.Wire.SupportsRemoteAppWindows==true ? "选择一个或多个应用，键鼠需对方授权" :
+                canApp ? "仅观看对方授权的一个窗口" : "此设备当前不支持远程应用";
 
             var address=remote?.Wire.SelectedAddresses().Remote;
             string path=peer.Engine.UsesBluetooth ? "蓝牙" : address?.AddressFamily switch

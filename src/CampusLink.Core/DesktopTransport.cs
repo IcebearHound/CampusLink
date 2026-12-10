@@ -14,6 +14,7 @@ public sealed class DesktopTransport
     private readonly Channel<byte[]> inbox = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(72) { SingleReader = true });
     private readonly TaskCompletionSource ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly CancellationTokenSource closed = new();
+    private readonly object frameSendGate = new();
     private readonly Func<int, int> buffered;
     private readonly SendPacket send;
     private readonly Func<(IPAddress? Local,IPAddress? Remote)>? route;
@@ -35,6 +36,7 @@ public sealed class DesktopTransport
     public CancellationToken Closed { get; }
     public bool SupportsTextInput { get; internal set; }
     public bool SupportsRemoteApp { get; internal set; }
+    public bool SupportsRemoteAppWindows { get; internal set; }
     public bool SupportsRequestReceipt { get; internal set; }
     public bool SupportsLinkCheck { get; internal set; }
     internal int Generation { get; }
@@ -43,7 +45,8 @@ public sealed class DesktopTransport
         LocalVideo=LocalVideo,RemoteVideo=RemoteVideo,SupportsTextInput=SupportsTextInput,
         LocalScroll=LocalScroll,RemoteScroll=RemoteScroll,
         LocalStreaming=LocalStreaming,RemoteStreaming=RemoteStreaming,SupportsStreamingClipboard=SupportsStreamingClipboard,
-        SupportsRequestReceipt=SupportsRequestReceipt,SupportsRemoteApp=SupportsRemoteApp,SupportsLinkCheck=SupportsLinkCheck,LocalFingerprint=LocalFingerprint,
+        SupportsRequestReceipt=SupportsRequestReceipt,SupportsRemoteApp=SupportsRemoteApp,SupportsRemoteAppWindows=SupportsRemoteAppWindows,
+        SupportsLinkCheck=SupportsLinkCheck,LocalFingerprint=LocalFingerprint,
         RemoteFingerprint=RemoteFingerprint,RemoteChallenge=RemoteChallenge
     };
     public DesktopVideoFormats LocalVideo { get; init; }
@@ -77,16 +80,23 @@ public sealed class DesktopTransport
         send(Volatile.Read(ref id), packet);
     }
 
-    // The capture worker is the only frame producer. Keep an oversized frame from
-    // monopolizing the queue, while allowing small control messages to interleave.
-    internal void WaitForFrameSpace(int packetBytes,CancellationToken ct)
+    // Apply the shared queue budget per packet. Frame fragments may interleave
+    // across independent session IDs, and small control messages can still pass.
+    internal void SendFramePacket(DesktopMessage kind,Guid session,ReadOnlySpan<byte> body,CancellationToken ct)
     {
         while (true)
         {
             ct.ThrowIfCancellationRequested();
-            int amount=BufferedBytes;
-            if (amount==int.MaxValue) throw new IOException("远程桌面通道未连接。");
-            if (amount<=FrameQueueBudget-packetBytes) return;
+            lock (frameSendGate)
+            {
+                int amount=BufferedBytes;
+                if (amount==int.MaxValue) throw new IOException("远程桌面通道未连接。");
+                if (amount<=FrameQueueBudget-DesktopProtocol.HeaderSize-body.Length)
+                {
+                    DesktopProtocol.Send(this,kind,session,body);
+                    return;
+                }
+            }
             ct.WaitHandle.WaitOne(4);
         }
     }

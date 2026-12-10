@@ -18,24 +18,31 @@ internal sealed partial class RemoteDesktop
         s.AppForeground=RemoteAppWindows.Foreground;
         var window=requests.Create("远程应用请求",out var body,444);
         s.Window=window;
-        Caption(body,$"「{s.Peer.Name}」想查看你当前打开的应用。允许后，对方可看到可共享的窗口标题，并选择其中一个观看。");
-        Caption(body,"不会共享整个桌面，也不会授予键鼠、文件或剪贴板权限。");
+        Caption(body,$"「{s.Peer.Name}」想查看你当前打开的应用。允许后，对方可以看到窗口标题并选择要共享的窗口。");
+        var control=new CheckBox { Content="同时允许操作所选应用的鼠标和键盘",IsEnabled=DesktopInputTarget.CanControl,Margin=new(0,5,0,6) };
+        if (s.AppGroup)
+        {
+            Caption(body,"选中的应用会被还原，并尝试切到前台。也会显示应用弹窗及 Windows 允许捕获的网络、权限提示。");
+            body.Children.Add(control);
+        }
+        else Caption(body,"当前连接仅支持观看单个应用。");
+        Caption(body,"不会共享整个桌面、文件或剪贴板。");
         var buttons=Buttons(body);
         ActionButton(buttons,"拒绝",()=>End(s,decline:true));
-        ActionButton(buttons,"允许选择窗口",()=>ShareAppList(s,body),primary:true);
+        ActionButton(buttons,"允许选择窗口",()=>ShareAppList(s,body,s.AppGroup && control.IsChecked==true),primary:true);
         window.Closed+=(_,_)=> { if (s.Window==window) End(s,decline:s.Phase==Phase.Approval,close:false); };
         requests.Show(window);
         if (s.Peer.Wire.SupportsRequestReceipt) TrySend(s.Peer,s.Id,DesktopMessage.RequestReceived);
         _=Watch(s);
     }
 
-    private void ShareAppList(Session s,StackPanel body)
+    private void ShareAppList(Session s,StackPanel body,bool control)
     {
         if (session!=s || s.Phase!=Phase.Approval || EndIfExpired(s)) return;
         if (!DesktopInputTarget.IsInteractiveDesktop()) { End(s,"当前 Windows 会话无法共享应用。",decline:true); return; }
 
         // HWNDs and process identities stay on the host. Only this approved snapshot can be picked.
-        var targets=RemoteAppWindows.List(s.AppForeground);
+        var targets=RemoteAppWindows.List(s.AppForeground,s.AppGroup,limit:s.AppGroup ? RemoteAppWindows.CatalogLimit : RemoteAppWindows.Limit);
         if (targets.Length==0)
         {
             Send(s,DesktopMessage.AppUnavailable,[0]);
@@ -43,12 +50,53 @@ internal sealed partial class RemoteDesktop
             return;
         }
         body.Children.Clear();
-        Caption(body,$"「{s.Peer.Name}」正在从你允许的列表中选择一个窗口。");
+        Caption(body,$"「{s.Peer.Name}」正在从你允许的列表中选择窗口。");
         ActionButton(Buttons(body),"取消共享",()=>End(s));
         s.AppTargets=targets;
         s.Phase=Phase.AppPicking;
+        s.Control=control;
         s.LastHeard=clock.GetTimestamp();
-        Send(s,DesktopMessage.AppCatalog,JsonSerializer.SerializeToUtf8Bytes(targets.Select(t=>t.Entry).ToArray()));
+        if (s.AppGroup) SendAppCatalog(s,s.Id,targets);
+        else Send(s,DesktopMessage.AppCatalog,JsonSerializer.SerializeToUtf8Bytes(targets.Select(t=>t.Entry).ToArray()));
+    }
+
+    private void OpenAppPicker(Session s)
+    {
+        if (!IsCurrent(s) || (!s.App && s.Phase!=Phase.Viewing)) return;
+        if (s.AppPicker is { } existing) { existing.Activate(); return; }
+        int limit=s.Peer.Wire.SupportsRemoteAppWindows ? RemoteAppWindows.OpenLimit-appWindows.Count : 1;
+        if (limit<=0) { notify("已打开最多数量的远程应用，请先关闭一个窗口。"); return; }
+        Guid catalog=s.App ? s.Id : Guid.NewGuid();
+        s.AppCatalogId=catalog;
+        s.AppEntries=[];
+        s.AppPickerStarted=clock.GetTimestamp();
+        var picker=s.AppPicker=new RemoteAppPicker(s.Peer.Name,limit,
+            entries=>
+            {
+                if (s.Peer.Wire.SupportsRemoteAppWindows) PickAppWindows(s,catalog,entries);
+                else PickApp(s,entries[0]);
+            },()=>s.AppPicker?.Close(),restore:s.App || s.Streaming || s.Control);
+        if (s.App) s.Window=picker;
+        picker.Closed+=(_,_) =>
+        {
+            if (s.AppPicker!=picker) return;
+            s.AppPicker=null;
+            s.AppEntries=null;
+            s.AppCatalogId=Guid.Empty;
+            if (s.App && s.Window==picker) End(s,close:false);
+        };
+        picker.Show();
+        if (!s.App) Send(s,DesktopMessage.AppListRequest,catalog.ToByteArray());
+    }
+
+    private static void CloseAppPicker(Session s)
+    {
+        var picker=s.AppPicker;
+        s.AppPicker=null;
+        s.AppEntries=null;
+        s.AppCatalogId=Guid.Empty;
+        if (s.Window==picker) s.Window=null;
+        picker?.Close();
     }
 
     private void PickApp(Session s,RemoteAppWindows.Entry entry)
@@ -64,6 +112,8 @@ internal sealed partial class RemoteDesktop
 
     private bool AppSignal(Session s,DesktopMessage kind,ReadOnlyMemory<byte> body)
     {
+        if (s.Peer.Wire.SupportsRemoteAppWindows && AppWindowSignal(s,kind,body.Span)) return true;
+        if (!s.App || s.AppGroup || s.Parent is not null) return false;
         if (kind==DesktopMessage.AppCatalog)
         {
             if (s.AppInitiator && s.Phase==Phase.Requesting && !body.IsEmpty)
@@ -109,13 +159,13 @@ internal sealed partial class RemoteDesktop
         return true;
     }
 
-    internal static RemoteAppWindows.Entry[]? ReadAppCatalog(ReadOnlySpan<byte> body)
+    internal static RemoteAppWindows.Entry[]? ReadAppCatalog(ReadOnlySpan<byte> body,int maxId=RemoteAppWindows.Limit,bool empty=false)
     {
         try
         {
             var entries=JsonSerializer.Deserialize<RemoteAppWindows.Entry[]>(body);
-            return entries is { Length:>0 and <=RemoteAppWindows.Limit } &&
-                entries.All(x=>x is not null && x.Id is >0 and <=RemoteAppWindows.Limit &&
+            return entries is { Length:<=RemoteAppWindows.Limit } && (empty || entries.Length>0) &&
+                entries.All(x=>x is not null && x.Id>0 && x.Id<=maxId &&
                     x.App is {Length:>0 and <=RemoteAppWindows.NameLimit} &&
                     x.Title is {Length:>0 and <=RemoteAppWindows.TitleLimit}) &&
                 entries.Select(x=>x.Id).Distinct().Count()==entries.Length ? entries : null;
@@ -125,23 +175,263 @@ internal sealed partial class RemoteDesktop
 
     private void ShowAppViewer(Session s,RemoteAppWindows.Entry choice,byte[]? icon)
     {
-        var viewer=new DesktopViewer(s.Peer.Name,_=>{},_=>false,()=>End(s),_=>{},_=>{},_=>{},
-            (choice.Title,"CampusLink.RemoteApp."+s.Id.ToString("N"),RemoteAppWindows.BadgedIcon(icon)));
+        var viewer=new DesktopViewer(s.Peer.Name,input=>SendInput(s,input),_=>false,()=>End(s),_=>{},_=>{},_=>{},
+            (choice.Title,"CampusLink.RemoteApp."+s.Id.ToString("N"),RemoteAppWindows.BadgedIcon(icon)),
+            focusApp:s.Control ? RequestFocus : null);
         var picker=s.Window;
         s.Window=s.Viewer=viewer;
         s.AppPicker=null;
         s.LastHeard=clock.GetTimestamp();
         s.Phase=Phase.Viewing;
-        BeginMetrics(s);
+        if (s.Parent is null) BeginMetrics(s);
         viewer.Closed+=(_,_)=> { if (s.Window==viewer) End(s,close:false); };
         viewer.DisplayPowerChanged+=awake=>
         {
-            if (session==s) Send(s,DesktopMessage.ViewerDisplay,[(byte)(awake ? 1 : 0)]);
+            if (IsCurrent(s)) Send(s,DesktopMessage.ViewerDisplay,[(byte)(awake ? 1 : 0)]);
         };
-        viewer.Accepted(false,false);
+        if (s.Control)
+            viewer.Activated+=(_,_)=>RequestFocus();
+        if (s.Parent is { } parent)
+        {
+            viewer.ShowActivated=!appWindows.Values.Any(app=>app!=s && app.Viewer is not null);
+            TileAppWindows(parent);
+        }
+        viewer.Accepted(s.Control,false);
         viewer.Show();
         picker?.Close();
         if (viewer.DisplayAwake==false) Send(s,DesktopMessage.ViewerDisplay,[0]);
+
+        void RequestFocus()
+        {
+            if (IsCurrent(s)) Send(s,DesktopMessage.AppFocus);
+        }
+    }
+
+    private bool AppWindowSignal(Session s,DesktopMessage kind,ReadOnlySpan<byte> body)
+    {
+        if (s.Parent is { } parent)
+        {
+            if (kind==DesktopMessage.AppStarted && s.AppInitiator && s.Phase==Phase.AppOpening &&
+                body.Length is 1 or (1+RemoteAppWindows.IconBytes) && body[0]<=1 && !EndIfExpired(s))
+            {
+                s.Control=body[0]==1 && (parent.AppGroup || parent.Control || parent.Streaming);
+                ShowAppViewer(s,s.AppChoice!,body.Length==1 ? null : body[1..].ToArray());
+            }
+            else if (kind==DesktopMessage.AppPaused && s.AppInitiator && s.Phase==Phase.Viewing &&
+                body.Length==1 && body[0]<=3)
+                s.Viewer?.AppPaused(body[0],parent.AppGroup ? null : ()=>ActivateDesktop(parent));
+            else if (kind==DesktopMessage.AppUnavailable && s.AppInitiator && body.Length==1 && body[0]==1)
+                End(s,"目标应用已关闭或无法继续共享。",send:false);
+            else if (kind==DesktopMessage.AppFocus && !s.AppInitiator && s.Control && s.Phase==Phase.Hosting &&
+                body.IsEmpty && DesktopInputTarget.IsInteractiveDesktop() && s.Stream?.ViewerAwake==true)
+                FocusApp(parent,s);
+            else return false;
+            return true;
+        }
+        if (kind==DesktopMessage.AppListRequest && !s.App && s.Phase==Phase.Hosting && body.Length==16)
+        {
+            var catalog=new Guid(body);
+            if (catalog!=Guid.Empty)
+            {
+                var active=appWindows.Values.Select(app=>app.AppTarget?.Handle).ToHashSet();
+                var targets=RemoteAppCapture.Supported && DesktopInputTarget.IsInteractiveDesktop() && s.SharedArea is not null
+                    ? RemoteAppWindows.List(RemoteAppWindows.Foreground,includeMinimized:true,s.SharedArea,RemoteAppWindows.CatalogLimit)
+                        .Where(target=>!active.Contains(target.Handle)).ToArray() : [];
+                SendAppCatalog(s,catalog,targets);
+            }
+            return true;
+        }
+        if (kind==DesktopMessage.AppCatalog && body.Length>17 && s.AppPicker is not null && s.AppEntries is { } entries &&
+            s.AppCatalogId==new Guid(body[..16]) && body[16]<=1 &&
+            (s.AppGroup ? s.Phase==Phase.Requesting : s.Phase==Phase.Viewing))
+        {
+            var batch=ReadAppCatalog(body[17..],RemoteAppWindows.CatalogLimit,empty:body[16]==1);
+            if (batch is null || entries.Count+batch.Length>RemoteAppWindows.CatalogLimit ||
+                batch.Any(x=>entries.Any(old=>old.Id==x.Id)))
+            {
+                if (s.App) End(s,"对方发送的应用列表无效。");
+                else { CloseAppPicker(s); notify("对方发送的应用列表无效。"); }
+                return true;
+            }
+            entries.AddRange(batch);
+            if (body[16]==1)
+            {
+                s.AppEntries=null;
+                if (s.AppGroup) s.Phase=Phase.AppPicking;
+                s.LastHeard=clock.GetTimestamp();
+                s.AppPicker.ShowEntries(entries.ToArray());
+            }
+            return true;
+        }
+        if (kind==DesktopMessage.AppPick && body.Length>=36 &&
+            (s.AppGroup ? s.Phase==Phase.AppPicking && !s.AppInitiator : s.Phase==Phase.Hosting))
+        {
+            AcceptAppWindows(s,body);
+            return true;
+        }
+        if (kind==DesktopMessage.AppUnavailable && s.AppGroup && s.AppInitiator && s.Phase==Phase.Requesting && body.Length==1)
+        {
+            End(s,body[0]==2 ? "对方电脑不支持 Windows 应用窗口采集。" : "对方当前没有可共享的应用窗口。",send:false);
+            return true;
+        }
+        return false;
+    }
+
+    private void SendAppCatalog(Session s,Guid catalog,RemoteAppWindows.Target[] targets)
+    {
+        s.AppTargets=targets;
+        s.AppCatalogId=catalog;
+        s.AppPickerStarted=clock.GetTimestamp();
+        var batches=targets.Select(target=>target.Entry).Chunk(RemoteAppWindows.Limit).ToArray();
+        if (batches.Length==0) batches=[[]];
+        for (int i=0;i<batches.Length;i++)
+        {
+            var json=JsonSerializer.SerializeToUtf8Bytes(batches[i]);
+            var body=new byte[17+json.Length];
+            catalog.TryWriteBytes(body);
+            body[16]=(byte)(i==batches.Length-1 ? 1 : 0);
+            json.CopyTo(body,17);
+            if (!Send(s,DesktopMessage.AppCatalog,body)) return;
+        }
+    }
+
+    private void PickAppWindows(Session s,Guid catalog,RemoteAppWindows.Entry[] entries)
+    {
+        if (!IsCurrent(s) || s.AppCatalogId!=catalog || EndIfExpired(s)) return;
+        var body=new byte[16+20*entries.Length];
+        catalog.TryWriteBytes(body);
+        s.AppWorkArea=s.AppPicker!.WorkArea;
+        CloseAppPicker(s);
+        if (s.AppGroup)
+        {
+            s.Phase=Phase.Viewing;
+            BeginMetrics(s);
+        }
+        for (int i=0;i<entries.Length;i++)
+        {
+            var app=new Session(s.Peer,Guid.NewGuid(),Phase.AppOpening,clock.GetTimestamp(),Mode.App,s)
+                { AppInitiator=true,AppChoice=entries[i] };
+            appWindows.TryAdd(app.Id,app);
+            var item=body.AsSpan(16+20*i,20);
+            BinaryPrimitives.WriteInt32LittleEndian(item,entries[i].Id);
+            app.Id.TryWriteBytes(item[4..]);
+            _=Watch(app);
+        }
+        Send(s,DesktopMessage.AppPick,body);
+    }
+
+    private void AcceptAppWindows(Session s,ReadOnlySpan<byte> body)
+    {
+        var picks=body[16..];
+        if (picks.Length%20!=0 || picks.Length/20>RemoteAppWindows.OpenLimit ||
+            s.AppCatalogId!=new Guid(body[..16]) || s.AppTargets is not { } targets ||
+            clock.GetElapsedTime(s.AppPickerStarted)>TimeSpan.FromMinutes(1)) return;
+        var requested=new List<(Guid Id,RemoteAppWindows.Target Target)>();
+        for (;!picks.IsEmpty;picks=picks[20..])
+        {
+            int item=BinaryPrimitives.ReadInt32LittleEndian(picks);
+            var id=new Guid(picks.Slice(4,16));
+            var target=targets.FirstOrDefault(x=>x.Entry.Id==item);
+            if (target is null || id==Guid.Empty || id==s.Id || appWindows.ContainsKey(id) ||
+                requested.Any(x=>x.Id==id || x.Target==target)) return;
+            requested.Add((id,target));
+        }
+        s.AppTargets=null;
+        s.AppCatalogId=Guid.Empty;
+        bool control=(s.Control || s.Streaming) && DesktopInputTarget.CanControl;
+        if (s.AppGroup)
+        {
+            if (!ShowSharingStatus(s,null,false,"正在共享应用",appControl:control)) return;
+            s.Phase=Phase.Hosting;
+            s.LastHeard=clock.GetTimestamp();
+            s.Peer.LastRequest=0;
+            BeginMetrics(s);
+        }
+        var added=new List<Session>();
+        foreach (var (id,target) in requested)
+        {
+            if (appWindows.Count>=RemoteAppWindows.OpenLimit || !target.Shareable || !target.OnScreen(s.SharedArea) ||
+                !s.AppGroup && !control && target.Minimized ||
+                appWindows.Values.Any(app=>app.AppTarget?.Handle==target.Handle))
+            {
+                TrySend(s.Peer,id,DesktopMessage.AppUnavailable,[1]);
+                continue;
+            }
+            var app=new Session(s.Peer,id,Phase.AppOpening,clock.GetTimestamp(),Mode.App,s)
+                { AppTarget=target, Control=control, SharedArea=s.SharedArea };
+            appWindows.TryAdd(id,app);
+            added.Add(app);
+        }
+        if ((s.AppGroup || control) && DesktopInputTarget.IsInteractiveDesktop())
+        {
+            foreach (var app in added)
+                if (app.AppTarget!.Minimized) app.AppTarget.Activate();
+            if (added.FirstOrDefault() is { } first) FocusApp(s,first);
+        }
+        foreach (var app in added)
+        {
+            _=Watch(app);
+            _=HostApp(app,app.AppTarget!);
+        }
+        if (s.AppGroup && added.Count==0) End(s,"没有可共享的选中窗口。",send:false);
+    }
+
+    private static void FocusApp(Session parent,Session app)
+    {
+        if (app.AppTarget is not { } target || !target.OnScreen(app.SharedArea)) return;
+        if (parent.ActiveApp!=app)
+        {
+            parent.Input?.Release();
+            parent.ActiveApp?.Input?.Release();
+        }
+        parent.ActiveApp=app;
+        if (RemoteAppWindows.SystemPrompt(RemoteAppWindows.Foreground) is null) target.Activate();
+    }
+
+    private static void ActivateDesktop(Session s)
+    {
+        if (s.StreamViewer is { } stream) stream.ActivateStream();
+        else if (s.Viewer is { } desktop)
+        {
+            if (desktop.WindowState==WindowState.Minimized) desktop.WindowState=WindowState.Normal;
+            desktop.Activate();
+        }
+    }
+
+    private void TileAppWindows(Session parent)
+    {
+        var viewers=appWindows.Values.Where(app=>app.Parent==parent && app.Viewer is not null)
+            .OrderBy(app=>app.Started).ThenBy(app=>app.AppChoice!.Id).Select(app=>app.Viewer!).ToArray();
+        if (viewers.Length<2) return;
+        var tiles=AppTiles(parent.AppWorkArea,viewers.Length);
+        for (int i=0;i<viewers.Length;i++) viewers[i].TileApp(tiles[i]);
+    }
+
+    internal static Rect[] AppTiles(Rect area,int count)
+    {
+        int columns=Math.Clamp((int)Math.Round(Math.Sqrt(count*area.Width/area.Height)),1,count);
+        int rows=(count+columns-1)/columns;
+        double height=area.Height/rows;
+        var tiles=new Rect[count];
+        for (int i=0;i<count;i++)
+        {
+            int row=i/columns;
+            double width=area.Width/Math.Min(columns,count-row*columns);
+            tiles[i]=new(area.Left+i%columns*width,area.Top+row*height,width,height);
+        }
+        return tiles;
+    }
+
+    private static void CloseAppWindow(Session s,bool send,bool close)
+    {
+        s.Life.Cancel();
+        s.Video.Dispose();
+        s.Input?.Release();
+        if (send) TrySend(s.Peer,s.Id,DesktopMessage.End);
+        var viewer=s.Viewer;
+        s.Window=null;
+        if (close) viewer?.Close();
+        s.Life.Dispose();
     }
 
     private async Task HostApp(Session s,RemoteAppWindows.Target target)
@@ -152,23 +442,31 @@ internal sealed partial class RemoteDesktop
         var ct=s.Life.Token;
         try
         {
-            if (!target.Available || !DesktopInputTarget.IsInteractiveDesktop()) throw new IOException("应用窗口已不可用。");
+            if (s.Parent is not null)
+                while (target.Shareable && target.Minimized && clock.GetElapsedTime(s.LastHeard)<TimeSpan.FromSeconds(3))
+                    await Task.Delay(40,ct);
+            if (!target.Available || !target.OnScreen(s.SharedArea) || !DesktopInputTarget.IsInteractiveDesktop())
+                throw new IOException("应用窗口已不可用。");
             var icon=await Task.Run(()=>RemoteAppWindows.ReadIcon(target),ct);
-            if (session!=s || EndIfExpired(s)) return;
+            if (!IsCurrent(s) || EndIfExpired(s)) return;
             if (!target.Available) throw new IOException("应用窗口已不可用。");
-            if (!ShowSharingStatus(s,null,false,"正在共享应用："+target.Entry.Title)) return;
+            if (s.Parent is null && !ShowSharingStatus(s,null,false,"正在共享应用："+target.Entry.Title)) return;
+            if (s.Control) s.Input=new DesktopInputTarget(default);
+            var metrics=s.Parent is null ? BeginMetrics(s) : s.Parent.AppGroup ? s.Parent.Metrics : null;
+            var stream=s.Stream=new DesktopStream(metrics:metrics);
             s.Phase=Phase.Hosting;
             s.LastHeard=clock.GetTimestamp();
             s.Peer.LastRequest=0;
-            if (!Send(s,DesktopMessage.AppStarted,icon ?? [])) return;
-            var stream=s.Stream=new DesktopStream(metrics:BeginMetrics(s));
-            await Task.Factory.StartNew(()=>stream.RunWindow(target,s.Peer.Wire,s.Id,ct),
+            byte[] started=s.Parent is null ? icon ?? [] : [(byte)(s.Control ? 1 : 0), .. icon ?? []];
+            if (!Send(s,DesktopMessage.AppStarted,started)) return;
+            await Task.Factory.StartNew(()=>stream.RunWindow(target,s.Peer.Wire,s.Id,ct,s.SharedArea,
+                s.Parent is { } parent ? ()=>parent.ActiveApp==s : null,s.Control),
                 CancellationToken.None,TaskCreationOptions.LongRunning,TaskScheduler.Default);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (Exception ex) when (ex is IOException or ExternalException or SharpGenException or InvalidOperationException or ArgumentException)
         {
-            if (session!=s) return;
+            if (!IsCurrent(s)) return;
             System.Diagnostics.Debug.WriteLine(ex);
             Send(s,DesktopMessage.AppUnavailable,[1]);
             End(s,"应用窗口已关闭或无法继续共享。",send:false);
