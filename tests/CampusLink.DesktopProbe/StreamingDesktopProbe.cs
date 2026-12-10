@@ -8,10 +8,12 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using CampusLink.App;
 using CampusLink.Core;
 
@@ -86,6 +88,8 @@ internal static class StreamingDesktopProbe
             var window=Application.Current.Windows.Cast<Window>().Single(w=>w.Title=="新版远程桌面 · 流式测试电脑");
             while (!Elements<TextBlock>(window).Any(text=>text.Text.Contains("对方已收到",StringComparison.Ordinal)))
                 await Task.Delay(10,token);
+            Check(window.WindowStyle==WindowStyle.SingleBorderWindow && window.ResizeMode==ResizeMode.CanResize,
+                "The requesting window lost the native minimize, maximize and close controls.");
             if (preview is not null)
             {
                 window.UpdateLayout();
@@ -151,16 +155,30 @@ internal static class StreamingDesktopProbe
         }
         bool? sync=null;
         bool stopped=false;
+        const int windowChrome=0x00cf0000;
+        Check((GetWindowLong(hwnd,-16)&windowChrome)!=windowChrome,"The fixture must start without a native caption.");
         var viewer=new MoonlightViewer(hwnd,"新版远程桌面",true,enabled=>sync=enabled,_=>{},()=>stopped=true,()=>{});
         try
         {
             await WaitForOverlayAsync();
+            Check((GetWindowLong(hwnd,-16)&windowChrome)==windowChrome,
+                "The windowed stream must have native caption buttons and a resize frame.");
+            string[] names=["最小化","退出全屏","关闭远程桌面"];
+            var buttons=names.Select(name=>Elements<Button>(viewer).Single(button=>AutomationProperties.GetName(button)==name)).ToArray();
+            Check(buttons.All(button=>!button.IsVisible) &&
+                Elements<TextBlock>(viewer).Any(text=>text.Text=="已连接 · 等待画面…"),
+                "A windowed stream must show initial status and avoid duplicate caption buttons.");
+            var overlay=new WindowInteropHelper(viewer).Handle;
+            Check(GetWindowRect(overlay,out var bounds) && SetWindowPos(overlay,0,bounds.Left+15,bounds.Top+12,0,0,0x15),
+                "Could not displace the overlay fixture.");
+            await WaitForOverlayAsync();
             var stats=MoonlightViewer.VideoDescription("00:00:01 - SDL Info (0): Video stream is 1920x1080x120 (format 0x100)");
             Check(stats=="1920 × 1080  ·  目标 120 FPS","The negotiated mode must not be labelled as measured FPS.");
             viewer.SetVideo(stats!);
+            string status="串流中 · "+stats;
             viewer.UpdateLink(new(3,80,6,0,4,0,0));
             var hud=Elements<DesktopHud>(viewer).Single();
-            Check(Elements<TextBlock>(hud).Any(text=>text.Text==stats) &&
+            Check(Elements<TextBlock>(hud).Any(text=>text.Text==status) &&
                 Elements<StackPanel>(hud).Any(panel=>panel.ToolTip is TextBlock tip && tip.Text.Contains("CampusLink 控制通道")),
                 "The stream HUD does not display the shared stats and identify the measured channel.");
             Press("暂停剪贴板同步");
@@ -168,29 +186,63 @@ internal static class StreamingDesktopProbe
             Press("恢复剪贴板同步");
             Check(sync==true,"The stream HUD did not resume the clipboard.");
             Press("隐藏监控数据");
-            Check(hud.More.IsVisible && !Elements<TextBlock>(hud).Single(text=>text.Text==stats).IsVisible,
+            Check(hud.More.IsVisible && !Elements<TextBlock>(hud).Single(text=>text.Text==status).IsVisible,
                 "The stream HUD must keep its menu after hiding metrics.");
             Press("显示监控数据");
             Check(GetWindowRect(hwnd,out var original),"Could not query the native stream bounds.");
             var screen=System.Windows.Forms.Screen.FromHandle(hwnd).Bounds;
-            Press("全屏");
-            Check(GetWindowRect(hwnd,out var full) && full==new Rect(screen.Left,screen.Top,screen.Right,screen.Bottom),
-                "Managed stream fullscreen did not fill its monitor.");
+            _=ShowWindow(hwnd,3); // SW_MAXIMIZE
             await WaitForOverlayAsync();
-            Press("退出全屏");
+            Check(IsZoomed(hwnd) && hud.More.IsVisible && buttons.All(button=>!button.IsVisible),
+                "Maximize must keep the native caption and HUD and remain distinct from fullscreen.");
+            Press("全屏");
+            // Windows can round the external frame outward by one physical pixel at fractional DPI.
+            Check(GetWindowRect(hwnd,out var full) && full.Left==screen.Left && full.Top==screen.Top &&
+                full.Right-screen.Right is >=0 and <=1 && full.Bottom-screen.Bottom is >=0 and <=1,
+                $"Managed stream fullscreen did not fill its monitor: got {full}, expected {screen}.");
+            await WaitForOverlayAsync();
+            Check(buttons.All(button=>button.IsVisible) && hud.More.IsVisible,
+                "Fullscreen must show the same three compact controls and HUD as the native viewer.");
+            buttons[0].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(IsIconic(hwnd),"Fullscreen minimize must target the actual stream window.");
+            viewer.ActivateStream();
+            await WaitForOverlayAsync();
+            Check(buttons.All(button=>button.IsVisible) && GetWindowRect(hwnd,out var resumed) && resumed==full,
+                "Restoring from minimized must keep the fullscreen chrome and geometry.");
+            buttons[1].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await WaitForOverlayAsync();
+            Check(IsZoomed(hwnd) && buttons.All(button=>!button.IsVisible),
+                "Leaving fullscreen must restore the native maximized state.");
+            _=ShowWindow(hwnd,9); // SW_RESTORE
+            await WaitForOverlayAsync();
             Check(GetWindowRect(hwnd,out var restored) && restored==original,"Managed stream did not restore the previous window geometry.");
             Press("最小化");
             Check(IsIconic(hwnd),"Minimize must target the actual stream window.");
             viewer.ActivateStream();
             Check(!IsIconic(hwnd),"The stream could not be restored.");
-            Press("结束会话");
-            Check(stopped,"The HUD stop action must belong to the CampusLink session.");
+
+            Press("全屏");
+            await ConfirmCloseAsync(false);
+            Check(!stopped && buttons[2].IsVisible,"Cancelling close must keep the stream and its controls.");
+            await ConfirmCloseAsync(true);
+            Check(stopped,"Confirming close must end the CampusLink session.");
 
             void Press(string name) => hud.Menu.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,name))
                 .RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+
+            async Task ConfirmCloseAsync(bool confirm)
+            {
+                var answer=viewer.Dispatcher.InvokeAsync(()=>
+                {
+                    var dialog=Application.Current.Windows.OfType<PopupWindow>().Single(w=>w.Title=="关闭远程桌面？");
+                    dialog.DialogResult=confirm;
+                },DispatcherPriority.ApplicationIdle);
+                buttons[2].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                await answer.Task;
+            }
         }
         finally { viewer.Dismiss(); }
-        Console.WriteLine("PASS shared streaming HUD, clipboard commands, and cross-process window geometry");
+        Console.WriteLine("PASS streaming HUD, clipboard commands, native caption and fullscreen controls");
 
         async Task WaitForOverlayAsync()
         {
@@ -215,6 +267,10 @@ internal static class StreamingDesktopProbe
     [DllImport("user32.dll")] private static extern bool GetClientRect(nint hwnd,out Rect rect);
     [DllImport("user32.dll")] private static extern bool ClientToScreen(nint hwnd,ref NativePoint point);
     [DllImport("user32.dll")] private static extern bool IsIconic(nint hwnd);
+    [DllImport("user32.dll")] private static extern bool IsZoomed(nint hwnd);
+    [DllImport("user32.dll")] private static extern bool ShowWindow(nint hwnd,int command);
+    [DllImport("user32.dll",EntryPoint="GetWindowLongW")] private static extern int GetWindowLong(nint hwnd,int index);
+    [DllImport("user32.dll")] private static extern bool SetWindowPos(nint hwnd,nint after,int x,int y,int width,int height,uint flags);
 
     private static void CheckBlocker(bool local,bool remote,bool trust,string address,string expected,bool closed=false)
     {

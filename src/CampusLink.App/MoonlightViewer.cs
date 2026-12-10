@@ -12,6 +12,7 @@ namespace CampusLink.App;
 internal sealed partial class MoonlightViewer : Window
 {
     private const int StyleIndex=-16, WindowChrome=0x00cf0000;
+    private const int MaximizedStyle=0x01000000, PopupStyle=unchecked((int)0x80000000);
     private readonly nint stream;
     private readonly DesktopHud hud=new();
     private readonly DispatcherTimer tracking;
@@ -22,11 +23,10 @@ internal sealed partial class MoonlightViewer : Window
     private DesktopDisplayPower? power;
     private WindowPlacement placement;
     private int originalStyle;
-    private NativeRect? overlayBounds;
     private bool fullscreen, focused, closed;
 
     internal MoonlightViewer(nint stream,string title,bool clipboard,Action<bool> syncClipboard,
-        Action<bool> focusChanged,Action stop,Action displayOff)
+        Action<bool> focusChanged,Action stop,Action displayOff,WindowState initialState=WindowState.Normal)
     {
         this.stream=stream;
         this.focusChanged=focusChanged;
@@ -41,7 +41,10 @@ internal sealed partial class MoonlightViewer : Window
         Width=Height=1;
         new WindowInteropHelper(this).Owner=stream;
         _=SetWindowText(stream,title);
-        hud.Text="串流中";
+        EnsureWindowedFrame();
+        if (initialState==WindowState.Maximized) _=ShowWindow(stream,3); // SW_MAXIMIZE
+        else if (initialState==WindowState.Minimized) MinimizeStream();
+        hud.Text="已连接 · 等待画面…";
         UpdateLink(default);
         hud.ShowSignal();
         if (clipboard)
@@ -61,7 +64,7 @@ internal sealed partial class MoonlightViewer : Window
         hud.AddMonitorAction(initiallyVisible:true);
         hud.Menu.Items.Add(new Separator());
         hud.Action("结束会话","close",stop);
-        fullscreenControls=hud.FullscreenControls(MinimizeStream,ToggleFullscreen,()=>
+        fullscreenControls=hud.FullscreenControls(MinimizeStream,RestoreCaption,()=>
         {
             if (PopupWindow.Confirm(this,"关闭远程桌面？",
                 "远程桌面将关闭，你将返回 CampusLink 主界面。","关闭远程桌面")) stop();
@@ -99,6 +102,8 @@ internal sealed partial class MoonlightViewer : Window
         if (closed) return;
         if (!IsWindow(stream)) { Close(); return; }
         AlignOverlay();
+        fullscreenControls.Visibility=fullscreen || !HasWindowedFrame(GetWindowLong(stream,StyleIndex))
+            ? Visibility.Visible : Visibility.Collapsed;
         var foreground=GetForegroundWindow();
         bool active=!IsIconic(stream) &&
             (foreground==stream || foreground==new WindowInteropHelper(this).Handle || hud.Menu.IsOpen);
@@ -113,9 +118,9 @@ internal sealed partial class MoonlightViewer : Window
         if (IsIconic(stream) || !GetClientRect(stream,out var rect) || rect.Right<=0 || rect.Bottom<=0 ||
             !ClientToScreen(stream,ref origin)) return;
         var bounds=new NativeRect(origin.X,origin.Y,origin.X+rect.Right,origin.Y+rect.Bottom);
-        if (overlayBounds==bounds) return;
-        if (SetWindowPos(new WindowInteropHelper(this).Handle,0,bounds.Left,bounds.Top,rect.Right,rect.Bottom,0x14))
-            overlayBounds=bounds;
+        var overlay=new WindowInteropHelper(this).Handle;
+        if (GetWindowRect(overlay,out var actual) && actual==bounds) return;
+        _=SetWindowPos(overlay,0,bounds.Left,bounds.Top,rect.Right,rect.Bottom,0x14);
     }
 
     internal void ActivateStream()
@@ -132,6 +137,27 @@ internal sealed partial class MoonlightViewer : Window
 
     private void MinimizeStream() => ShowWindow(stream,6); // SW_MINIMIZE
 
+    private static bool HasWindowedFrame(int style) => (style&(PopupStyle|WindowChrome))==WindowChrome;
+
+    private void EnsureWindowedFrame()
+    {
+        int style=GetWindowLong(stream,StyleIndex);
+        if (HasWindowedFrame(style)) return;
+        // Keep the same system buttons, caption drag and Snap as the native viewer.
+        _=SetWindowLong(stream,StyleIndex,(style&~PopupStyle)|WindowChrome);
+        _=SetWindowPos(stream,0,0,0,0,0,0x37);
+    }
+
+    private void RestoreCaption()
+    {
+        if (fullscreen) ToggleFullscreen();
+        else
+        {
+            EnsureWindowedFrame();
+            ActivateStream();
+        }
+    }
+
     private void ToggleFullscreen()
     {
         if (!IsWindow(stream) || IsIconic(stream)) return;
@@ -140,10 +166,11 @@ internal sealed partial class MoonlightViewer : Window
             var monitor=System.Windows.Forms.Screen.FromHandle(stream).Bounds;
             placement=new() { Length=Marshal.SizeOf<WindowPlacement>() };
             if (!GetWindowPlacement(stream,ref placement)) return;
-            originalStyle=GetWindowLong(stream,StyleIndex);
-            if (originalStyle==0) return;
+            int style=GetWindowLong(stream,StyleIndex);
+            if (style==0) return;
+            originalStyle=style&~MaximizedStyle; // WindowPlacement restores the maximized state separately.
             if (placement.ShowCommand==3) _=ShowWindow(stream,9);
-            _=SetWindowLong(stream,StyleIndex,originalStyle & ~WindowChrome);
+            _=SetWindowLong(stream,StyleIndex,originalStyle&~WindowChrome);
             if (!SetWindowPos(stream,0,monitor.Left,monitor.Top,monitor.Width,monitor.Height,0x34))
             {
                 RestoreWindow();
@@ -152,7 +179,6 @@ internal sealed partial class MoonlightViewer : Window
         }
         else RestoreWindow();
         fullscreen=!fullscreen;
-        fullscreenControls.Visibility=fullscreen ? Visibility.Visible : Visibility.Collapsed;
         full.Header=fullscreen ? "退出全屏" : "全屏";
         ActivateStream();
     }
@@ -165,7 +191,7 @@ internal sealed partial class MoonlightViewer : Window
     }
 
     internal void UpdateLink(DesktopLinkQuality quality) => hud.UpdateLink(quality,"CampusLink 控制通道");
-    internal void SetVideo(string description) => hud.Text=description;
+    internal void SetVideo(string description) => hud.Text="串流中 · "+description;
 
     // Moonlight 6.5.11 reports the negotiated stream during decoder setup, not its live rendered FPS.
     internal static string? VideoDescription(string line)
@@ -213,6 +239,7 @@ internal sealed partial class MoonlightViewer : Window
     [DllImport("user32.dll")] private static extern bool IsWindow(nint hwnd);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(nint hwnd);
     [DllImport("user32.dll")] private static extern bool IsIconic(nint hwnd);
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(nint hwnd,out NativeRect rect);
     [DllImport("user32.dll")] private static extern bool GetClientRect(nint hwnd,out NativeRect rect);
     [DllImport("user32.dll")] private static extern bool ClientToScreen(nint hwnd,ref NativePoint point);
     [DllImport("user32.dll")] private static extern nint GetForegroundWindow();

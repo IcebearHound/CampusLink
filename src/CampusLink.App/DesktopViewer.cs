@@ -298,6 +298,13 @@ internal sealed class DesktopViewer : Window
         RenderHud();
     }
 
+    internal void UseNativeFrame()
+    {
+        ClearValue(StyleProperty);
+        WindowStyle=WindowStyle.SingleBorderWindow;
+        ResizeMode=ResizeMode.CanResize;
+    }
+
     internal void Accepted(bool canControl,bool textSupported)
     {
         control = canControl;
@@ -382,9 +389,8 @@ internal sealed class DesktopViewer : Window
             workArea=new Rect(transform.Transform(new Point(area.Left,area.Top)),transform.Transform(new Point(area.Right,area.Bottom)));
         }
         double centerX=Left+ActualWidth/2, centerY=Top+ActualHeight/2;
-        ClearValue(StyleProperty);
         // Use the actual Windows caption and resize frame so the shell can Snap the viewer.
-        WindowStyle=WindowStyle.SingleBorderWindow;
+        UseNativeFrame();
         MinWidth=Math.Min(440,workArea.Width);
         MinHeight=Math.Min(280,workArea.Height);
         if (appStatus is not null && bitmap is { } captured)
@@ -404,7 +410,6 @@ internal sealed class DesktopViewer : Window
         SizeToContent=SizeToContent.Manual;
         Left=Math.Max(workArea.Left,Math.Min(centerX-Width/2,workArea.Right-Width));
         Top=Math.Max(workArea.Top,Math.Min(centerY-Height/2,workArea.Bottom-Height));
-        ResizeMode=ResizeMode.CanResize;
         stage.Visibility=full.Visibility=monitorAction.Visibility=Visibility.Visible;
         UpdateInputResume();
         hud.ShowSignal();

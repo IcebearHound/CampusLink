@@ -28,7 +28,10 @@ internal static partial class Program
         if (args is ["--managed-stream-child"]) { Thread.Sleep(TimeSpan.FromSeconds(30)); return 0; }
         if (args is ["--managed-stream-window"])
         {
-            using var window=new System.Windows.Forms.Form { Text="Moonlight test stream",Width=680,Height=420 };
+            using var window=new System.Windows.Forms.Form
+            {
+                Text="Moonlight test stream",Width=680,Height=420,FormBorderStyle=System.Windows.Forms.FormBorderStyle.None
+            };
             System.Windows.Forms.Application.Run(window);
             return 0;
         }

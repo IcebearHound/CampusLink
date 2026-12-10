@@ -10,9 +10,9 @@ internal sealed class DesktopHud : Border
     private readonly TextBlock stats=new()
     {
         Foreground=Brushes.WhiteSmoke,FontSize=12,FontWeight=FontWeights.SemiBold,
-        VerticalAlignment=VerticalAlignment.Center,Margin=new(7,0,7,0)
+        VerticalAlignment=VerticalAlignment.Center,Margin=new(7,0,7,0),TextTrimming=TextTrimming.CharacterEllipsis
     };
-    private readonly StackPanel monitor=new() { Orientation=Orientation.Horizontal };
+    private readonly DockPanel monitor=new();
     private readonly TextBlock details=new() { LineHeight=19 };
     private readonly StackPanel signal=new()
     {
@@ -28,7 +28,10 @@ internal sealed class DesktopHud : Border
         Background=Brushes.Transparent,BorderBrush=Brushes.Transparent,Width=36,Padding=new(0)
     };
     internal ContextMenu Menu { get; }=new() { Placement=PlacementMode.Top,VerticalOffset=-6 };
-    internal string Text { set=>stats.Text=value; }
+    internal string Text
+    {
+        set { stats.Text=value; stats.ToolTip=value; }
+    }
 
     internal DesktopHud()
     {
@@ -45,9 +48,11 @@ internal sealed class DesktopHud : Border
             signal.Children.Add(bars[i]);
         }
         signal.ToolTip=details;
+        DockPanel.SetDock(signal,Dock.Left);
         monitor.Children.Add(signal);
         monitor.Children.Add(stats);
-        Child=new StackPanel { Orientation=Orientation.Horizontal,Children={monitor,More} };
+        DockPanel.SetDock(More,Dock.Right);
+        Child=new DockPanel { Children={More,monitor} };
         Background=Brush(18,25,38,230);
         CornerRadius=new(9);
         Margin=new(12);

@@ -42,6 +42,7 @@ internal sealed partial class RemoteDesktop
     {
         var window=new DesktopViewer(s.Peer.Name,_=>{},_=>false,()=>End(s),_=>{},_=>{},_=>{})
         { Title="新版远程桌面 · "+s.Peer.Name };
+        window.UseNativeFrame();
         s.Window=s.Viewer=window;
         ConfirmViewerClose(s,window);
         window.DisplayPowerChanged+=awake=>
@@ -271,7 +272,7 @@ internal sealed partial class RemoteDesktop
                 if (stream==0) throw new IOException("Moonlight 未能打开串流画面。请检查目标显示器和网络后重试。");
                 var viewer=new MoonlightViewer(stream,"新版远程桌面 · "+s.Peer.Name,s.Clipboard,enabled=>SetClipboard(s,enabled),
                     focused=>workspace.SetRemoteViewFocus(focused),()=>End(s),
-                    ()=>End(s,"本机显示器已关闭，新版远程桌面已结束。"));
+                    ()=>End(s,"本机显示器已关闭，新版远程桌面已结束。"),s.Viewer?.WindowState ?? WindowState.Normal);
                 if (session!=s) { viewer.Dismiss(); return; }
                 s.StreamViewer=viewer;
                 if (s.StreamVideo is { } video) viewer.SetVideo(video);
