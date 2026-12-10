@@ -21,6 +21,7 @@ internal sealed partial class MoonlightViewer : Window
     private readonly MenuItem full;
     private readonly Border fullscreenControls;
     private readonly Border desktopCover;
+    private readonly Border inputNotice;
     private DesktopDisplayPower? power;
     private WindowPlacement placement;
     private int originalStyle;
@@ -95,7 +96,18 @@ internal sealed partial class MoonlightViewer : Window
             HorizontalAlignment=HorizontalAlignment.Center, VerticalAlignment=VerticalAlignment.Center,
             Child=new TextBlock { Text=DesktopViewer.SecureDesktopText,Foreground=Brushes.WhiteSmoke,TextWrapping=TextWrapping.Wrap }
         };
-        Content=new Grid { Children={hud,fullscreenControls,desktopCover} };
+        inputNotice=new Border
+        {
+            Visibility=Visibility.Collapsed, CornerRadius=new(7), Background=hud.Background, Padding=new(12,9,12,9),
+            Margin=new(16), MaxWidth=420, IsHitTestVisible=false,
+            HorizontalAlignment=HorizontalAlignment.Center, VerticalAlignment=VerticalAlignment.Top,
+            Child=new TextBlock
+            {
+                Text="前台应用正在以管理员身份运行，Windows 已限制远程键鼠。请在被控电脑上切回普通窗口；画面无需重连。",
+                Foreground=Brushes.WhiteSmoke,TextWrapping=TextWrapping.Wrap
+            }
+        };
+        Content=new Grid { Children={hud,inputNotice,fullscreenControls,desktopCover} };
         keys=new(Dispatcher,stream,()=>IsVisible,vk=>vk!=0x7a && (vk!=0x1b || !fullscreen),(vk,down)=>
         {
             if (down) ToggleFullscreen();
@@ -240,7 +252,11 @@ internal sealed partial class MoonlightViewer : Window
 
     internal void UpdateLink(DesktopLinkQuality quality) => hud.UpdateLink(quality,"CampusLink 控制通道");
     internal void SetVideo(string description) => hud.Text="串流中 · "+description;
-    internal void DesktopPaused(bool paused) => desktopCover.Visibility=paused ? Visibility.Visible : Visibility.Collapsed;
+    internal void SetDesktopState(bool paused,bool inputBlocked)
+    {
+        desktopCover.Visibility=paused ? Visibility.Visible : Visibility.Collapsed;
+        inputNotice.Visibility=!paused && inputBlocked ? Visibility.Visible : Visibility.Collapsed;
+    }
 
     // Moonlight 6.5.11 reports the negotiated stream during decoder setup, not its live rendered FPS.
     internal static string? VideoDescription(string line)

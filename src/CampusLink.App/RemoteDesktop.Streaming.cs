@@ -224,7 +224,13 @@ internal sealed partial class RemoteDesktop
             s.Phase==Phase.Viewing && body.Length==1 && body.Span[0]<=1)
         {
             s.DesktopPaused=body.Span[0]==1;
-            s.StreamViewer?.DesktopPaused(s.DesktopPaused);
+            s.StreamViewer?.SetDesktopState(s.DesktopPaused,s.StreamInputBlocked);
+        }
+        else if (kind==DesktopMessage.StreamInputBlocked && s.Phase==Phase.Viewing && !s.AwaitingPin &&
+            body.Length==1 && body.Span[0]<=1)
+        {
+            s.StreamInputBlocked=body.Span[0]==1;
+            s.StreamViewer?.SetDesktopState(s.DesktopPaused,s.StreamInputBlocked);
         }
         else if (AppSignal(s,kind,body)) return;
         else if (kind==DesktopMessage.Decline && s.Phase==Phase.Requesting)
@@ -233,14 +239,21 @@ internal sealed partial class RemoteDesktop
             End(s,"对方已结束远程桌面。",send:false);
     }
 
-    private void UpdateStreamDesktopPause(Session s)
+    private void UpdateStreamDesktopState(Session s)
     {
-        if (!s.Peer.Wire.SupportsRemoteAppWindows) return;
         bool paused=!DesktopInputTarget.IsInteractiveDesktop();
-        if (paused==s.DesktopPaused) return;
-        s.DesktopPaused=paused;
-        if (paused) s.ActiveApp?.Input?.Release();
-        Send(s,DesktopMessage.DesktopPaused,[(byte)(paused ? 1 : 0)]);
+        if (s.Peer.Wire.SupportsRemoteAppWindows && paused!=s.DesktopPaused)
+        {
+            s.DesktopPaused=paused;
+            if (paused) s.ActiveApp?.Input?.Release();
+            if (!Send(s,DesktopMessage.DesktopPaused,[(byte)(paused ? 1 : 0)])) return;
+        }
+        if (s.AwaitingPin) return;
+        bool blocked=!paused && DesktopInputTarget.ForegroundIsElevated();
+        if (blocked==s.StreamInputBlocked) return;
+        s.StreamInputBlocked=blocked;
+        // On the same authenticated control lane as the pause state. Older viewers ignore this message.
+        Send(s,DesktopMessage.StreamInputBlocked,[(byte)(blocked ? 1 : 0)]);
     }
 
     private async Task<bool> ConfirmStreamPin(Session s,string pin)
@@ -373,7 +386,7 @@ internal sealed partial class RemoteDesktop
                 s.Peer.Wire.SupportsRemoteAppWindows ? ()=>OpenAppPicker(s) : null);
             if (session!=s) { viewer.Dismiss(); return; }
             s.StreamViewer=viewer;
-            viewer.DesktopPaused(s.DesktopPaused);
+            viewer.SetDesktopState(s.DesktopPaused,s.StreamInputBlocked);
             BeginMetrics(s);
             if (s.StreamVideo is { } video) viewer.SetVideo(video);
             var request=s.Viewer;

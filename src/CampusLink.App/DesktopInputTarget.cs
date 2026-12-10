@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Security.Principal;
+using Microsoft.Win32.SafeHandles;
 using Drawing = System.Drawing;
 using Forms = System.Windows.Forms;
 
@@ -133,6 +134,21 @@ internal sealed class DesktopInputTarget(Drawing.Rectangle monitor)
         finally { CloseDesktop(handle); }
     }
 
+    internal static bool ForegroundIsElevated()
+    {
+        var window=GetForegroundWindow();
+        return GetWindowThreadProcessId(window,out uint process)!=0 && IsProcessElevated(process);
+    }
+
+    // Query only. In particular, do not infer elevation from a failed input event or a window title.
+    internal static bool IsProcessElevated(uint process)
+    {
+        using var handle=OpenProcess(0x1000,false,process); // PROCESS_QUERY_LIMITED_INFORMATION
+        if (handle.IsInvalid || !OpenProcessToken(handle,8,out var token)) return false; // TOKEN_QUERY
+        using (token)
+            return GetTokenInformation(token,20,out uint elevated,sizeof(uint),out _) && elevated!=0; // TokenElevation
+    }
+
     internal static void CursorPosition(Drawing.Rectangle monitor, Span<byte> body)
     {
         NativePoint position = default;
@@ -187,6 +203,11 @@ internal sealed class DesktopInputTarget(Drawing.Rectangle monitor)
     [StructLayout(LayoutKind.Sequential)] private struct KeyInput { public ushort VirtualKey,Scan; public uint Flags,Time; public IntPtr Extra; }
     [DllImport("user32.dll",SetLastError=true)] private static extern uint SendInput(uint count, NativeInput[] inputs, int size);
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint window,out uint process);
+    [DllImport("kernel32.dll")] private static extern SafeProcessHandle OpenProcess(uint access,bool inherit,uint process);
+    [DllImport("advapi32.dll")] private static extern bool OpenProcessToken(SafeProcessHandle process,uint access,out SafeAccessTokenHandle token);
+    [DllImport("advapi32.dll")] private static extern bool GetTokenInformation(SafeAccessTokenHandle token,int kind,
+        out uint value,int size,out int required);
     [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr hwnd,uint flags);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern bool GetMonitorInfo(IntPtr monitor,ref MonitorInfo info);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern bool EnumDisplayDevices(string device,uint index,ref DisplayDevice display,uint flags);

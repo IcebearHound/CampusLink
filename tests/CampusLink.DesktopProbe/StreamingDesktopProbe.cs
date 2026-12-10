@@ -22,6 +22,8 @@ internal static class StreamingDesktopProbe
     internal static async Task RunAsync(string? preview,CancellationToken token)
     {
         CheckKeyboardCapture();
+        Check(DesktopInputTarget.IsProcessElevated((uint)Environment.ProcessId)==!DesktopInputTarget.CanControl &&
+            !DesktopInputTarget.IsProcessElevated(0),"Reading the Windows token must distinguish elevation from an unreadable process.");
         Check(RemoteDesktop.StreamAddress(IPAddress.Parse("2001:db8::10"))=="[2001:db8::10]:47989","IPv6 endpoint formatting");
         Check(RemoteDesktop.StreamAddress(IPAddress.Parse("192.168.4.6"))=="192.168.4.6:47989","LAN endpoint formatting");
         Check(RemoteDesktop.StreamAddress(IPAddress.Parse("198.51.100.20")) is null &&
@@ -228,6 +230,27 @@ internal static class StreamingDesktopProbe
             Press("隐藏监控数据");
             Check(hud.More.IsVisible && !Elements<TextBlock>(hud).Single(text=>text.Text==status).IsVisible,
                 "The stream HUD must keep its menu after hiding metrics.");
+            var blocked=Elements<TextBlock>(viewer).Single(text=>text.Text.Contains("Windows 已限制远程键鼠",StringComparison.Ordinal));
+            var protectedDesktop=Elements<TextBlock>(viewer).Single(text=>text.Text==DesktopViewer.SecureDesktopText);
+            Check(!blocked.IsVisible && !protectedDesktop.IsVisible,"An unrestricted stream must not show input notices.");
+            viewer.SetDesktopState(paused:false,inputBlocked:true);
+            Check(blocked.IsVisible && !blocked.IsHitTestVisible && !protectedDesktop.IsVisible && hud.More.IsVisible,
+                "The elevation notice must not cover the stream or depend on HUD metrics being visible.");
+            if (preview is not null)
+            {
+                viewer.UpdateLayout();
+                var image=new RenderTargetBitmap((int)Math.Ceiling(viewer.ActualWidth),(int)Math.Ceiling(viewer.ActualHeight),
+                    96,96,PixelFormats.Pbgra32);
+                image.Render(viewer);
+                var png=new PngBitmapEncoder();
+                png.Frames.Add(BitmapFrame.Create(image));
+                using var file=File.Create(Path.ChangeExtension(preview,"input-blocked.png"));
+                png.Save(file);
+            }
+            viewer.SetDesktopState(paused:true,inputBlocked:true);
+            Check(!blocked.IsVisible && protectedDesktop.IsVisible,"The secure-desktop notice must take priority.");
+            viewer.SetDesktopState(paused:false,inputBlocked:false);
+            Check(!blocked.IsVisible && !protectedDesktop.IsVisible,"Returning to an unrestricted window must clear the notices.");
             var shortcuts=hud.Menu.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,"转发系统快捷键"));
             hud.More.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);

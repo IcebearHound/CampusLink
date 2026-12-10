@@ -86,6 +86,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         public HwndSource? Source;
         public bool Hotkey, Control;
         public bool DesktopPaused;
+        public bool StreamInputBlocked;
         public string? VerifiedKey, AutomaticMailbox;
         public long LastWorkspaceRequest;
         public DesktopLinkMonitor? Link;
@@ -268,7 +269,7 @@ internal sealed partial class RemoteDesktop : IDisposable
                 { End(s,"串流主机已退出，远程桌面已结束。"); return; }
                 if (s.Phase is not (Phase.Viewing or Phase.Hosting)) continue;
                 if (s.Parent is null && s.Phase==Phase.Hosting && s.Streaming)
-                    UpdateStreamDesktopPause(s);
+                    UpdateStreamDesktopState(s);
                 int queued=s.Peer.Wire.BufferedBytes;
                 const int pauseAt=384*1024;
                 if (queued<pauseAt && !Send(s,DesktopMessage.Pulse)) return;
