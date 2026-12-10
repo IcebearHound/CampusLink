@@ -56,7 +56,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         public bool AwaitingPin, LaunchingStream, StreamPeerApproved;
         public long LastHeard = started;
         public volatile Phase Phase = phase;
-        public bool AppInitiator;
+        public bool AppInitiator, AppAutoRead, AppUsesStreamGrant;
         public nint AppForeground;
         public RemoteAppWindows.Target[]? AppTargets;
         public RemoteAppWindows.Entry? AppChoice;
@@ -98,6 +98,7 @@ internal sealed partial class RemoteDesktop : IDisposable
     private readonly Action<string> notify;
     private readonly DeviceRequestAlerts requests;
     private readonly Func<KnownDevice,bool>? allowAutomatic;
+    private readonly Func<KnownDevice,bool>? allowTrustedApps;
     internal DesktopTrustedDevices? Trusted { get; }
     internal event Action<Peer,bool>? ClipboardSessionChanged;
     private volatile Session? session;
@@ -113,7 +114,8 @@ internal sealed partial class RemoteDesktop : IDisposable
     private static readonly TimeSpan SilenceTime = TimeSpan.FromSeconds(6);
     private const int StopHotkey = 0x3a19;
 
-    internal RemoteDesktop(Window main,Action<string> notify,DesktopTrustedDevices? trusted=null,Func<KnownDevice,bool>? allowAutomatic=null,TimeProvider? clock=null)
+    internal RemoteDesktop(Window main,Action<string> notify,DesktopTrustedDevices? trusted=null,Func<KnownDevice,bool>? allowAutomatic=null,TimeProvider? clock=null,
+        Func<KnownDevice,bool>? allowTrustedApps=null)
     {
         this.main = main;
         this.clock = clock ?? TimeProvider.System;
@@ -121,6 +123,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         requests = (main as MainWindow)?.Requests ?? new(main);
         Trusted=trusted;
         this.allowAutomatic=allowAutomatic;
+        this.allowTrustedApps=allowTrustedApps;
         SystemEvents.SessionSwitch += SessionSwitch;
         SystemEvents.DisplaySettingsChanged += DisplayChanged;
     }
@@ -215,9 +218,9 @@ internal sealed partial class RemoteDesktop : IDisposable
             await s.Peer.Wire.WaitReadyAsync(s.Life.Token);
             if (session!=s) return;
             byte[]? proof=null;
-            try { if (!s.App) proof=Trusted?.Proof(s.Peer.Wire,s.Id,s.Streaming); }
+            try { proof=Trusted?.Proof(s.Peer.Wire,s.Id,s.Streaming,s.App); }
             catch (Exception ex) when (ex is IOException or System.Security.Cryptography.CryptographicException)
-            { notify("无法验证已保存的屏幕和键鼠授权，可能需要对方重新同意。"); }
+            { notify("无法验证本机的远程设备身份，可能需要对方重新同意。"); }
             s.RequestSent=true;
             s.RequestSentAt=clock.GetTimestamp();
             if (s.Streaming && proof is null)
@@ -360,9 +363,10 @@ internal sealed partial class RemoteDesktop : IDisposable
                 {
                     bool streaming=kind==DesktopMessage.StreamRequest;
                     bool app=kind==DesktopMessage.AppRequest;
-                    if (app ? body.IsEmpty && peer.Wire.SupportsRemoteApp : (!streaming && body.IsEmpty) || body.Length==155)
+                    if ((!app || peer.Wire.SupportsRemoteApp) &&
+                        ((!streaming && body.IsEmpty) || (body.Length==155 && (!app || peer.Wire.SupportsRemoteAppTrust))))
                     {
-                        string? key=body.IsEmpty ? null : peer.Wire.VerifyTrustProof(id,body.Span,streaming);
+                        string? key=body.IsEmpty ? null : peer.Wire.VerifyTrustProof(id,body.Span,streaming,app);
                         await main.Dispatcher.InvokeAsync(()=>
                         {
                             try
@@ -564,7 +568,7 @@ internal sealed partial class RemoteDesktop : IDisposable
             s.RequestReceived=true;
             Interlocked.Exchange(ref s.LastHeard,clock.GetTimestamp());
             s.Viewer?.WaitingForPeer(received:true);
-            s.AppPicker?.SetStatus("对方已收到，等待同意显示应用列表…");
+            s.AppPicker?.SetStatus("对方已收到，正在等候应用列表…");
         }
         else if (kind==DesktopMessage.Accept && !s.App && s.Phase==Phase.Requesting && body.Length==1 && body.Span[0]<=1)
         {
@@ -665,15 +669,15 @@ internal sealed partial class RemoteDesktop : IDisposable
             Visibility=WorkspaceOwner is null ? Visibility.Collapsed : Visibility.Visible };
         body.Children.Add(clipboard);
         body.Children.Add(workspace);
-        var remember=new CheckBox { Content="信任此设备，以后同一屏幕及权限无需再确认",
+        var remember=new CheckBox { Content="信任此设备：免确认共享同一屏幕及其应用",
             Margin=new(0,0,0,8),Visibility=Trusted is not null && key is not null ? Visibility.Visible : Visibility.Collapsed };
         remember.SetResourceReference(Control.ForegroundProperty,"Ink");
         body.Children.Add(remember);
-        var wake=new CheckBox {Content="允许此设备从 CampusLink 打开 Windows 登录",Margin=new(24,0,0,4),Visibility=Visibility.Collapsed};
-        remember.Checked+=(_,_)=>wake.Visibility=Visibility.Visible;
-        remember.Unchecked+=(_,_)=>{ wake.IsChecked=false; wake.Visibility=Visibility.Collapsed; };
+        var wake=new CheckBox {Content="保留此设备的 Windows 登录入口",Margin=new(24,0,0,4),Visibility=Visibility.Collapsed};
+        remember.Checked+=(_,_)=> { wake.IsChecked=true; wake.Visibility=Visibility.Visible; };
+        remember.Unchecked+=(_,_)=> { wake.IsChecked=false; wake.Visibility=Visibility.Collapsed; };
         body.Children.Add(wake);
-        Caption(body,"Windows 登录仍由 Windows 验证。");
+        Caption(body,"未登录时需先在目标电脑开启 Windows 远程桌面。首次登录通常由 Windows 弹窗要求输入凭据。");
         var buttons=Buttons(body);
         ActionButton(buttons,"拒绝",()=>End(s,decline:true));
         var accept=ActionButton(buttons,"开始共享",()=>
@@ -1045,19 +1049,32 @@ internal sealed partial class RemoteDesktop : IDisposable
     }
 
     private void DisplayChanged(object? sender, EventArgs e) =>
-        _=main.Dispatcher.InvokeAsync(() => { if (session is { Phase:Phase.Hosting or Phase.Approval } s) End(s,"显示器配置已改变，请重新发起协助。"); });
+        _=main.Dispatcher.InvokeAsync(() =>
+        {
+            if (session is { Phase:Phase.Hosting or Phase.Approval } s)
+                End(s,"显示器配置已改变，请重新发起协助。");
+            else if (session is { App:true, AppInitiator:false, Phase:Phase.AppPicking or Phase.AppOpening } app)
+                End(app,"显示器配置已改变，请重新发起协助。");
+        });
 
     internal void RevokeTrust(string key)
     {
         Trusted?.Revoke(key);
-        if (session is { Streaming:false,VerifiedKey: var active } s && active==key)
+        if (session is { Streaming:false,VerifiedKey: var active } s && active==key &&
+            (!s.App || (s.AppAutoRead && s.AutomaticMailbox is null && !s.AppUsesStreamGrant)))
             End(s,"已取消此设备的信任并结束共享。");
     }
 
     internal void RevokeAutomatic(string mailbox)
     {
-        if (session is { AutomaticMailbox: var active } s && active==mailbox)
+        if (session is { AutomaticMailbox: var active } s && active==mailbox && !s.App)
             End(s,"已关闭自动同意并结束共享。");
+    }
+
+    internal void RevokeDeviceTrust(string mailbox)
+    {
+        if (session is { AutomaticMailbox: var active } s && active==mailbox)
+            End(s,"已关闭设备信任并结束共享。");
     }
 
     public void Dispose()

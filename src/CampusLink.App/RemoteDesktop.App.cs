@@ -16,6 +16,12 @@ internal sealed partial class RemoteDesktop
             return;
         }
         s.AppForeground=RemoteAppWindows.Foreground;
+        if (TrustAppRead(s))
+        {
+            _=Watch(s);
+            ShareAppList(s,null,control:false);
+            return;
+        }
         var window=requests.Create("远程应用请求",out var body,444);
         s.Window=window;
         Caption(body,$"「{s.Peer.Name}」想查看你当前打开的应用。允许后，对方可以看到窗口标题并选择要共享的窗口。");
@@ -36,22 +42,55 @@ internal sealed partial class RemoteDesktop
         _=Watch(s);
     }
 
-    private void ShareAppList(Session s,StackPanel body,bool control)
+    private bool TrustAppRead(Session s)
+    {
+        try
+        {
+            if (s.Peer.AutomaticIdentity is { } identity && allowTrustedApps?.Invoke(identity)==true)
+            {
+                s.AutomaticMailbox=identity.Mailbox;
+                return s.AppAutoRead=true;
+            }
+            if (Trusted?.Find(s.VerifiedKey) is { } grant)
+            {
+                var display=System.Windows.Forms.Screen.AllScreens.FirstOrDefault(m=>DesktopInputTarget.MonitorIdentity(m)==grant.Display);
+                if (display is null) return false;
+                s.SharedArea=display.Bounds;
+                return s.AppAutoRead=true;
+            }
+            if (Trusted?.FindStream(s.VerifiedKey) is not null &&
+                System.Windows.Forms.Screen.PrimaryScreen is { } primary)
+            {
+                s.SharedArea=primary.Bounds;
+                s.AppUsesStreamGrant=true;
+                return s.AppAutoRead=true;
+            }
+        }
+        catch (IOException ex) { notify(ex.Message); }
+        return false;
+    }
+
+    private void ShareAppList(Session s,StackPanel? body,bool control)
     {
         if (session!=s || s.Phase!=Phase.Approval || EndIfExpired(s)) return;
         if (!DesktopInputTarget.IsInteractiveDesktop()) { End(s,"当前 Windows 会话无法共享应用。",decline:true); return; }
 
         // HWNDs and process identities stay on the host. Only this approved snapshot can be picked.
-        var targets=RemoteAppWindows.List(s.AppForeground,s.AppGroup,limit:s.AppGroup ? RemoteAppWindows.CatalogLimit : RemoteAppWindows.Limit);
+        var targets=RemoteAppWindows.List(s.AppForeground,s.AppGroup && !s.AppAutoRead,s.SharedArea,
+            s.AppGroup ? RemoteAppWindows.CatalogLimit : RemoteAppWindows.Limit);
         if (targets.Length==0)
         {
             Send(s,DesktopMessage.AppUnavailable,[0]);
             End(s,"没有可共享的窗口，请先打开一个应用。",send:false);
             return;
         }
-        body.Children.Clear();
-        Caption(body,$"「{s.Peer.Name}」正在从你允许的列表中选择窗口。");
-        ActionButton(Buttons(body),"取消共享",()=>End(s));
+        if (body is not null)
+        {
+            body.Children.Clear();
+            Caption(body,$"「{s.Peer.Name}」正在从你允许的列表中选择窗口。");
+            ActionButton(Buttons(body),"取消共享",()=>End(s));
+        }
+        else if (!ShowSharingStatus(s,null,false,"正在共享应用")) return;
         s.AppTargets=targets;
         s.Phase=Phase.AppPicking;
         s.Control=control;
@@ -341,7 +380,7 @@ internal sealed partial class RemoteDesktop
         bool control=(s.Control || s.Streaming) && DesktopInputTarget.CanControl;
         if (s.AppGroup)
         {
-            if (!ShowSharingStatus(s,null,false,"正在共享应用",appControl:control)) return;
+            if (!s.AppAutoRead && !ShowSharingStatus(s,null,false,"正在共享应用",appControl:control)) return;
             s.Phase=Phase.Hosting;
             s.LastHeard=clock.GetTimestamp();
             s.Peer.LastRequest=0;
@@ -351,7 +390,7 @@ internal sealed partial class RemoteDesktop
         foreach (var (id,target) in requested)
         {
             if (appWindows.Count>=RemoteAppWindows.OpenLimit || !target.Shareable || !target.OnScreen(s.SharedArea) ||
-                !s.AppGroup && !control && target.Minimized ||
+                (s.AppAutoRead || !s.AppGroup && !control) && target.Minimized ||
                 appWindows.Values.Any(app=>app.AppTarget?.Handle==target.Handle))
             {
                 TrySend(s.Peer,id,DesktopMessage.AppUnavailable,[1]);
@@ -362,7 +401,7 @@ internal sealed partial class RemoteDesktop
             appWindows.TryAdd(id,app);
             added.Add(app);
         }
-        if ((s.AppGroup || control) && DesktopInputTarget.IsInteractiveDesktop())
+        if ((s.AppGroup && !s.AppAutoRead || control) && DesktopInputTarget.IsInteractiveDesktop())
         {
             foreach (var app in added)
                 if (app.AppTarget!.Minimized) app.AppTarget.Activate();
@@ -450,7 +489,7 @@ internal sealed partial class RemoteDesktop
             var icon=await Task.Run(()=>RemoteAppWindows.ReadIcon(target),ct);
             if (!IsCurrent(s) || EndIfExpired(s)) return;
             if (!target.Available) throw new IOException("应用窗口已不可用。");
-            if (s.Parent is null && !ShowSharingStatus(s,null,false,"正在共享应用："+target.Entry.Title)) return;
+            if (s.Parent is null && !s.AppAutoRead && !ShowSharingStatus(s,null,false,"正在共享应用："+target.Entry.Title)) return;
             if (s.Control) s.Input=new DesktopInputTarget(default);
             var metrics=s.Parent is null ? BeginMetrics(s) : s.Parent.AppGroup ? s.Parent.Metrics : null;
             var stream=s.Stream=new DesktopStream(metrics:metrics);

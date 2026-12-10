@@ -37,6 +37,7 @@ public sealed class DesktopTransport
     public bool SupportsTextInput { get; internal set; }
     public bool SupportsRemoteApp { get; internal set; }
     public bool SupportsRemoteAppWindows { get; internal set; }
+    internal bool SupportsRemoteAppTrust { get; set; }
     public bool SupportsRequestReceipt { get; internal set; }
     public bool SupportsLinkCheck { get; internal set; }
     internal int Generation { get; }
@@ -46,7 +47,7 @@ public sealed class DesktopTransport
         LocalScroll=LocalScroll,RemoteScroll=RemoteScroll,
         LocalStreaming=LocalStreaming,RemoteStreaming=RemoteStreaming,SupportsStreamingClipboard=SupportsStreamingClipboard,
         SupportsRequestReceipt=SupportsRequestReceipt,SupportsRemoteApp=SupportsRemoteApp,SupportsRemoteAppWindows=SupportsRemoteAppWindows,
-        SupportsLinkCheck=SupportsLinkCheck,LocalFingerprint=LocalFingerprint,
+        SupportsRemoteAppTrust=SupportsRemoteAppTrust,SupportsLinkCheck=SupportsLinkCheck,LocalFingerprint=LocalFingerprint,
         RemoteFingerprint=RemoteFingerprint,RemoteChallenge=RemoteChallenge
     };
     public DesktopVideoFormats LocalVideo { get; init; }
@@ -63,11 +64,15 @@ public sealed class DesktopTransport
     internal Guid RemoteChallenge;
     public bool SupportsTrust => LocalFingerprint is not null && RemoteFingerprint is not null && RemoteChallenge!=Guid.Empty;
 
-    public byte[]? CreateTrustProof(Guid request,ECDsa key,bool streaming=false) =>
-        request!=Guid.Empty && SupportsTrust ? DesktopTrustProof.Sign(key,RemoteChallenge,request,LocalFingerprint!,RemoteFingerprint!,streaming) : null;
+    public byte[]? CreateTrustProof(Guid request,ECDsa key,bool streaming=false) => CreateTrustProof(request,key,streaming,app:false);
+    internal byte[]? CreateTrustProof(Guid request,ECDsa key,bool streaming,bool app) =>
+        request!=Guid.Empty && SupportsTrust && (!app || SupportsRemoteAppTrust)
+            ? DesktopTrustProof.Sign(key,RemoteChallenge,request,LocalFingerprint!,RemoteFingerprint!,streaming,app) : null;
 
-    public string? VerifyTrustProof(Guid request,ReadOnlySpan<byte> proof,bool streaming=false) =>
-        request!=Guid.Empty && SupportsTrust ? DesktopTrustProof.Verify(proof,LocalChallenge,request,RemoteFingerprint!,LocalFingerprint!,streaming) : null;
+    public string? VerifyTrustProof(Guid request,ReadOnlySpan<byte> proof,bool streaming=false) => VerifyTrustProof(request,proof,streaming,app:false);
+    internal string? VerifyTrustProof(Guid request,ReadOnlySpan<byte> proof,bool streaming,bool app) =>
+        request!=Guid.Empty && SupportsTrust && (!app || SupportsRemoteAppTrust)
+            ? DesktopTrustProof.Verify(proof,LocalChallenge,request,RemoteFingerprint!,LocalFingerprint!,streaming,app) : null;
     public Task WaitReadyAsync(CancellationToken ct) => ready.Task.WaitAsync(TimeSpan.FromSeconds(8), ct);
     public IAsyncEnumerable<byte[]> ReadAsync(CancellationToken ct) => inbox.Reader.ReadAllAsync(ct);
     public int BufferedBytes => ready.Task.IsCompletedSuccessfully && !Closed.IsCancellationRequested &&

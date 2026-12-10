@@ -126,7 +126,7 @@ internal static partial class Program
     }
 
 
-    private static async Task RemoteAppFlow(string? preview,CancellationToken token)
+    private static async Task RemoteAppFlow(string? preview,CancellationToken token,bool trustedOnly=false)
     {
         if (!RemoteAppCapture.Supported) throw new IOException("The interactive Windows capture probe requires Windows Graphics Capture.");
         var root=Directory.CreateTempSubdirectory("campuslink-remote-app-");
@@ -151,11 +151,60 @@ internal static partial class Program
                 throw new IOException("Multi-window capability was not negotiated.");
 
             var notices=new System.Collections.Generic.List<string>();
-            using var requester=new RemoteDesktop(localMain,m=>{ notices.Add(m); Console.WriteLine("viewer: "+m); });
-            using var host=new RemoteDesktop(hostMain,m=>{ notices.Add(m); Console.WriteLine("host: "+m); });
+            var requesterTrust=new DesktopTrustedDevices(Path.Combine(root.FullName,"controller"));
+            var hostTrust=new DesktopTrustedDevices(Path.Combine(root.FullName,"host"));
+            var known=new KnownDevicesStore(Path.Combine(root.FullName,"host"));
+            using var requester=new RemoteDesktop(localMain,m=>{ notices.Add(m); Console.WriteLine("viewer: "+m); },requesterTrust);
+            using var host=new RemoteDesktop(hostMain,m=>{ notices.Add(m); Console.WriteLine("host: "+m); },hostTrust,
+                allowTrustedApps:known.AllowsTrustedApps);
             var peer=requester.Track(localFiles.Desktop,"测试电脑")!;
-            host.Track(hostFiles.Desktop,"发起设备");
+            var hostPeer=host.Track(hostFiles.Desktop,"发起设备")!;
             localMain.Show();
+
+            if (trustedOnly)
+            {
+                var challenge=Guid.NewGuid();
+                var proof=requesterTrust.Proof(localFiles.Desktop,challenge) ?? throw new IOException("No desktop trust proof.");
+                var key=hostFiles.Desktop.VerifyTrustProof(challenge,proof) ?? throw new IOException("No verified desktop identity.");
+                var otherTarget=RemoteAppWindows.List(0).Single(w=>w.Entry.Title==AppProbeOther);
+                var screen=System.Windows.Forms.Screen.FromHandle(otherTarget.Handle);
+                var display=DesktopInputTarget.MonitorIdentity(screen) ?? throw new IOException("No monitor identity.");
+                hostTrust.Trust(new(key,"发起设备",display,Control:true,Clipboard:true,Workspace:true));
+
+                requester.Request(peer,RemoteDesktop.Mode.App);
+                var trustedPicker=await WaitWindow("远程应用",token);
+                var trustedList=Elements<ListBox>(trustedPicker).Single();
+                await Until(()=>trustedList.IsVisible);
+                if (Application.Current.Windows.OfType<Window>().Any(w=>w.Title=="远程应用请求") ||
+                    trustedList.Items.Cast<ListBoxItem>().Any(i=>(i.Tag as RemoteAppWindows.Entry)?.Title==AppProbeMinimized))
+                    throw new IOException("Trusted app access prompted or allowed a minimized window to be restored.");
+                var safe=trustedList.Items.Cast<ListBoxItem>().First(i=>(i.Tag as RemoteAppWindows.Entry)?.Title==AppProbeOther);
+                trustedList.SelectedItem=safe;
+                Click(trustedPicker,"打开窗口");
+                await Until(()=>WindowsWithFrame(AppProbeOther).Any());
+                var viewer=WindowsWithFrame(AppProbeOther).Single();
+                if (viewer.CanForwardInput)
+                    throw new IOException("Read-only app trust inherited keyboard or mouse access.");
+                if (preview is not null)
+                    await SaveWindow(viewer,Path.ChangeExtension(preview,".trusted-viewer.png"));
+                host.RevokeTrust(key);
+                await Until(()=>requester.Viewer is null);
+
+                var identity=new KnownDevicesStore(Path.Combine(root.FullName,"controller")).Advertise("发起设备");
+                known.Remember(identity);
+                known.AllowAutomatic(identity.Mailbox,true);
+                hostPeer.AutomaticIdentity=identity;
+                requester.Request(peer,RemoteDesktop.Mode.App);
+                var pairedPicker=await WaitWindow("远程应用",token);
+                await Until(()=>Elements<ListBox>(pairedPicker).Single().IsVisible);
+                if (preview is not null)
+                    await SaveWindow(pairedPicker,Path.ChangeExtension(preview,".trusted-picker.png"));
+                known.AllowAutomatic(identity.Mailbox,false);
+                host.RevokeDeviceTrust(identity.Mailbox);
+                await Until(()=>!pairedPicker.IsVisible);
+                Console.WriteLine("PASS trusted app read-only, no approval, and live revocation for both desktop and paired-device trust.");
+                return;
+            }
 
             requester.Request(peer,RemoteDesktop.Mode.App);
             var picker=await WaitWindow("远程应用",token);
@@ -296,6 +345,7 @@ internal static partial class Program
             if (requester.Viewer!=desktop || !desktop.IsVisible || requester.Viewer.CanForwardInput)
                 throw new IOException("Opening or closing an app ended the parent desktop or widened its permissions.");
             Console.WriteLine("PASS opening and closing an app from a view-only desktop leaves the desktop connected.");
+
         }
         finally
         {

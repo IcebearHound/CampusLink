@@ -295,6 +295,17 @@ internal static class DesktopSmoke
             right.VerifyTrustProof(id,proof) is not null ||
             DesktopTrustProof.Verify(proof,left.LocalChallenge,id,left.RemoteFingerprint!,new byte[32]) is not null)
             throw new IOException("Trusted desktop proof is not bound to request, peer and negotiated DTLS connection.");
+        var appProof=right.CreateTrustProof(id,identity,streaming:false,app:true) ??
+            throw new IOException("Remote application trust was not negotiated.");
+        if (left.VerifyTrustProof(id,appProof,streaming:false,app:true)!=expected ||
+            left.VerifyTrustProof(id,appProof) is not null ||
+            left.VerifyTrustProof(id,appProof,streaming:true) is not null ||
+            left.VerifyTrustProof(id,proof,streaming:false,app:true) is not null ||
+            left.VerifyTrustProof(Guid.NewGuid(),appProof,streaming:false,app:true) is not null)
+            throw new IOException("Remote application proof is not isolated from desktop or other requests.");
+        right.SupportsRemoteAppTrust=false;
+        if (right.CreateTrustProof(id,identity,streaming:false,app:true) is not null)
+            throw new IOException("A legacy peer must receive the original app request without a proof.");
         proof[^1]^=1;
         if (left.VerifyTrustProof(id,proof) is not null) throw new IOException("Invalid signature was accepted.");
         Console.WriteLine("PASS desktop trust proof bound to the request and DTLS connection");

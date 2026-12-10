@@ -88,7 +88,7 @@ internal sealed partial class BrowserWorkspace
         }
         if (peers.Length==1) { desktop.Request(peers[0],mode); return; }
         int choice=PickRemoteDevice(app ? "远程应用" : streaming ? "远程桌面" : "备用远程桌面",
-            app ? "选择要查看应用的 Windows 设备。对方同意后才会显示窗口列表。"
+            app ? "选择要查看应用的 Windows 设备。已获信任可直接查看，其他设备需要对方确认。"
                 : streaming ? "选择要串流的 Windows 设备。新设备需由对方同意键鼠控制。"
                 : "选择要查看的 Windows 设备。对方同意后才会共享。",
             peers.Select(peer=>peer.Name).ToArray(),"请求协助");

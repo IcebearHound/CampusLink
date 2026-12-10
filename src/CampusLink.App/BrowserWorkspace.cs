@@ -84,7 +84,8 @@ internal sealed partial class BrowserWorkspace : IDisposable
     {
         this.main = main;
         known=new(main.LocalProfilePath);
-        desktop = new(main,main.ToastMessage,new DesktopTrustedDevices(main.LocalProfilePath),known.AllowsAutomaticDesktop);
+        desktop = new(main,main.ToastMessage,new DesktopTrustedDevices(main.LocalProfilePath),known.AllowsAutomaticDesktop,
+            allowTrustedApps:known.AllowsTrustedApps);
         desktop.ClipboardSessionChanged += DesktopClipboardChanged;
         this.cache = cache;
         this.service = service;

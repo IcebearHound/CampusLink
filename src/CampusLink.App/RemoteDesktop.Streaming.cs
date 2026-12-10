@@ -67,7 +67,7 @@ internal sealed partial class RemoteDesktop
         _=Watch(s);
         try
         {
-            if (Trusted?.StreamGrants.FirstOrDefault(g=>g.Key==key) is { } grant)
+            if (Trusted?.FindStream(key) is { } grant)
             { _=StartStreamHost(s,remember:false,grant.Clipboard); return; }
         }
         catch (IOException ex) { notify(ex.Message); }
@@ -78,7 +78,7 @@ internal sealed partial class RemoteDesktop
         var clipboard=new CheckBox { Content="同步新复制的文本和图片",IsChecked=true,Margin=new(0,8,0,0),
             Visibility=peer.Wire.SupportsStreamingClipboard && peer.Clipboard is not null ? Visibility.Visible : Visibility.Collapsed };
         panel.Children.Add(clipboard);
-        var remember=new CheckBox {Content="信任此设备，以后无需再确认本次授权",Margin=new(0,8,0,0),IsEnabled=Trusted is not null};
+        var remember=new CheckBox {Content="信任此设备：免确认远程桌面和查看主屏应用",Margin=new(0,8,0,0),IsEnabled=Trusted is not null};
         panel.Children.Add(remember);
         var actions=Buttons(panel);
         ActionButton(actions,"拒绝",()=>End(s,decline:true));
@@ -412,7 +412,7 @@ internal sealed partial class RemoteDesktop
     internal void RevokeStreamTrust(string key)
     {
         Trusted?.RevokeStream(key);
-        if (session is { Streaming:true,VerifiedKey:var active } s && active==key)
+        if (session is { VerifiedKey:var active } s && active==key && (s.Streaming || s.AppUsesStreamGrant))
             End(s,"已撤销远程桌面信任，并结束共享。");
     }
 

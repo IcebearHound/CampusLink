@@ -1,6 +1,8 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -17,6 +19,7 @@ internal static class KnownSettingsProbe
 {
     internal static async Task RunAsync(string? capture,CancellationToken ct)
     {
+        await LoginReadiness(ct);
         var root=Directory.CreateTempSubdirectory("campuslink-known-desktop-");
         string receiver=Path.Combine(root.FullName,"receiver"), sender=Path.Combine(root.FullName,"sender");
         var fixture=new Window {Title="CampusLink historical-device fixture",Width=440,Height=240,
@@ -102,6 +105,29 @@ internal static class KnownSettingsProbe
                 }
             root.Delete();
         }
+    }
+
+    private static async Task LoginReadiness(CancellationToken ct)
+    {
+        const string target="lab-pc:3390";
+        if (!WindowsRemoteLogin.ClientStart(target,allowSavedCredentials:true).ArgumentList.SequenceEqual(new[]{"/v:"+target}) ||
+            !WindowsRemoteLogin.ClientStart(target,allowSavedCredentials:false).ArgumentList.SequenceEqual(new[]{"/v:"+target,"/prompt"}))
+            throw new IOException("Paired login should let Windows reuse credentials; manual targets must prompt.");
+
+        using var server=new Socket(AddressFamily.InterNetwork,SocketType.Stream,ProtocolType.Tcp);
+        server.Bind(new IPEndPoint(IPAddress.Loopback,0));
+        var endpoint=(IPEndPoint)server.LocalEndPoint!;
+        int wakeCalls=0;
+        string? message=null;
+        await WindowsRemoteLogin.WaitForLogin(new Uri($"rdp://{endpoint}"),_ =>
+        {
+            ++wakeCalls;
+            server.Listen(1); // Simulate the RDP listener becoming ready while the peer boots.
+            throw new IOException("This fixture cannot send wake packets.");
+        },paired:true,text=>message=text,ct);
+        if (wakeCalls!=1 || message?.Contains("开机",StringComparison.Ordinal)!=true)
+            throw new IOException("The paired login did not wait for boot when Wake-on-LAN was unavailable.");
+        Console.WriteLine("PASS paired credential policy and cold-start readiness retry after a failed wake");
     }
 
     private static System.Collections.Generic.IEnumerable<T> Find<T>(DependencyObject root) where T:DependencyObject

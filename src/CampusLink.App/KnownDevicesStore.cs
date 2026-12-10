@@ -109,6 +109,9 @@ internal sealed class KnownDevicesStore(string root)
                 ? d with {AutoDesktop=allow} : d).ToList() });
     }
 
+    internal bool AllowsTrustedApps(KnownDevice peer) =>
+        Find(peer.Mailbox) is {AutoConnect:true} entry && entry.Device.PublicKey==peer.PublicKey;
+
     internal bool AllowsAutomaticDesktop(KnownDevice peer) =>
         Find(peer.Mailbox) is {AutoConnect:true,AutoDesktop:true} entry && entry.Device.PublicKey==peer.PublicKey;
 

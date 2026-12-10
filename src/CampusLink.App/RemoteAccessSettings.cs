@@ -67,7 +67,7 @@ internal sealed class RemoteAccessSettings
         var summary=new TextBlock {Text=known.Count==0 ? "尚无已配对的电脑" : $"已配对 {known.Count} 台  ·  已获取 {ready} 台的唤醒资料",
             TextWrapping=TextWrapping.Wrap,FontWeight=FontWeights.SemiBold,Margin=new(0,10,0,3)};
         overview.Children.Add(summary);
-        Note(overview,known.Count==0 ? "先与另一台 Windows 电脑配对，无需填写地址。" : "配对后自动获取网卡资料；唤醒不授予远程控制或 Windows 登录权限。");
+        Note(overview,known.Count==0 ? "先与另一台 Windows 电脑配对，无需填写地址。" : "配对后自动获取网卡资料。开机未登录时，可从设备卡打开 Windows 登录；目标端需先开启系统远程桌面。");
         if (showDevices is not null)
         {
             var buttons=new WrapPanel {Margin=new(0,11,0,0)};

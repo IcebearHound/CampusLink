@@ -69,7 +69,7 @@ internal sealed partial class BrowserWorkspace
         else
         {
             card.Children.Add(MainWindow.CardHeading("设备信任","lock"));
-            Caption(card,"信任按设备设置。重新连接会回到该设备最近配对的设备组。");
+            Caption(card,"信任按设备设置：自动重连，也可直接查看应用窗口，不授权键鼠。");
         }
 
         foreach (var item in items)
@@ -118,7 +118,7 @@ internal sealed partial class BrowserWorkspace
             string host=LocalWake.NearbyAddress(device.Networks)?.ToString() ?? device.Computer;
             if (host.Length==0) { main.ToastMessage("没有可用的 Windows 登录地址，请先连接设备以刷新资料。"); return; }
             WindowsRemoteLogin.Show(main,$"{host}:{device.RdpPort}",device.Networks.Length==0 ? null :
-                ct=>LocalWake.WakeKnownAsync(device.Networks,ct));
+                ct=>LocalWake.WakeKnownAsync(device.Networks,ct),paired:true);
         }
         catch (Exception ex) when (ex is IOException or System.Net.NetworkInformation.NetworkInformationException)
         { main.ToastMessage(ex.Message); }
@@ -146,10 +146,14 @@ internal sealed partial class BrowserWorkspace
                 else
                 {
                     CancelIncoming(item.Device.Mailbox);
-                    desktop.RevokeAutomatic(item.Device.Mailbox);
+                    desktop.RevokeDeviceTrust(item.Device.Mailbox);
                 }
-                if (rememberedLink is { } live && live.Peer.Mailbox==item.Device.Mailbox)
+                if (rememberedLink is { } live && live.Peer.Mailbox==item.Device.Mailbox &&
+                    ReferenceEquals(live.Link,transfers.Connection))
+                {
                     transfers.SetReconnectPermission(live.Link,allow);
+                    if (allow && desktopPeer is { } peer) peer.AutomaticIdentity=live.Peer;
+                }
             }
             catch (Exception ex) when (Expected(ex) || ex is CryptographicException) { main.ToastMessage(Message(ex)); }
             PaintKnownDevices();
@@ -207,7 +211,7 @@ internal sealed partial class BrowserWorkspace
         {
             known.Forget(item.Device.Mailbox);
             if (attempt is { SavedDevice:{ } target } && target.Mailbox==item.Device.Mailbox) Stop();
-            desktop.RevokeAutomatic(item.Device.Mailbox);
+            desktop.RevokeDeviceTrust(item.Device.Mailbox);
             if (rememberedLink is { } live && live.Peer.Mailbox==item.Device.Mailbox)
             {
                 rememberedLink=null;

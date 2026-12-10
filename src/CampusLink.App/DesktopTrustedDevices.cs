@@ -36,16 +36,17 @@ internal sealed class DesktopTrustedDevices(string root)
     public IReadOnlyList<DesktopGrant> Grants => Read()?.Grants ?? (IReadOnlyList<DesktopGrant>)Array.Empty<DesktopGrant>();
     internal IReadOnlyList<StreamGrant> StreamGrants => Read()?.Streaming ?? (IReadOnlyList<StreamGrant>)[];
 
-    internal byte[]? Proof(DesktopTransport wire,Guid request,bool streaming=false)
+    internal byte[]? Proof(DesktopTransport wire,Guid request,bool streaming=false,bool app=false)
     {
-        if (!wire.SupportsTrust) return null;
+        if (!wire.SupportsTrust || app && !wire.SupportsRemoteAppTrust) return null;
         var stored=Ensure();
         using var key=ECDsa.Create();
         key.ImportPkcs8PrivateKey(stored.Key,out _);
-        return wire.CreateTrustProof(request,key,streaming);
+        return wire.CreateTrustProof(request,key,streaming,app);
     }
 
     internal DesktopGrant? Find(string? key) => key is null ? null : Grants.FirstOrDefault(g=>g.Key==key);
+    internal StreamGrant? FindStream(string? key) => key is null ? null : StreamGrants.FirstOrDefault(g=>g.Key==key);
 
     internal void Trust(DesktopGrant grant)
     {
