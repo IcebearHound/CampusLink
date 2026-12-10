@@ -24,7 +24,7 @@ internal sealed partial class MoonlightViewer : Window
     private DesktopDisplayPower? power;
     private WindowPlacement placement;
     private int originalStyle;
-    private bool fullscreen, focused, closed, dismissed;
+    private bool fullscreen, focused, streamForeground, closed, dismissed;
 
     internal MoonlightViewer(nint stream,string title,bool clipboard,Action<bool> syncClipboard,
         Action<bool> focusChanged,Action stop,Action displayOff,WindowState initialState=WindowState.Normal,
@@ -119,8 +119,12 @@ internal sealed partial class MoonlightViewer : Window
         fullscreenControls.Visibility=fullscreen || !HasWindowedFrame(GetWindowLong(stream,StyleIndex))
             ? Visibility.Visible : Visibility.Collapsed;
         var foreground=GetForegroundWindow();
+        bool streamActive=foreground==stream;
+        // SDL regrabs system keys on focus gain. Keep the fullscreen Escape ahead of its hook.
+        if (fullscreen && streamActive && !streamForeground) keys.TryInstall(prioritize:true);
+        streamForeground=streamActive;
         bool active=!IsIconic(stream) &&
-            (foreground==stream || foreground==new WindowInteropHelper(this).Handle || hud.Menu.IsOpen);
+            (streamActive || foreground==new WindowInteropHelper(this).Handle || hud.Menu.IsOpen);
         if (active==focused) return;
         focused=active;
         focusChanged(active);
@@ -207,6 +211,7 @@ internal sealed partial class MoonlightViewer : Window
         }
         else RestoreWindow();
         fullscreen=!fullscreen;
+        if (fullscreen && streamForeground) keys.TryInstall(prioritize:true);
         full.Header=fullscreen ? "退出全屏" : "全屏";
         ActivateStream();
     }

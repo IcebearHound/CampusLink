@@ -31,9 +31,17 @@ internal sealed class DesktopKeyboardCapture : IDisposable
 
     internal bool Installed => hook!=0;
 
-    internal bool TryInstall()
+    internal bool TryInstall(bool prioritize=false)
     {
-        if (!Installed) hook=SetWindowsHookEx(13,callback,GetModuleHandle(0),0); // WH_KEYBOARD_LL
+        if (!Installed || prioritize)
+        {
+            var next=SetWindowsHookEx(13,callback,GetModuleHandle(0),0); // WH_KEYBOARD_LL
+            if (next!=0)
+            {
+                if (Installed) UnhookWindowsHookEx(hook);
+                hook=next;
+            }
+        }
         return Installed;
     }
 

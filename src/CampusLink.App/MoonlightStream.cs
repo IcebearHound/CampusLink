@@ -197,6 +197,9 @@ internal static class MoonlightStream
         command.Environment.Remove("MOONLIGHT_CLIPBOARD_HELPER");
         command.ArgumentList.Add("--display-mode");
         command.ArgumentList.Add("windowed");
+        // CampusLink's fullscreen changes the Win32 frame, not Moonlight's SDL display mode.
+        command.ArgumentList.Add("--capture-system-keys");
+        command.ArgumentList.Add("always");
         command.ArgumentList.Add("--no-ignore-aspect-ratio");
         command.WindowStyle=ProcessWindowStyle.Hidden;
         command.RedirectStandardError=true;

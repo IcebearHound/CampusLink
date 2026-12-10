@@ -21,6 +21,7 @@ internal static class StreamingDesktopProbe
 {
     internal static async Task RunAsync(string? preview,CancellationToken token)
     {
+        CheckKeyboardCapture();
         Check(RemoteDesktop.StreamAddress(IPAddress.Parse("2001:db8::10"))=="[2001:db8::10]:47989","IPv6 endpoint formatting");
         Check(RemoteDesktop.StreamAddress(IPAddress.Parse("192.168.4.6"))=="192.168.4.6:47989","LAN endpoint formatting");
         Check(RemoteDesktop.StreamAddress(IPAddress.Parse("198.51.100.20")) is null &&
@@ -167,6 +168,23 @@ internal static class StreamingDesktopProbe
             command.ArgumentList.Add(typeof(StreamingDesktopProbe).Assembly.Location);
         command.ArgumentList.Add(argument);
         return ManagedDesktopProcess.Start(command);
+    }
+
+    private static void CheckKeyboardCapture()
+    {
+        const string client="Moonlight.exe", endpoint="192.168.4.6:47989", capture="--capture-system-keys";
+        MoonlightDisplay display=new(new(1920,1080),60);
+        foreach (int fps in new[] { 60,30 })
+        {
+            var args=MoonlightStream.ManagedCommand(client,endpoint,true,display,fps).ArgumentList;
+            int option=args.IndexOf(capture), mode=args.IndexOf("--display-mode");
+            Check(option>=0 && option+1<args.Count && args[option+1]=="always" &&
+                mode>=0 && mode+1<args.Count && args[mode+1]=="windowed",
+                "The managed client must grab system shortcuts in its SDL window, including after a quality restart.");
+        }
+        foreach (bool pair in new[] { false,true })
+            Check(!MoonlightStream.Command(client,endpoint,pair,MoonlightQuality.Adaptive,false,display).ArgumentList.Contains(capture),
+                "Pairing and standalone streams must not override Moonlight's keyboard preferences.");
     }
 
     private static async Task CheckStreamHudAsync(CancellationToken token)
