@@ -100,7 +100,11 @@ internal sealed class RemoteAppCapture : IDisposable
         if (size.Width>0 && size.Height>0 && size.Width<=poolSize.Width && size.Height<=poolSize.Height) return frame;
         // A larger frame is clipped to the old surface; request a new one at the right size.
         frame.Dispose();
-        if (size.Width>0 && size.Height>0) StartCapture(size);
+        if (size.Width>0 && size.Height>0 && target.Available)
+        {
+            try { StartCapture(size); }
+            catch (IOException) when (!target.Available) { } // The owner minimized between the frame and pool resize.
+        }
         return null;
     }
 

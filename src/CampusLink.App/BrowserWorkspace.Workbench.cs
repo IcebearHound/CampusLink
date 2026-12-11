@@ -33,6 +33,17 @@ internal sealed partial class BrowserWorkspace
         return peers.Length==0 ? null : items=>SendToGroup(target,items,owner,peers);
     }
 
+    internal IEnumerable<QuickAccessItem> GroupFileShortcuts =>
+        rooms.Select(group=>new QuickAccessItem(Guid.NewGuid(),QuickAccessKind.Files,group.Name+" · 共享文件",Group:group.Id));
+
+    internal bool ShowQuickGroupFiles(Guid id)
+    {
+        var group=rooms.FirstOrDefault(room=>room.Id==id);
+        if (group is null || !workbenchCards.TryGetValue(group,out var card)) return false;
+        main.ShowGroupCard(card.Files);
+        return true;
+    }
+
     internal void RefreshWorkbenchFiles()
     {
         foreach (var card in workbenchCards.Values) card.Files.Refresh();

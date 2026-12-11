@@ -105,6 +105,32 @@ internal sealed partial class BrowserWorkspace
         RefreshKnownControls();
     }
 
+    internal IEnumerable<QuickAccessItem> DeviceShortcuts()
+    {
+        foreach (var device in known.Devices.Select(item=>item.Device))
+        {
+            yield return new(Guid.NewGuid(),QuickAccessKind.Device,device.Name,device.Mailbox);
+            yield return new(Guid.NewGuid(),QuickAccessKind.Desktop,device.Name+" · 远程桌面",device.Mailbox);
+        }
+    }
+
+    internal async Task OpenQuickDevice(string mailbox)
+    {
+        try
+        {
+            if (known.Find(mailbox) is not { } target)
+            {
+                main.ToastMessage("找不到这台设备的配对记录。");
+                return;
+            }
+            ShowSavedDevices();
+            if (!AllRoomPeers.Any(peer=>Ready(peer) &&
+                (peer.Pairing?.Mailbox==mailbox || peer.Desktop?.ShortcutMailbox==mailbox)))
+                await Reconnect(target);
+        }
+        catch (IOException ex) { main.ToastMessage(ex.Message); }
+    }
+
     private void ShowSavedDevices()
     {
         main.ShowDevicePage();

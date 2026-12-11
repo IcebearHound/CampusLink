@@ -62,7 +62,9 @@ public partial class App : Application
             return;
         }
         string? remoteDevice=RemoteDeviceShortcut.Parse(e.Args);
-        if (e.Args.FirstOrDefault()==RemoteDeviceShortcut.Switch && remoteDevice is null)
+        var remoteApp=RemoteDeviceShortcut.ParseApp(e.Args);
+        if (e.Args.FirstOrDefault()==RemoteDeviceShortcut.Switch && remoteDevice is null ||
+            e.Args.FirstOrDefault()==RemoteDeviceShortcut.AppSwitch && remoteApp is null)
         { Shutdown(1); return; }
         try
         {
@@ -77,13 +79,14 @@ public partial class App : Application
                 if (!ownsInstance)
                 {
                     if (maintenanceStartup || startInTray) { Shutdown(maintenanceStartup ? 1 : 0); return; }
-                    if (DesktopActivation.RequestAsync(DesktopActivation.PipeName,remoteDevice).GetAwaiter().GetResult())
+                    if (DesktopActivation.RequestAsync(DesktopActivation.PipeName,remoteDevice,remoteApp).GetAwaiter().GetResult())
                     { Shutdown(); return; }
                     // The previous instance may have exited during the handoff.
                     ownsInstance = TryTakeInstance();
                     if (!ownsInstance) { Shutdown(1); return; }
                 }
-                activation = new(DesktopActivation.PipeName, mailbox => Dispatcher.InvokeAsync(() => Activate(mailbox)));
+                activation = new(DesktopActivation.PipeName,mailbox=>Dispatcher.InvokeAsync(()=>Activate(mailbox)),
+                    id=>Dispatcher.InvokeAsync(()=>ActivateApp(id)));
             }
             profile = new Profile(sandbox);
             state = new RelayState(profile);
@@ -107,7 +110,9 @@ public partial class App : Application
             workspace.StartCacheCleanup();
             workspace.BeginUpdateChecks();
             if (remoteDevice is not null)
-                _=Dispatcher.InvokeAsync(() => Activate(remoteDevice),System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                _=Dispatcher.InvokeAsync(()=>Activate(remoteDevice),System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            if (remoteApp is { } idToOpen)
+                _=Dispatcher.InvokeAsync(()=>ActivateApp(idToOpen),System.Windows.Threading.DispatcherPriority.ApplicationIdle);
             if (e.Args.Length >= 3 && e.Args[0] is "--maintenance-probe" or "--maintenance-result" &&
                 Guid.TryParseExact(e.Args[1], "N", out Guid id) && int.TryParse(e.Args[2], out int helper))
                 Dispatcher.BeginInvoke(new Action(() => _ = FinishMaintenanceAsync(e.Args[0] == "--maintenance-probe", id, helper)),
@@ -242,6 +247,11 @@ public partial class App : Application
         if (Quitting) return;
         if (mailbox is null) ShowMain();
         else if (main is { } workspace) _=workspace.OpenSavedRemoteDesktopAsync(mailbox);
+    }
+
+    private void ActivateApp(Guid id)
+    {
+        if (!Quitting && main is { } workspace) _=workspace.OpenQuickApp(id);
     }
 
     private bool remoteViewFocused, restoreWidgetAfterRemote;

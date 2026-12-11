@@ -26,6 +26,9 @@ internal static class RemoteDesktopTaskbar
         window.SourceInitialized += (_, _) => SetIdentity(new WindowInteropHelper(window).Handle, appId,shortcut);
     }
 
+    internal static void SetShortcut(Window window,RemoteDeviceShortcut shortcut) =>
+        SetIdentity(new WindowInteropHelper(window).Handle,shortcut.AppId,shortcut);
+
     internal static void Clear(Window window) => SetIdentity(new WindowInteropHelper(window).Handle,null);
 
     private static void SetIdentity(nint hwnd,string? appId,RemoteDeviceShortcut? shortcut=null)
@@ -44,6 +47,7 @@ internal static class RemoteDesktopTaskbar
                         store.SetValue(in preventPinningKey,new() { Type=11,Value=-1 }); // VT_BOOL
                     else
                     {
+                        store.SetValue(in preventPinningKey,default);
                         SetString(store,commandKey,shortcut.Command);
                         SetString(store,iconKey,shortcut.IconResource);
                         SetString(store,nameKey,shortcut.DisplayName);

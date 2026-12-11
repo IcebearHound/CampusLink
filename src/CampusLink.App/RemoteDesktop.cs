@@ -66,7 +66,10 @@ internal sealed partial class RemoteDesktop : IDisposable
         public nint AppForeground;
         public RemoteAppWindows.Target[]? AppTargets;
         public RemoteAppWindows.Entry? AppChoice;
+        public QuickAccessItem? AppShortcut, PinnedApp;
         public RemoteAppPicker? AppPicker;
+        public RemoteAppTaskbar? AppTaskbar;
+        public bool AppRestoring;
         public Guid AppCatalogId;
         public List<RemoteAppWindows.Entry>? AppEntries;
         public long AppPickerStarted;
@@ -114,7 +117,7 @@ internal sealed partial class RemoteDesktop : IDisposable
     internal event Action<Peer,bool>? ClipboardSessionChanged;
     private volatile Session? session;
     private readonly ConcurrentDictionary<Guid,Session> appWindows=new();
-    private (Peer Peer,long At,Mode Mode,RemoteStreamPreset? Preset)? pendingRepair;
+    private (Peer Peer,long At,Mode Mode,RemoteStreamPreset? Preset,QuickAccessItem? AppShortcut)? pendingRepair;
     internal DesktopViewer? Viewer => session?.Viewer ?? appWindows.Values.FirstOrDefault(s=>s.Viewer is not null)?.Viewer;
     internal bool SessionActive => session is not null;
 
@@ -126,6 +129,18 @@ internal sealed partial class RemoteDesktop : IDisposable
         else return false;
         return true;
     }
+    internal bool ActivateSavedApp(QuickAccessItem entry)
+    {
+        if (session is not { Phase:Phase.Viewing } root || root.Peer.ShortcutMailbox!=entry.Mailbox || EndIfExpired(root)) return false;
+        var windows=appWindows.Values.Append(root).Where(app=>app.Viewer is not null && app.AppChoice is not null).ToArray();
+        var selected=entry.FindApp(windows.Select(app=>app.AppChoice!),restore:true);
+        if (selected is null) return false;
+        DesktopActivation.Show(windows.First(app=>ReferenceEquals(app.AppChoice,selected)).Viewer!);
+        return true;
+    }
+
+    internal void RequestSavedApp(Peer peer,QuickAccessItem app) => Request(peer,Mode.App,retried:false,null,app);
+
     private bool IsCurrent(Session s) => s.Parent is null ? session==s :
         session==s.Parent && appWindows.TryGetValue(s.Id,out var current) && current==s;
     private bool disposed;
@@ -166,19 +181,19 @@ internal sealed partial class RemoteDesktop : IDisposable
         if (pendingRepair is not { } pending || pending.Peer!=previous) return;
         pendingRepair=null;
         if (!disposed && repaired is not null && session is null && clock.GetElapsedTime(pending.At)<RepairTime)
-            Request(repaired,pending.Mode,retried:true,pending.Preset);
+            Request(repaired,pending.Mode,retried:true,pending.Preset,pending.AppShortcut);
     }
 
-    private void Request(Peer peer,Mode mode,bool retried,RemoteStreamPreset? preset)
+    private void Request(Peer peer,Mode mode,bool retried,RemoteStreamPreset? preset,QuickAccessItem? appShortcut=null)
     {
         bool app=mode==Mode.App, streaming=mode==Mode.Streaming;
         if (app && !peer.Wire.SupportsRemoteApp) { notify("对方的 Windows 版 CampusLink 不支持远程应用。"); return; }
         if (session is { } current && !EndIfExpired(current))
         {
             if (app && current.Peer==peer && current.Peer.Wire.SupportsRemoteAppWindows &&
-                !current.App && current.Phase==Phase.Viewing)
+                (!current.App || current.AppGroup && current.Peer.Wire.SupportsRemoteAppTaskbar) && current.Phase==Phase.Viewing)
             {
-                OpenAppPicker(current);
+                OpenAppPicker(current,appShortcut);
                 return;
             }
             if (current.StreamViewer is { } stream) stream.ActivateStream();
@@ -194,7 +209,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         { notify(blocker); return; }
         if (peer.Wire.Closed.IsCancellationRequested || peer.NeedsFreshChannel)
         {
-            if (retried || !TryRepair(peer,mode,preset)) notify("远程桌面通道未恢复。请重新连接设备后再试，无需重新配对。");
+            if (retried || !TryRepair(peer,mode,preset,appShortcut)) notify("远程桌面通道未恢复。请重新连接设备后再试，无需重新配对。");
             return;
         }
         if (!app) peer.WakeOffered=null;
@@ -209,7 +224,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         }
         if (app)
         {
-            OpenAppPicker(s);
+            OpenAppPicker(s,appShortcut);
             _=Watch(s);
             _=BeginRequest(s);
             return;
@@ -268,8 +283,13 @@ internal sealed partial class RemoteDesktop : IDisposable
             while (await timer.WaitForNextTickAsync(ct))
             {
                 if (!IsCurrent(s) || EndIfExpired(s)) return;
-                if (s.AppPicker is not null && !s.App && clock.GetElapsedTime(s.AppPickerStarted)>TimeSpan.FromMinutes(1))
+                if (s.AppPicker is not null && s.Phase==Phase.Viewing && clock.GetElapsedTime(s.AppPickerStarted)>TimeSpan.FromMinutes(1))
                 { CloseAppPicker(s); notify("选择远程应用已超时。"); }
+                if (s.AppTaskbar is { } bar && s.AppEntries is not null && clock.GetElapsedTime(s.AppPickerStarted)>TimeSpan.FromSeconds(12))
+                {
+                    s.AppEntries=null;
+                    bar.SetItems([],"读取应用超时，请刷新。");
+                }
                 if (s.Streaming && s.StreamHost is { Running:false })
                 { End(s,"串流主机已退出，远程桌面已结束。"); return; }
                 if (s.Phase is not (Phase.Viewing or Phase.Hosting)) continue;
@@ -340,14 +360,14 @@ internal sealed partial class RemoteDesktop : IDisposable
     private void RequestFailed(Session s,string reason)
     {
         End(s);
-        if (!s.Retried && TryRepair(s.Peer,s.SessionMode,s.StreamPreset)) return;
+        if (!s.Retried && TryRepair(s.Peer,s.SessionMode,s.StreamPreset,s.AppShortcut)) return;
         notify(reason+"请重新连接设备后再试。");
     }
 
-    private bool TryRepair(Peer peer,Mode mode,RemoteStreamPreset? preset)
+    private bool TryRepair(Peer peer,Mode mode,RemoteStreamPreset? preset,QuickAccessItem? appShortcut)
     {
         if (!peer.CanRepair) return false;
-        var pending=(peer,clock.GetTimestamp(),mode,preset);
+        var pending=(peer,clock.GetTimestamp(),mode,preset,appShortcut);
         pendingRepair=pending;
         if (peer.Repair!(peer.Wire))
         {
@@ -359,7 +379,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         return false;
     }
 
-    private async Task WatchRepair((Peer Peer,long At,Mode Mode,RemoteStreamPreset? Preset) pending)
+    private async Task WatchRepair((Peer Peer,long At,Mode Mode,RemoteStreamPreset? Preset,QuickAccessItem? AppShortcut) pending)
     {
         await Task.Delay(RepairTime);
         if (disposed || pendingRepair!=pending) return;
@@ -1055,7 +1075,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         ClipboardSessionChanged?.Invoke(s.Peer, active);
     }
 
-    private void End(Session s,string? notice=null,bool decline=false,bool send=true,bool close=true)
+    private void End(Session s,string? notice=null,bool decline=false,bool send=true,bool close=true,bool showReport=true)
     {
         if (!IsCurrent(s)) return;
         if (s.Parent is { } parent)
@@ -1067,6 +1087,7 @@ internal sealed partial class RemoteDesktop : IDisposable
             else
             {
                 TileAppWindows(parent);
+                parent.AppTaskbar?.Refresh();
                 if (!disposed && notice is not null) notify(notice);
             }
             return;
@@ -1097,7 +1118,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         if (returnToWorkspace && !disposed && Application.Current is not App { Quitting:true })
             DesktopActivation.Show(main);
         if (!disposed && notice is not null) notify(notice);
-        if (report is not null) PublishReport(report);
+        if (report is not null) PublishReport(report,showReport);
     }
 
     private void SessionSwitch(object sender, SessionSwitchEventArgs e)

@@ -4,6 +4,8 @@ using Drawing=System.Drawing;
 
 namespace CampusLink.App;
 
+internal enum AppPause : byte { Hidden, SecureDesktop, SystemPopup, OutsideScreen, Minimized }
+
 internal sealed partial class DesktopStream
 {
     internal sealed record WindowSurface(RemoteAppWindows.Target Target,Drawing.Size Size);
@@ -18,7 +20,8 @@ internal sealed partial class DesktopStream
         RemoteAppWindows.Target? captured=null, systemPrompt=null;
         DesktopCapture? capture=null;
         Drawing.Size sourceSize=default;
-        int next=1,edge=0,previousEpoch=0,pauseReason=-1;
+        int next=1,edge=0,previousEpoch=0;
+        AppPause? pauseReason=null;
         nint lastForeground=0,failedPopup=0;
         bool wasActive=false,includesSecondary=false;
         long waitingSince=0;
@@ -30,11 +33,12 @@ internal sealed partial class DesktopStream
                 if (!DesktopInputTarget.IsInteractiveDesktop())
                 {
                     if (activeApp is null) throw new IOException("Windows 已切换到安全桌面。");
-                    Pause(1);
+                    Pause(AppPause.SecureDesktop);
                     continue;
                 }
-                if (!target.Available) { Pause(0); continue; }
-                if (!target.OnScreen(area)) { Pause(3); continue; }
+                if (target.Minimized) { Pause(AppPause.Minimized); continue; }
+                if (!target.Shareable) { Pause(AppPause.Hidden); continue; }
+                if (!target.OnScreen(area)) { Pause(AppPause.OutsideScreen); continue; }
 
                 nint foreground=RemoteAppWindows.Foreground;
                 bool active=activeApp?.Invoke()==true;
@@ -47,9 +51,9 @@ internal sealed partial class DesktopStream
                 }
                 var popup=activeApp is null ? null : (active ? systemPrompt : null) ?? target.ActivePopup(foreground);
                 if (popup is not null && (!popup.Available || !popup.OnScreen(area) || popup.Handle==failedPopup))
-                { Pause(2); continue; }
+                { Pause(AppPause.SystemPopup); continue; }
                 if (popup is null && active && foreground!=target.Handle && RemoteAppWindows.IsFullscreenPopup(foreground,area))
-                { Pause(2); continue; }
+                { Pause(AppPause.SystemPopup); continue; }
                 var surface=popup ?? target;
                 // The optional compositor pass is only used inside an already authorized desktop.
                 // Standalone app sharing stays on individual, explicitly selected capture items.
@@ -60,14 +64,20 @@ internal sealed partial class DesktopStream
                 if (app is null || captured?.Handle!=surface.Handle || previousEpoch!=epoch || app.Closed || secondary!=includesSecondary)
                 {
                     previousEpoch=epoch;
-                    pauseReason=-1;
                     Reset();
                     includesSecondary=secondary;
                     try { app=new RemoteAppCapture(surface,secondary); }
-                    catch (Exception ex) when (popup is not null && ex is IOException or ExternalException or SharpGen.Runtime.SharpGenException)
+                    catch (Exception ex) when (ex is IOException or ExternalException or SharpGen.Runtime.SharpGenException)
                     {
-                        failedPopup=surface.Handle;
-                        Pause(2);
+                        // The target can minimize again between the poll and WGC creation.
+                        if (target.Minimized) Pause(AppPause.Minimized);
+                        else if (!target.Shareable) Pause(AppPause.Hidden);
+                        else if (popup is not null)
+                        {
+                            failedPopup=surface.Handle;
+                            Pause(AppPause.SystemPopup);
+                        }
+                        else throw;
                         continue;
                     }
                     captured=surface;
@@ -102,15 +112,20 @@ internal sealed partial class DesktopStream
                     app.Copy(frame,crop,capture);
                     if (capture.EncodeCaptured(started,plan.MotionQuality,false,out var cost) is { } update)
                     {
+                        pauseReason=null;
                         AppSurface=new(surface,new(width,height));
                         Send(update,cost,continuation:false);
                     }
                 }
                 else if (waitingSince!=0 && Stopwatch.GetElapsedTime(waitingSince)>TimeSpan.FromSeconds(8))
                 {
-                    if (popup is null) throw new IOException("Windows 没有返回应用画面。");
-                    failedPopup=surface.Handle;
-                    Pause(2);
+                    if (target.Minimized) Pause(AppPause.Minimized);
+                    else if (popup is not null)
+                    {
+                        failedPopup=surface.Handle;
+                        Pause(AppPause.SystemPopup);
+                    }
+                    else throw new IOException("Windows 没有返回应用画面。");
                     continue;
                 }
 
@@ -131,12 +146,13 @@ internal sealed partial class DesktopStream
         }
         finally { Reset(); }
 
-        void Pause(byte reason)
+        void Pause(AppPause reason)
         {
+            Reset();
             if (pauseReason!=reason)
             {
-                Reset();
-                DesktopProtocol.Send(wire,DesktopMessage.AppPaused,id,activeApp is null ? [] : [reason]);
+                byte code=(byte)(reason==AppPause.Minimized && !wire.SupportsRemoteAppTaskbar ? AppPause.Hidden : reason);
+                DesktopProtocol.Send(wire,DesktopMessage.AppPaused,id,activeApp is null ? [] : [code]);
                 pauseReason=reason;
             }
             clock.Wait(80);

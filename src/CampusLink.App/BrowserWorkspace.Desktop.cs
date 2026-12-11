@@ -83,14 +83,15 @@ internal sealed partial class BrowserWorkspace
 
     private string? shortcutDial;
 
-    internal async Task OpenSavedRemoteDesktopAsync(string mailbox)
+    internal async Task OpenSavedRemoteDesktopAsync(string mailbox,QuickAccessItem? app=null)
     {
         if (closed || shortcutDial==mailbox) return;
         try
         {
             if (known.Find(mailbox) is not { } target)
             { Inform("找不到快捷方式对应的配对记录。请重新配对并创建快捷方式。"); return; }
-            if (desktop.ActivateSavedDesktop(mailbox)) return;
+            if (ActivateExisting()) return;
+            if (app is not null && OpenLiveTarget()) return;
             if (desktop.SessionActive)
             { Inform("请先结束当前的远程桌面或远程应用会话。"); return; }
             if (OpenLiveTarget()) return;
@@ -105,11 +106,13 @@ internal sealed partial class BrowserWorkspace
             try
             {
                 await Reconnect(target);
-                if (!closed && !desktop.ActivateSavedDesktop(mailbox)) OpenLiveTarget();
+                if (!closed && !ActivateExisting()) OpenLiveTarget();
             }
             finally { shortcutDial=null; }
         }
         catch (IOException ex) { if (!closed) Inform(ex.Message); }
+
+        bool ActivateExisting() => app is null ? desktop.ActivateSavedDesktop(mailbox) : desktop.ActivateSavedApp(app);
 
         bool OpenLiveTarget()
         {
@@ -123,7 +126,8 @@ internal sealed partial class BrowserWorkspace
                 return true;
             }
             DesktopActivation.Show(main);
-            desktop.Request(remote,StreamingBlocker(row.Engine,remote) is null ? RemoteDesktop.Mode.Streaming : RemoteDesktop.Mode.Screen);
+            if (app is not null) desktop.RequestSavedApp(remote,app);
+            else desktop.Request(remote,StreamingBlocker(row.Engine,remote) is null ? RemoteDesktop.Mode.Streaming : RemoteDesktop.Mode.Screen);
             return true;
         }
 

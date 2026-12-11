@@ -29,6 +29,16 @@ internal static class RemoteShortcutProbe
                 target.AppId==other.AppId || target.AppId!=(target with { Name="新名字" }).AppId)
                 throw new IOException("Shortcut routing must use a single validated paired ID, stable across renames.");
 
+            var entry=new QuickAccessItem(Guid.NewGuid(),QuickAccessKind.RemoteApp,"控制台 · 实验室电脑",DeviceId,"终端","控制台");
+            var appTarget=RemoteDeviceShortcut.ForApp(entry) ?? throw new IOException("No app shortcut target.");
+            var option=new RemoteAppWindows.Entry(1,"终端","控制台");
+            if (RemoteDeviceShortcut.ParseApp([RemoteDeviceShortcut.AppSwitch,entry.Id.ToString("N")])!=entry.Id ||
+                RemoteDeviceShortcut.ParseApp([RemoteDeviceShortcut.AppSwitch,Guid.Empty.ToString("N")]) is not null ||
+                appTarget.Arguments.Contains(DeviceId,StringComparison.Ordinal) || entry.FindApp([option],restore:true)!=option ||
+                entry.FindApp([option,option with { Id=2 }],restore:true) is not null ||
+                entry.FindApp([option with { Minimized=true }],restore:false) is not null)
+                throw new IOException("An app pin must carry only its local ID and match exactly one eligible window.");
+
             string path=Path.Combine(root.FullName,"实验室电脑.lnk");
             target.Write(path);
             string start=target.AddToStart(root.FullName);
@@ -37,9 +47,13 @@ internal static class RemoteShortcutProbe
             if (start==otherStart || target.AddToStart(root.FullName)!=start ||
                 Directory.GetFiles(startFolder,"*.lnk").Length!=2)
                 throw new IOException("The Start menu cannot distinguish same-named devices or recreated duplicate links.");
+            string appStart=appTarget.AddToStart(root.FullName);
+            string appPath=Path.Combine(root.FullName,"控制台.lnk");
+            appTarget.Write(appPath);
             var cls=Type.GetTypeFromCLSID(new("00021401-0000-0000-C000-000000000046"),throwOnError:true)!;
             foreach (var (file,expected) in new[] { (path,target), (Path.Combine(startFolder,start+".lnk"),target),
-                (Path.Combine(startFolder,otherStart+".lnk"),other) })
+                (Path.Combine(startFolder,otherStart+".lnk"),other),(appPath,appTarget),
+                (Path.Combine(startFolder,appStart+".lnk"),appTarget) })
             {
                 var link=Activator.CreateInstance(cls)!;
                 try
@@ -67,7 +81,8 @@ internal static class RemoteShortcutProbe
 
             string pipe="CampusLink.ShortcutProbe."+Guid.NewGuid().ToString("N");
             var received=new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
-            using var activation=new DesktopActivation(pipe,mailbox=>received.TrySetResult(mailbox));
+            var appReceived=new TaskCompletionSource<Guid>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var activation=new DesktopActivation(pipe,mailbox=>received.TrySetResult(mailbox),id=>appReceived.TrySetResult(id));
             using var client=Process.Start(new ProcessStartInfo
             {
                 FileName=Path.ChangeExtension(typeof(Program).Assembly.Location,".exe"),
@@ -77,7 +92,13 @@ internal static class RemoteShortcutProbe
             await client.WaitForExitAsync(token);
             if (client.ExitCode!=0 || await received.Task.WaitAsync(token)!=DeviceId)
                 throw new IOException("The second process did not deliver the exact device activation to the running process.");
-            Console.WriteLine("PASS desktop and Start menu links, same-name devices, taskbar relaunch metadata, and cross-process shortcut activation");
+            if (!await DesktopActivation.RequestAsync(pipe,app:entry.Id) || await appReceived.Task.WaitAsync(token)!=entry.Id)
+                throw new IOException("The pinned app's ID did not reach the running process.");
+            var profile=new Profile(Path.Combine(root.FullName,"profile"));
+            var state=new RelayState(profile);
+            if (!state.SaveQuickAccess([entry]) || new Profile(profile.Root).Settings.QuickAccess is not [var saved] || saved!=entry)
+                throw new IOException("The app shortcut did not persist across profile reload.");
+            Console.WriteLine("PASS desktop and Start menu links, taskbar relaunch metadata, cross-process device/app activation and persisted pins");
         }
         finally { root.Delete(true); }
     }

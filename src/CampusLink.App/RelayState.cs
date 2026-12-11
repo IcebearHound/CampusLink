@@ -87,6 +87,20 @@ public sealed class RelayState(Profile profile) : INotifyPropertyChanged
         }
     }
 
+    internal bool SaveQuickAccess(List<QuickAccessItem> items)
+    {
+        var previous=Options.QuickAccess;
+        Options.QuickAccess=items;
+        try { profile.Save(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Options.QuickAccess=previous;
+            Say("无法保存快捷访问。请检查本机设置目录的写入权限。");
+            return false;
+        }
+        return true;
+    }
+
     public void SetReceiveDirectory(string dir)
     {
         Options.ReceiveDirectory = dir;

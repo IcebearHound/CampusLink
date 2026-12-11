@@ -41,10 +41,14 @@ internal static class RemoteAppWindows
             return false;
         }
 
+        internal void Restore()
+        {
+            if (Shareable && Minimized) ShowWindowAsync(Handle,9); // SW_RESTORE, without blocking on the app
+        }
+
         internal void Activate()
         {
-            if (!Shareable) return;
-            if (Minimized) ShowWindowAsync(Handle,9); // SW_RESTORE, even if the application is busy
+            if (!Available) return;
             var popup=ActivePopup(GetLastActivePopup(Handle));
             nint window=popup?.Handle ?? Handle;
             if (Foreground!=window && !SetForegroundWindow(window))
@@ -192,7 +196,7 @@ internal static class RemoteAppWindows
 
     internal static byte[]? ReadIcon(Target target)
     {
-        if (!target.Available) return null;
+        if (!target.Shareable) return null;
         var hwnd=target.Handle;
         // Never block indefinitely on a hung target window and never destroy its borrowed HICON.
         SendMessageTimeout(hwnd,0x7f,1,0,2,80,out var icon); // WM_GETICON, ICON_BIG

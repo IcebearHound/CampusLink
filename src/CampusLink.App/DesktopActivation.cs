@@ -14,16 +14,18 @@ internal sealed class DesktopActivation : IDisposable
     internal static string PipeName { get; } = SessionPipeName();
     private const byte OpenWorkspace = 1;
     private const byte OpenRemoteDesktop = 2;
+    private const byte OpenRemoteApp = 3;
+    private const int AppIdLength = 32;
     private const int DeviceIdLength = 64;
     private const PipeOptions Access = PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly;
     private readonly CancellationTokenSource stop = new();
     private readonly Task listener;
 
-    internal DesktopActivation(string name, Action<string?> activate)
+    internal DesktopActivation(string name, Action<string?> activate,Action<Guid>? openApp=null)
     {
         var pipe = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
             Access | PipeOptions.FirstPipeInstance);
-        listener = ListenAsync(pipe, activate, stop.Token);
+        listener = ListenAsync(pipe, activate, openApp, stop.Token);
     }
 
     private static string SessionPipeName()
@@ -32,9 +34,9 @@ internal sealed class DesktopActivation : IDisposable
         return $"CampusLink.Desktop.Activate.{process.SessionId}";
     }
 
-    internal static async Task<bool> RequestAsync(string name,string? mailbox=null)
+    internal static async Task<bool> RequestAsync(string name,string? mailbox=null,Guid? app=null)
     {
-        if (mailbox is not null && !KnownDeviceCrypto.IsAddress(mailbox)) return false;
+        if (app==Guid.Empty || mailbox is not null && (app is not null || !KnownDeviceCrypto.IsAddress(mailbox))) return false;
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
         using var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut, Access, TokenImpersonationLevel.Identification);
         try
@@ -42,8 +44,9 @@ internal sealed class DesktopActivation : IDisposable
             await pipe.ConnectAsync(timeout.Token).ConfigureAwait(false);
             // A shortcut launch can pass Windows' foreground permission to the existing app.
             if (GetNamedPipeServerProcessId(pipe.SafePipeHandle, out uint pid)) AllowSetForegroundWindow(pid);
-            byte command=mailbox is null ? OpenWorkspace : OpenRemoteDesktop;
-            byte[] message=mailbox is null ? [command] : [command,..Encoding.ASCII.GetBytes(mailbox)];
+            byte command=app is not null ? OpenRemoteApp : mailbox is null ? OpenWorkspace : OpenRemoteDesktop;
+            string? argument=app?.ToString("N") ?? mailbox;
+            byte[] message=argument is null ? [command] : [command,..Encoding.ASCII.GetBytes(argument)];
             await pipe.WriteAsync(message, timeout.Token).ConfigureAwait(false);
             return await pipe.ReadAsync(message.AsMemory(0,1), timeout.Token).ConfigureAwait(false)==1 && message[0]==command;
         }
@@ -53,7 +56,7 @@ internal sealed class DesktopActivation : IDisposable
         }
     }
 
-    private static async Task ListenAsync(NamedPipeServerStream pipe, Action<string?> activate, CancellationToken token)
+    private static async Task ListenAsync(NamedPipeServerStream pipe, Action<string?> activate,Action<Guid>? openApp,CancellationToken token)
     {
         using (pipe)
         {
@@ -76,8 +79,15 @@ internal sealed class DesktopActivation : IDisposable
                         mailbox=Encoding.ASCII.GetString(device);
                         if (!KnownDeviceCrypto.IsAddress(mailbox)) continue;
                     }
+                    else if (buffer[0]==OpenRemoteApp && openApp is not null)
+                    {
+                        var id=device.AsMemory(0,AppIdLength);
+                        await pipe.ReadExactlyAsync(id,request.Token).ConfigureAwait(false);
+                        if (!Guid.TryParseExact(Encoding.ASCII.GetString(id.Span),"N",out var app) || app==Guid.Empty) continue;
+                        openApp(app);
+                    }
                     else if (buffer[0]!=OpenWorkspace) continue;
-                    activate(mailbox);
+                    if (buffer[0]!=OpenRemoteApp) activate(mailbox);
                     await pipe.WriteAsync(buffer, request.Token).ConfigureAwait(false);
                     // Keep this connection alive until the client has read the acknowledgement and closed.
                     await pipe.ReadAsync(buffer, request.Token).ConfigureAwait(false);

@@ -24,8 +24,10 @@ internal sealed class DesktopViewer : Window
     private readonly DesktopHud hud=new();
     private readonly TextBlock? appStatus;
     private readonly Border? appCover;
-    private readonly Button? showDesktop;
+    private readonly Button? showDesktop,restoreApp;
+    private AppPause? appPause;
     private readonly bool isApp;
+    internal bool AppIsPaused => appPause is not null;
     private readonly Border desktopCover;
     private bool hostPaused, tiled;
     private readonly TextBlock filesState = new() { TextWrapping=TextWrapping.Wrap };
@@ -71,7 +73,7 @@ internal sealed class DesktopViewer : Window
     internal DesktopViewer(string device, Action<DesktopInput> send, Func<string,bool> sendText, Action stop,
         Action<string> listFiles,Action<string> getFile,Action<bool> syncClipboard,
         (string Title,string Id,ImageSource Icon)? app=null,bool streaming=false,Action? openApps=null,Action? focusApp=null,
-        RemoteDeviceShortcut? shortcut=null,Action<Window>? openTransfer=null)
+        RemoteDeviceShortcut? shortcut=null,Action<Window>? openTransfer=null,RemoteAppTaskbar? taskbar=null)
     {
         this.send = send;
         this.focusApp=focusApp;
@@ -85,7 +87,7 @@ internal sealed class DesktopViewer : Window
         SizeToContent = SizeToContent.Height;
         ResizeMode = ResizeMode.CanMinimize;
         ShowInTaskbar = true;
-        if (app is { } taskbar) RemoteDesktopTaskbar.Separate(this,taskbar.Id,taskbar.Icon);
+        if (app is { } taskbarIdentity) RemoteDesktopTaskbar.Separate(this,taskbarIdentity.Id,taskbarIdentity.Icon,shortcut);
         else RemoteDesktopTaskbar.Separate(this,shortcut:shortcut);
         PopupWindow.ApplyChrome(this);
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
@@ -193,6 +195,11 @@ internal sealed class DesktopViewer : Window
         // Keep the HUD and local text input usable beside the files pane in a narrow window.
         root.SizeChanged+=(_,e)=>fileDock.MaxWidth=Math.Max(0,e.NewSize.Width-260);
 
+        if (taskbar is not null)
+        {
+            DockPanel.SetDock(taskbar,Dock.Bottom);
+            root.Children.Add(taskbar);
+        }
         var viewport=new Grid();
         if (streaming)
         {
@@ -211,7 +218,12 @@ internal sealed class DesktopViewer : Window
             AutomationProperties.SetLiveSetting(appStatus,AutomationLiveSetting.Polite);
             showDesktop=new Button { Content="查看远程桌面",Visibility=Visibility.Collapsed,Margin=new(0,0,0,8) };
             showDesktop.Click+=(_,_)=>activateDesktop?.Invoke();
-            appCover=new Border { Child=new StackPanel { Children={appStatus,showDesktop} },CornerRadius=new(7),Background=hud.Background,
+            restoreApp=new Button { Content="恢复应用",Visibility=Visibility.Collapsed,Margin=new(14,0,14,10) };
+            restoreApp.SetResourceReference(StyleProperty,"Primary");
+            restoreApp.Click+=(_,_)=>RequestAppRestore();
+            viewport.Background=stage.Background;
+            viewport.MouseLeftButtonUp+=(_,e)=> { if (RequestAppRestore()) e.Handled=true; };
+            appCover=new Border { Child=new StackPanel { Children={appStatus,showDesktop,restoreApp} },CornerRadius=new(7),Background=hud.Background,
                 Margin=new(14),HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center };
             viewport.Children.Add(appCover);
         }
@@ -311,7 +323,7 @@ internal sealed class DesktopViewer : Window
     }
 
     private void UpdateInputResume() =>
-        resumeInput.Visibility=control && inputPaused && DisplayAwake==true && stage.Visibility==Visibility.Visible
+        resumeInput.Visibility=control && inputPaused && !AppIsPaused && DisplayAwake==true && stage.Visibility==Visibility.Visible
             ? Visibility.Visible : Visibility.Collapsed;
 
     protected override void OnClosing(CancelEventArgs e)
@@ -361,26 +373,41 @@ internal sealed class DesktopViewer : Window
 
     private Action? activateDesktop;
 
-    internal void AppPaused(byte reason=0,Action? returnToDesktop=null)
+    internal void AppPaused(AppPause reason=AppPause.Hidden,Action? returnToDesktop=null)
     {
         if (appCover is null || appStatus is null) return;
         Release();
         hostPaused=true;
+        appPause=reason;
         image.Opacity=0;
+        Pointer();
+        UpdateInputResume();
         appStatus.Text=reason switch
         {
-            1=>SecureDesktopText,
-            2=>returnToDesktop is null ? "Windows 暂时无法捕获此系统弹窗，请在目标电脑上处理。"
+            AppPause.SecureDesktop=>SecureDesktopText,
+            AppPause.SystemPopup=>returnToDesktop is null ? "Windows 暂时无法捕获此系统弹窗，请在目标电脑上处理。"
                 : "系统弹窗无法在应用窗口内显示，可到仍在连接的远程桌面处理。",
-            3=>"目标窗口已移出共享屏幕，返回后会自动继续。",
+            AppPause.OutsideScreen=>"目标窗口已移出共享屏幕，返回后会自动继续。",
+            AppPause.Minimized=>focusApp is null ? "目标应用已最小化，在对方电脑还原后会继续显示。" :
+                "目标应用已最小化。单击任意黑屏区域即可恢复。",
             _=>"目标窗口暂不可见，恢复后将继续播放。"
         };
+        if (restoreApp is not null)
+            restoreApp.Visibility=reason==AppPause.Minimized && focusApp is not null ? Visibility.Visible : Visibility.Collapsed;
         if (showDesktop is not null)
         {
-            activateDesktop=reason==2 ? returnToDesktop : null;
+            activateDesktop=reason==AppPause.SystemPopup ? returnToDesktop : null;
             showDesktop.Visibility=activateDesktop is null ? Visibility.Collapsed : Visibility.Visible;
         }
         appCover.Visibility=Visibility.Visible;
+    }
+
+    private bool RequestAppRestore()
+    {
+        if (appPause!=AppPause.Minimized || focusApp is null || DisplayAwake!=true) return false;
+        focusApp();
+        appStatus!.Text="正在还原目标应用…";
+        return true;
     }
 
     internal void TileApp(Rect bounds)
@@ -443,7 +470,12 @@ internal sealed class DesktopViewer : Window
         lastFrame=now;
         if (appCover is not null)
         {
-            hostPaused=false;
+            if (hostPaused)
+            {
+                hostPaused=false;
+                appPause=null;
+                UpdateInputResume();
+            }
             image.Opacity=1;
             appCover.Visibility=Visibility.Collapsed;
         }

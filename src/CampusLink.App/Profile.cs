@@ -34,6 +34,7 @@ public sealed class Preferences
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public AppearanceMode? Appearance { get; set; }
     public List<SavedWorkbenchGroup> WorkbenchGroups { get; set; } = [];
+    public List<QuickAccessItem> QuickAccess { get; set; } = [];
     public bool AutoCheckUpdates { get; set; } = true;
     public bool UpdatePrompts { get; set; } = true;
     public bool ForwardStreamSystemShortcuts { get; set; } = true;

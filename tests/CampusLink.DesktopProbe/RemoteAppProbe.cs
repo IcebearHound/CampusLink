@@ -80,6 +80,12 @@ internal static partial class Program
                 dialog=null;
                 Console.WriteLine("dialog closed");
             }
+            else if (command=="hold restore")
+            {
+                minimized.WindowState=WindowState.Minimized;
+                Console.WriteLine("holding");
+                Thread.Sleep(3600); // Keep SW_RESTORE queued beyond the old three-second opening cutoff.
+            }
             else if (command=="close selected")
             {
                 target.Close();
@@ -122,7 +128,8 @@ internal static partial class Program
                     Rect.Intersect(left,right) is { Width:>0.001,Height:>0.001 })).Any())
                 throw new IOException("Remote app tiles overlapped or did not fill the work area.");
         }
-        Console.WriteLine("PASS catalog validation, multi-selection and proportional tiling.");
+        await CheckAppPauseUi(preview);
+        Console.WriteLine("PASS catalog validation, multi-selection, proportional tiling and one-click restore without remote mouse input.");
     }
 
 
@@ -187,6 +194,10 @@ internal static partial class Program
                     throw new IOException("Read-only app trust inherited keyboard or mouse access.");
                 if (preview is not null)
                     await SaveWindow(viewer,Path.ChangeExtension(preview,".trusted-viewer.png"));
+                Click(viewer,"远程任务栏");
+                await Until(()=>FindAppButton(viewer,AppProbeTitle) is not null);
+                if (FindAppButton(viewer,AppProbeMinimized) is not null)
+                    throw new IOException("Read-only trust may not expose a minimized window in the taskbar.");
                 host.RevokeTrust(key);
                 await Until(()=>requester.Viewer is null);
 
@@ -306,7 +317,30 @@ internal static partial class Program
             PostAppMessage(target,0x0112,0xf120,0);
             await Until(()=>image.Opacity==1);
             CheckPixels(image);
-            Console.WriteLine("PASS minimize and restore on both ends; target resize replaces the old capture dimensions.");
+            if (canControl)
+            {
+                PostAppMessage(target,0x0112,0xf020,0);
+                await Until(()=>image.Opacity==0 && FindAppButton(remote,"恢复应用") is not null);
+                ClickAppBackdrop(remote);
+                await Until(()=>image.Opacity==1 && HasSampleColor(image,NoteColor));
+                if (RemoteAppWindows.List(0,includeMinimized:true).Single(window=>window.Handle==target).Minimized)
+                    throw new IOException("The black-screen click did not restore the host window.");
+            }
+
+            Click(remote,"远程任务栏");
+            await Until(()=>FindAppButton(remote,AppProbeMinimized) is { IsEnabled:true });
+            if (FindAppButton(remote,AppProbeProtected) is not null)
+                throw new IOException("A protected window was listed in the remote taskbar.");
+            if (preview is not null) await SaveWindow(remote,Path.ChangeExtension(preview,".taskbar.png"));
+            await fixture.StandardInput.WriteLineAsync("hold restore");
+            if (await fixture.StandardOutput.ReadLineAsync(token)!="holding") throw new IOException("The fixture did not hold restore.");
+            FindAppButton(remote,AppProbeMinimized)!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await Until(()=>Application.Current.Windows.OfType<DesktopViewer>().Any(viewer=>
+                viewer.Title==AppProbeMinimized+" · 远程应用" && viewer.AppIsPaused));
+            await Until(()=>WindowsWithFrame(AppProbeMinimized).Any());
+            Console.WriteLine("PASS a delayed SW_RESTORE stays connected and draws the first frame after Windows restores the window.");
+            WindowsWithFrame(AppProbeMinimized).Single().Close();
+            Console.WriteLine("PASS minimize and restore on both ends; one click on a taskbar entry opens another app in the existing session.");
 
             await fixture.StandardInput.WriteLineAsync("close selected");
             if (await fixture.StandardOutput.ReadLineAsync(token)!="closed") throw new IOException("The fixture did not close the selected window.");
@@ -326,8 +360,17 @@ internal static partial class Program
                 throw new IOException("Closing the report must keep the report available and file transfer connected.");
             Console.WriteLine("PASS closing the selected app ends sharing instead of switching targets.");
 
-            requester.Request(peer);
+            var app=RemoteAppWindows.List(0).Single(window=>window.Entry.Title==AppProbeMinimized).Entry;
+            requester.RequestSavedApp(peer,new(Guid.NewGuid(),QuickAccessKind.RemoteApp,app.Title,RemoteShortcutProbe.DeviceId,app.App,app.Title));
+            var savedApproval=await WaitWindow("远程应用请求",token);
+            if (WindowsWithFrame(AppProbeMinimized).Any()) throw new IOException("A shortcut bypassed host consent.");
+            Click(savedApproval,"允许选择窗口");
+            await Until(()=>WindowsWithFrame(AppProbeMinimized).Any());
+            Click(WindowsWithFrame(AppProbeMinimized).Single(),"切到远程桌面");
             var desktopApproval=await WaitWindow("远程协助请求",token);
+            if (WindowsWithFrame(AppProbeMinimized).Any())
+                throw new IOException("Switching to desktop left the standalone app session active.");
+            Console.WriteLine("PASS a saved app opens through the approved catalog, then switches to the same peer's desktop with separate consent.");
             Click(desktopApproval,"开始共享");
             var desktop=requester.Viewer ?? throw new IOException("No desktop viewer.");
             await Until(()=>Elements<Image>(desktop).Any(i=>i.Source is WriteableBitmap));
@@ -341,7 +384,12 @@ internal static partial class Program
                 .Single(item=>(item.Tag as RemoteAppWindows.Entry)?.Title==AppProbeMinimized);
             Click(embeddedPicker,"打开窗口");
             await Until(()=>WindowsWithFrame(AppProbeMinimized).Any());
-            WindowsWithFrame(AppProbeMinimized).Single().Close();
+            var embedded=WindowsWithFrame(AppProbeMinimized).Single();
+            desktop.WindowState=WindowState.Minimized;
+            Click(embedded,"返回远程桌面");
+            if (desktop.WindowState==WindowState.Minimized || !embedded.IsVisible)
+                throw new IOException("Returning to the existing desktop did not restore it and preserve the app.");
+            embedded.Close();
             if (requester.Viewer!=desktop || !desktop.IsVisible || requester.Viewer.CanForwardInput)
                 throw new IOException("Opening or closing an app ended the parent desktop or widened its permissions.");
             Console.WriteLine("PASS opening and closing an app from a view-only desktop leaves the desktop connected.");
@@ -366,6 +414,50 @@ internal static partial class Program
         static System.Collections.Generic.IEnumerable<DesktopViewer> WindowsWithFrame(string title) =>
             Application.Current.Windows.OfType<DesktopViewer>().Where(viewer=>viewer.Title==title+" · 远程应用" &&
                 Elements<Image>(viewer).Any(image=>image.Source is WriteableBitmap));
+    }
+
+    private static Button? FindAppButton(Window window,string name) =>
+        Elements<Button>(window).SingleOrDefault(button=>button.IsVisible &&
+            (Equals(button.Content,name) || AutomationProperties.GetName(button)==name));
+
+    private static void ClickAppBackdrop(DesktopViewer window)
+    {
+        var stage=Elements<Border>(window).Single(border=>AutomationProperties.GetName(border)=="远程应用画面");
+        stage.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice,Environment.TickCount,MouseButton.Left)
+            { RoutedEvent=Mouse.MouseUpEvent });
+    }
+
+    private static async Task CheckAppPauseUi(string? preview)
+    {
+        foreach (bool control in new[]{true,false})
+        {
+            int restores=0,inputs=0;
+            var bar=new RemoteAppTaskbar(_=>{},_=>{},()=>{},true,()=>{});
+            var viewer=new DesktopViewer("测试电脑",_=>inputs++,_=>false,()=>{},_=>{},_=>{},_=>{},
+                ("项目周报","CampusLink.RemoteApp.Probe",RemoteDesktopTaskbar.CampusLinkIcon),
+                focusApp:control ? ()=>restores++ : null,taskbar:bar) { ShowActivated=false };
+            viewer.Accepted(control,false);
+            viewer.Show();
+            try
+            {
+                viewer.ShowFrame(new DesktopRegion(2,2,0,0,2,2),new byte[16]);
+                viewer.AppPaused(AppPause.Minimized);
+                if (viewer.CanForwardInput || (FindAppButton(viewer,"恢复应用") is not null)!=control)
+                    throw new IOException("Only a controller may request restore while app input is paused.");
+                if (preview is not null && control) await SaveWindow(viewer,Path.ChangeExtension(preview,".paused.png"));
+                ClickAppBackdrop(viewer);
+                if (restores!=(control ? 1 : 0) || inputs!=0)
+                    throw new IOException("A backdrop click must request focus exactly once and never inject a mouse event.");
+                viewer.AppPaused(AppPause.SecureDesktop);
+                ClickAppBackdrop(viewer);
+                if (restores!=(control ? 1 : 0) || FindAppButton(viewer,"恢复应用") is not null)
+                    throw new IOException("App restore must not be offered on the secure desktop.");
+                viewer.ShowFrame(new DesktopRegion(2,2,0,0,2,2),new byte[16]);
+                if (viewer.AppIsPaused || (control && !viewer.CanForwardInput))
+                    throw new IOException("The new frame did not clear the app pause.");
+            }
+            finally { viewer.Close(); }
+        }
     }
 
     private static void CheckPixels(Image image)

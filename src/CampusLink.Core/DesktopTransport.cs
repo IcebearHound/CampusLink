@@ -37,6 +37,7 @@ public sealed class DesktopTransport
     public bool SupportsTextInput { get; internal set; }
     public bool SupportsRemoteApp { get; internal set; }
     public bool SupportsRemoteAppWindows { get; internal set; }
+    internal bool SupportsRemoteAppTaskbar { get; set; }
     internal bool SupportsRemoteAppTrust { get; set; }
     public bool SupportsRequestReceipt { get; internal set; }
     public bool SupportsLinkCheck { get; internal set; }
@@ -47,7 +48,7 @@ public sealed class DesktopTransport
         LocalScroll=LocalScroll,RemoteScroll=RemoteScroll,
         LocalStreaming=LocalStreaming,RemoteStreaming=RemoteStreaming,SupportsStreamingClipboard=SupportsStreamingClipboard,
         SupportsRequestReceipt=SupportsRequestReceipt,SupportsRemoteApp=SupportsRemoteApp,SupportsRemoteAppWindows=SupportsRemoteAppWindows,
-        SupportsRemoteAppTrust=SupportsRemoteAppTrust,SupportsLinkCheck=SupportsLinkCheck,LocalFingerprint=LocalFingerprint,
+        SupportsRemoteAppTaskbar=SupportsRemoteAppTaskbar,SupportsRemoteAppTrust=SupportsRemoteAppTrust,SupportsLinkCheck=SupportsLinkCheck,LocalFingerprint=LocalFingerprint,
         RemoteFingerprint=RemoteFingerprint,RemoteChallenge=RemoteChallenge
     };
     public DesktopVideoFormats LocalVideo { get; init; }

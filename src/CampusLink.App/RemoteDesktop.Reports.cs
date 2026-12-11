@@ -11,10 +11,10 @@ internal sealed partial class RemoteDesktop
         return s.Metrics ??= new(clock,s.Streaming);
     }
 
-    private void PublishReport(DesktopSessionReport report)
+    private void PublishReport(DesktopSessionReport report,bool show)
     {
         LastReport=report;
-        if (!disposed && Application.Current is not App { Quitting:true })
+        if (show && !disposed && Application.Current is not App { Quitting:true })
             ShowReport(main,activate:!report.Hosting);
     }
 

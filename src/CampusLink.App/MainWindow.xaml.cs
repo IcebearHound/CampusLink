@@ -95,6 +95,7 @@ public partial class MainWindow : Window
         RefreshConnectionView();
         toastClock = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
         toastClock.Tick += (_, _) => { toastClock.Stop(); Toast.Visibility = Visibility.Collapsed; };
+        RenderQuickAccess();
         cacheClock = new DispatcherTimer(DispatcherPriority.ApplicationIdle) { Interval = TimeSpan.FromHours(1) };
         cacheClock.Tick += async (_, _) => await CleanCacheAsync(manual:false);
         state.Notice += ToastMessage;
