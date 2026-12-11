@@ -202,26 +202,41 @@ internal static partial class Program
         var weak=RemoteStreamPreset.SlowStart;
         var adaptive=new MoonlightQualityPolicy(165,clock,2,weak.MaxFps,weak.StartMaxFps);
         var good=new DesktopLinkQuality(4,3,1,0,8,0,0);
-        void Observe(int seconds,DesktopLinkQuality link,bool video)
+        void Observe(int seconds,DesktopLinkQuality link,double? fps)
         {
-            for (int i=0;i<seconds;i++) { clock.Step(1000); adaptive.ObserveLink(link,video); }
+            for (int i=0;i<seconds;i++) { clock.Step(1000); adaptive.ObserveLink(link,fps); }
         }
-        Observe(95,good,false);
+        Observe(95,good,null);
         Check(adaptive.Current==30 && !adaptive.TryChange(),"no upgrade on good control RTT alone");
-        Observe(89,good,true);
-        Observe(1,good with {TimeoutCount=1},true);
-        Observe(89,good,true);
+        Observe(89,good,30);
+        Observe(1,good with {TimeoutCount=1},30);
+        Observe(89,good,30);
         Check(!adaptive.TryChange(),"a probe timeout should reset the healthy video window");
         clock.Step(20_000);
-        adaptive.ObserveLink(good,true);
+        adaptive.ObserveLink(good,30);
         Check(!adaptive.TryChange(),"a gap in observations is not sustained recovery");
-        Observe(90,good,true);
+        Observe(90,good,30);
         Check(adaptive.TryChange() && adaptive.Current==60 && adaptive.Bitrate(weak,modes)<=12_000,
             "a weak automatic start should recover to 60 FPS within its conservative bitrate ceiling");
         adaptive.ConnectionChanged(true);
         clock.Step(30_000);
         Check(adaptive.TryChange() && adaptive.Current==30 && adaptive.Bitrate(weak,modes)<=9_000,
             "video loss after recovery should reduce load again");
-        Console.WriteLine("PASS streaming FPS tiers, sustained loss, low-start recovery and bitrate backoff");
+        var cautious=RemoteStreamPreset.Recommend(null);
+        adaptive=new MoonlightQualityPolicy(180,clock,2,cautious.MaxFps,cautious.StartMaxFps);
+        Observe(95,good,6);
+        Check(adaptive.Current==60 && !adaptive.TryChange(),"an idle desktop should not reopen its video for high refresh");
+        Observe(5,good,60);
+        Check(adaptive.TryChange() && adaptive.Current==120 && adaptive.Bitrate(cautious,modes)==12_000,"busy stable video should move to 120 FPS without spending more bitrate");
+        Observe(91,good,119);
+        Check(adaptive.TryChange() && adaptive.Current==180 && adaptive.Bitrate(cautious,modes)==12_000,"shortcut connections should be able to reach 180 FPS");
+        adaptive.ConnectionChanged(true);
+        clock.Step(30_000);
+        Check(adaptive.TryChange() && adaptive.Current==120 && adaptive.Bitrate(cautious,modes)==9_000,"failed high refresh must back off FPS and bitrate together");
+        Observe(91,good,119);
+        Check(!adaptive.TryChange(),"failed high-refresh trial should not immediately repeat");
+        Observe(90,good,119);
+        Check(adaptive.TryChange() && adaptive.Current==180,"stable video should recover after the longer wait");
+        Console.WriteLine("PASS streaming FPS tiers, 180 Hz recovery, idle suppression and loss-driven bitrate backoff");
     }
 }

@@ -194,21 +194,27 @@ internal static class MoonlightProbe
         Check(managed.ArgumentList.Contains("2560x1600") && managed.ArgumentList.Contains("--no-ignore-aspect-ratio") &&
             managed.WindowStyle==System.Diagnostics.ProcessWindowStyle.Hidden && managed.RedirectStandardError,
             "The managed launch must use the full 2560x1600, preserve its aspect ratio, and hide external loading.");
-        Check(RemoteStreamPreset.Recommend(new(4,21,4,0,5,0,0))==RemoteStreamPreset.Balanced &&
-            RemoteStreamPreset.Recommend(new(3,70,15,0,4,0,0))==RemoteStreamPreset.Balanced &&
+        Check(RemoteStreamPreset.Recommend(new(4,21,4,0,5,0,0))==RemoteStreamPreset.HighRefresh &&
+            RemoteStreamPreset.Recommend(new(3,70,15,0,4,0,0))==RemoteStreamPreset.SteadyStart &&
             RemoteStreamPreset.Recommend(new(2,35,31,0,5,0,0))==RemoteStreamPreset.SlowStart &&
             RemoteStreamPreset.Recommend(new(3,10,2,1,5,0,0),complete:false)==RemoteStreamPreset.SlowStart &&
             RemoteStreamPreset.Recommend(new(3,35,26,0,5,0,0))==RemoteStreamPreset.SlowStart &&
             RemoteStreamPreset.Recommend(new(4,3,1,0,3,0,0),complete:false)==RemoteStreamPreset.Cautious &&
             RemoteStreamPreset.Recommend(null)==RemoteStreamPreset.Cautious,
             "The suggested preset did not distinguish stable, moderate, poor or unavailable measurements.");
-        foreach (var (preset,expectedFps,expectedKbps) in new[] {
-            (RemoteStreamPreset.Recommend(null),"60","12000"),
-            (RemoteStreamPreset.Recommend(new(4,3,1,0,5,0,0)),"60","25000"),
-            (RemoteStreamPreset.Recommend(new(2,35,31,0,5,0,0)),"30","9000") })
+        foreach (var (preset,hz,expectedFps,expectedKbps) in new[] {
+            (RemoteStreamPreset.Recommend(null),180u,"60","12000"),
+            (RemoteStreamPreset.Recommend(new(4,3,1,0,5,0,0)),180u,"180","25000"),
+            (RemoteStreamPreset.HighRefresh,179u,"180","25000"),
+            (RemoteStreamPreset.HighRefresh,165u,"165","25000"),
+            (RemoteStreamPreset.HighRefresh,60u,"60","25000"),
+            (RemoteStreamPreset.Recommend(new(3,70,15,0,4,0,0)),180u,"60","25000"),
+            (RemoteStreamPreset.Recommend(new(2,35,31,0,5,0,0)),180u,"30","9000"),
+            (RemoteStreamPreset.Balanced,180u,"60","25000"),
+            (RemoteStreamPreset.Sharp,180u,"180","68426") })
         {
-            var modes=MoonlightStream.ManagedResolutions(viewer,source,preset);
-            var policy=new MoonlightQualityPolicy(viewer.RefreshHz,TimeProvider.System,modes.Length-1,preset.MaxFps,preset.StartMaxFps);
+            var modes=MoonlightStream.ManagedResolutions(viewer with { RefreshHz=hz },source,preset);
+            var policy=new MoonlightQualityPolicy(hz,TimeProvider.System,modes.Length-1,preset.MaxFps,preset.StartMaxFps);
             var args=MoonlightStream.ManagedCommand(path,target,modes[policy.Resolution],policy.Current,policy.Bitrate(preset,modes)).ArgumentList;
             Check(args.Take(7).SequenceEqual(new[] { "stream","--resolution","2560x1600","--fps",expectedFps,"--bitrate",expectedKbps }),
                 $"The auto launch for a 2560x1600 desktop must preserve text detail at {expectedFps} FPS / {expectedKbps} kbps.");

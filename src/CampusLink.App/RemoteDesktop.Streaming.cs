@@ -420,7 +420,7 @@ internal sealed partial class RemoteDesktop
             while (await Task.WhenAny(exit,timer.WaitForNextTickAsync(token).AsTask())!=exit)
             {
                 token.ThrowIfCancellationRequested();
-                quality.ObserveLink(s.Link?.Snapshot() ?? default,s.Metrics?.LiveStream is { Kbps:>0,Fps:>0 });
+                quality.ObserveLink(s.Link?.Snapshot() ?? default,s.Metrics?.LiveStream is { Kbps:>0 } media ? media.Fps : null);
                 bool shortcutsChanged=forwardSystemShortcuts!=ForwardStreamSystemShortcuts;
                 if (exit.IsCompleted || (!shortcutsChanged && (!viewer.CanChangeRate || !quality.TryChange()))) continue;
                 viewState=viewer.CaptureView();

@@ -6,14 +6,17 @@ internal sealed record RemoteStreamPreset(string Name,int Width,int Height,int M
     internal static readonly RemoteStreamPreset Balanced=new("均衡",2560,1600,60,25_000);
     internal static readonly RemoteStreamPreset Stable=new("稳连",1920,1080,30,12_000);
 
-    // A missing measurement limits the bitrate, not text resolution or refresh rate.
-    internal static readonly RemoteStreamPreset Cautious=Balanced with { Name="均衡（限码率）",MaxKbps=Stable.MaxKbps };
+    // Automatic refresh follows the viewer, but does not inherit Sharp's 80 Mbps budget.
+    internal static readonly RemoteStreamPreset HighRefresh=Balanced with { Name="自适应高刷",MaxFps=Sharp.MaxFps,StartMaxFps=Sharp.MaxFps };
+    internal static readonly RemoteStreamPreset SteadyStart=HighRefresh with { Name="均衡起步",StartMaxFps=60 };
+    internal static readonly RemoteStreamPreset Cautious=SteadyStart with { Name="均衡（限码率）",MaxKbps=Stable.MaxKbps };
     internal static readonly RemoteStreamPreset SlowStart=Cautious with { Name="低帧率起步",StartMaxFps=30 };
 
     internal static RemoteStreamPreset Recommend(DesktopLinkQuality? sample,bool complete=true) => sample switch
     {
         { TimeoutCount:>0 } or { Bars:1 or 2 } or { JitterMs:>20 }=>SlowStart,
-        { Bars:>=3,ProbeCount:>=3,LatencyMs:not null,JitterMs:<=20 } when complete=>Balanced,
+        { Bars:4,ProbeCount:>=3,LatencyMs:<=35,JitterMs:<=8 } when complete=>HighRefresh,
+        { Bars:>=3,ProbeCount:>=3,LatencyMs:not null,JitterMs:<=20 } when complete=>SteadyStart,
         _=>Cautious
     };
 
