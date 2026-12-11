@@ -1118,7 +1118,11 @@ internal sealed partial class RemoteDesktop : IDisposable
         if (returnToWorkspace && !disposed && Application.Current is not App { Quitting:true })
             DesktopActivation.Show(main);
         if (!disposed && notice is not null) notify(notice);
-        if (report is not null) PublishReport(report,showReport);
+        if (report is not null)
+        {
+            preferences?.Usage.RecordRemote(report,s.Streaming);
+            PublishReport(report,showReport);
+        }
     }
 
     private void SessionSwitch(object sender, SessionSwitchEventArgs e)

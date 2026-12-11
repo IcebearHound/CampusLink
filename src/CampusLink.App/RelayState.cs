@@ -14,17 +14,19 @@ public sealed class RelayState(Profile profile) : INotifyPropertyChanged
     public Preferences Options => profile.Settings;
     public string Machine => Environment.MachineName;
     public string DataDirectory => profile.Root;
+    internal UsageStatistics Usage { get; } = new(profile.Root);
     internal WorkspaceFiles Workspace { get; } = new(Path.Combine(profile.Root, "shared-workspace"));
     internal string CacheKey => profile.CacheKey;
     internal bool IsDefaultProfile => profile.IsDefault;
     public bool HasReceived => Received.Count > 0;
     public string ReceivedCount => HasReceived ? $"{Received.Count} 项可拖出" : "等待文件";
     public string Page { get => page; set { page = value; Change(nameof(Page), nameof(PageTitle), nameof(PageDescription)); } }
-    public string PageTitle => page switch { "Connect" => "设备", "Clipboard" => "剪贴板", "Settings" => "设置", _ => "工作台" };
+    public string PageTitle => page switch { "Connect" => "设备", "Clipboard" => "剪贴板", "Usage" => "统计", "Settings" => "设置", _ => "工作台" };
     public string PageDescription => page switch
     {
         "Connect" => "共享配对邀请，或用蓝牙、局域网查找附近的电脑。",
         "Clipboard" => "在已连接的设备之间共享剪贴板。",
+        "Usage" => "查看本机的文件传输与远程会话用量。",
         "Settings" => "管理这台电脑的外观、文件、连接和软件更新。",
         _ => "按组查看共享文件、设备和远程连接。"
     };

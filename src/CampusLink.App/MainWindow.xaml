@@ -85,6 +85,7 @@
       <RadioButton x:Name="WorkNav" Style="{StaticResource Nav}" ui:Glyph.Icon="workspace" GroupName="Primary" Content="工作台" Tag="Workspace" Click="Navigate" IsChecked="True"/>
       <RadioButton x:Name="ConnectNav" Style="{StaticResource Nav}" ui:Glyph.Icon="devices" GroupName="Primary" Content="设备" Tag="Connect" Click="Navigate"/>
       <RadioButton x:Name="ClipNav" Style="{StaticResource Nav}" ui:Glyph.Icon="clipboard" GroupName="Primary" Content="剪贴板" Tag="Clipboard" Click="Navigate"/>
+      <RadioButton x:Name="UsageNav" Style="{StaticResource Nav}" ui:Glyph.Icon="chart" GroupName="Primary" Content="统计" Tag="Usage" Click="Navigate"/>
       <RadioButton x:Name="SettingsNav" Style="{StaticResource Nav}" ui:Glyph.Icon="settings" GroupName="Primary" Content="设置" Tag="Settings" Click="Navigate"/>
      </StackPanel>
     </DockPanel>

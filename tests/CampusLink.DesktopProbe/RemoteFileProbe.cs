@@ -45,8 +45,8 @@ internal static partial class Program
         far.RemoteDescription(await near.LocalDescriptionAsync(true,token),true);
         near.RemoteDescription(await far.LocalDescriptionAsync(false,token),false);
         await Task.WhenAll(a.AttachAsync(near,token),b.AttachAsync(far,token));
-        using var controller=new RemoteDesktop(local,Console.WriteLine);
-        using var sharing=new RemoteDesktop(host,Console.WriteLine);
+        using var controller=new RemoteDesktop(local,Console.WriteLine,preferences:(RelayState)local.DataContext);
+        using var sharing=new RemoteDesktop(host,Console.WriteLine,preferences:(RelayState)host.DataContext);
         var target=controller.Track(a.Desktop,"共享电脑",files:Target(localFiles,a))!;
         sharing.Track(b.Desktop,"控制电脑",files:Target(hostFiles,b));
         controller.Request(target);
@@ -95,7 +95,13 @@ internal static partial class Program
         await ClickViewerMenu(viewer,"结束会话");
         while (sending.IsVisible || receiving.IsVisible) await Task.Delay(15,token);
         Check(a.Peer is not null && b.Peer is not null,"Ending the desktop closed the file connection.");
-        Console.WriteLine("PASS dual HUD menus, compact sharing icon, both themes, bidirectional widget transfer and session cleanup");
+        while (sharing.LastReport is null) await Task.Delay(15,token);
+        var localUsage=local.Usage.Read(local.Usage.Today,1).Total;
+        var hostUsage=host.Usage.Read(host.Usage.Today,1).Total;
+        Check(localUsage.NativeSessions==1 && localUsage.HostedSessions==0 &&
+            hostUsage.NativeSessions==1 && hostUsage.HostedSessions==1,
+            "An ended remote session must be accounted for once on both devices with the correct role.");
+        Console.WriteLine("PASS dual HUD menus, compact sharing icon, both themes, bidirectional widget transfer and session usage");
 
         MainWindow Workbench(string name)
         {

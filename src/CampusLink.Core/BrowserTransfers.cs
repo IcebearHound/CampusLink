@@ -29,7 +29,7 @@ public sealed class BrowserIncoming(Guid id, Guid peer, string kind, string name
     public long Count { get; internal set; }
     public string Status { get; internal set; } = "waiting";
     internal bool Accepted, Completed;
-    internal long Checkpoint;
+    internal long Checkpoint, AttemptBytes;
     internal FileStream? Stream;
 }
 
@@ -85,6 +85,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
     public event Action<Guid>? OutgoingCanceled;
     public event Action<BrowserOutgoing,string>? SentStage;
     public event Action<BrowserIncoming>? IncomingChanged;
+    internal event Action<TransferUsage>? UsageSettled;
     public event Action<BrowserOutgoing,long>? SentProgress;
     public event Action? Disconnected;
     public event Action<object,bool>? LinkEnded;
@@ -216,7 +217,8 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
         var ct = cts.Token;
         var sending = new Sending(item.Id);
         if (Interlocked.CompareExchange(ref link.Sending,sending,null) is not null) throw new IOException("请等待上一项完成。");
-        bool offered = false;
+        bool offered = false, completed = false;
+        long attemptBytes = 0;
         try
         {
             using var input = File.OpenRead(item.Path);
@@ -242,6 +244,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
                     await input.ReadExactlyAsync(buffer.AsMemory(0,count),ct).ConfigureAwait(false);
                     Check();
                     link.Transport.Send(buffer.AsSpan(0,count));
+                    attemptBytes += count;
                     offset += count;
                 }
                 if (await Step("ack",new {type="checkpoint",item.Id,count=offset}).ConfigureAwait(false) != offset)
@@ -250,6 +253,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
             }
             SentStage?.Invoke(item,"checking");
             await Step("done",new {type="finish",item.Id}).ConfigureAwait(false);
+            completed = true;
         }
         catch (Exception) when (token.IsCancellationRequested && !link.Transport.Closed.IsCancellationRequested)
         {
@@ -267,7 +271,12 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
                 TrySend(link,new {type="interrupt",item.Id});
             throw;
         }
-        finally { Interlocked.Exchange(ref link.Sending,null); }
+        finally
+        {
+            Interlocked.Exchange(ref link.Sending,null);
+            if (attemptBytes != 0 || completed)
+                UsageSettled?.Invoke(new(true,item.Kind,attemptBytes,completed ? item.Size : null));
+        }
 
         void Check()
         {
@@ -370,6 +379,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
                             throw new IOException("对方发送了超出接收窗口的内容。");
                         await file.WriteAsync(chunk).ConfigureAwait(false);
                         row.Count += chunk.Length;
+                        row.AttemptBytes += chunk.Length;
                     }
                 }
                 finally { gate.Release(); }
@@ -671,6 +681,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
                 }
             }
             r.Completed = true;
+            SettleIncoming(r,completed:true);
             Change(r,"done");
         }
         if (r.Completed) { link.Receiving=null; TrySend(link,new {type="done",id}); }
@@ -740,6 +751,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
         try { row.Stream?.Dispose(); }
         catch (IOException) { Drop(link,row,"failed"); return; }
         row.Stream = null;
+        SettleIncoming(row,completed:false);
         Change(row,status);
     }
 
@@ -748,11 +760,20 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
         if (link.Receiving == row) link.Receiving = null;
         try { row.Stream?.Dispose(); } catch (IOException) { }
         row.Stream = null;
+        SettleIncoming(row,completed:false);
         row.Count = 0;
         row.Accepted = false;
         try { File.Delete(row.Path); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         Change(row,status);
+    }
+
+    private void SettleIncoming(BrowserIncoming row,bool completed)
+    {
+        long bytes = row.AttemptBytes;
+        row.AttemptBytes = 0;
+        if (bytes != 0 || completed)
+            UsageSettled?.Invoke(new(false,row.Kind,bytes,completed ? row.Size : null));
     }
 
     private void Change(BrowserIncoming item,string status) { item.Status=status; IncomingChanged?.Invoke(item); }

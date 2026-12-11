@@ -298,6 +298,10 @@ internal static class BrowserSmoke
             finally { b.IncomingChanged -= OnChange; }
         }
 
+        var sentUsage = new System.Collections.Concurrent.ConcurrentQueue<TransferUsage>();
+        var receivedUsage = new System.Collections.Concurrent.ConcurrentQueue<TransferUsage>();
+        a.UsageSettled += sentUsage.Enqueue;
+        b.UsageSettled += receivedUsage.Enqueue;
         var big = Path.Combine(sandbox,"confirmation-boundary.bin");
         using (var file = File.Create(big)) file.SetLength(BrowserTransfers.ConfirmationBytes+1);
         var item = await a.PrepareAsync(big,"file","confirmation-boundary.bin",token);
@@ -334,6 +338,15 @@ internal static class BrowserSmoke
         var original = await File.ReadAllBytesAsync(small,token);
         if (!received.AsSpan().SequenceEqual(original) || workspace.Relative(done.Path)!="big-folder/part.bin")
             throw new IOException("A resumed file changed content or workspace after the device moved.");
+        a.UsageSettled -= sentUsage.Enqueue;
+        b.UsageSettled -= receivedUsage.Enqueue;
+        if (!sentUsage.SequenceEqual(new TransferUsage[]
+            {
+                new(true,"file",BrowserTransfers.WindowBytes,null),
+                new(true,"file",grouped.Size-BrowserTransfers.WindowBytes,grouped.Size)
+            }) || !receivedUsage.SequenceEqual(sentUsage.Select(x => x with { Sending = false })))
+            throw new IOException("Usage must ignore declined offers, count only new bytes on resume and complete the file once.");
+        Console.WriteLine("PASS transfer usage: declined, paused and successfully resumed file");
         var batchPart=await a.PrepareAsync(small,"file","next.bin",token,"big-folder/next.bin",batch);
         var nextPart=await Wait(batchPart.Id,"done",()=>a.SendAsync(batchPart,false,token));
         if (workspace.Relative(nextPart.Path)!="big-folder/next.bin")

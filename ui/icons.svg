@@ -7,6 +7,7 @@
   <symbol id="upload" viewBox="0 0 24 24"><path d="M12 16 V4 M7 9 L12 4 L17 9 M4 15 V18 Q4 20 6 20 H18 Q20 20 20 18 V15"/></symbol>
   <symbol id="download" viewBox="0 0 24 24"><path d="M12 4 V15 M7 10 L12 15 L17 10 M4 15 V18 Q4 20 6 20 H18 Q20 20 20 18 V15"/></symbol>
   <symbol id="clipboard" viewBox="0 0 24 24"><path d="M8 5 H6 Q4 5 4 7 V19 Q4 21 6 21 H18 Q20 21 20 19 V7 Q20 5 18 5 H16 M9 3 H15 Q16 3 16 4 V6 Q16 7 15 7 H9 Q8 7 8 6 V4 Q8 3 9 3 Z M8 12 H16 M8 16 H13"/></symbol>
+  <symbol id="chart" viewBox="0 0 24 24"><path d="M4 4 V20 H20 M9 16 V12 M14 16 V7 M19 16 V10"/></symbol>
   <symbol id="history" viewBox="0 0 24 24"><path d="M4 11 A8 8 0 1 1 6 17.5 M4 5 V11 H10 M12 8 V12 L15 14"/></symbol>
   <symbol id="workspace" viewBox="0 0 24 24"><path d="M5 4 H19 Q20 4 20 5 V19 Q20 20 19 20 H5 Q4 20 4 19 V5 Q4 4 5 4 Z M4 10 H20 M10 10 V20"/></symbol>
   <symbol id="devices" viewBox="0 0 24 24"><path d="M12 17 H5 Q3 17 3 15 V6 Q3 4 5 4 H17 Q19 4 19 6 V7 M9 17 V20 M6 20 H11 M16 10 H20 Q21 10 21 11 V19 Q21 20 20 20 H16 Q15 20 15 19 V11 Q15 10 16 10 Z"/></symbol>

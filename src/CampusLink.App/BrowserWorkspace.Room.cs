@@ -489,6 +489,7 @@ internal sealed partial class BrowserWorkspace
         var engine=new BrowserTransfers(cache.LegacyWebRoot,
             kind=>TransferCache.NewPayload(cache.Root(kind!="file"),TransferCache.PartialName),
             current.Files,autoAccept:!cloud,rememberDevices:true,clipboardFiles:true);
+        engine.UsageSettled += main.Usage.RecordTransfer;
         var owner=new RoomPeer(current,member,engine) { Cloud=cloud };
         engine.IncomingChanged+=row=>main.Dispatcher.InvokeAsync(()=>{
             if (closed) return;

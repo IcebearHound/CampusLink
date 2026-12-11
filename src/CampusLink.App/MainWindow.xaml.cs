@@ -42,6 +42,7 @@ public partial class MainWindow : Window
     }
     internal bool ChangingWorkspace => importing || removingWorkspaceItems;
     internal WorkspaceFiles SharedFiles => state.Workspace;
+    internal UsageStatistics Usage => state.Usage;
     private object? FileConnection => browser.FileConnection;
     internal bool HasMultipleRecipients => browser.HasMultipleRecipients;
     internal bool WebSessionBusy => browser.SessionBusy;
@@ -79,7 +80,7 @@ public partial class MainWindow : Window
         InitializeGroupWorkspaceWatch();
         _ = Task.Run(() => SharedFiles.PruneAbandonedParts(DateTime.UtcNow.AddDays(-7)));
         BrowserActivity.Content = browser.ActivityPanel;
-        pages = new() { ["Connect"] = browser.PairingPanel, ["Clipboard"] = ClipboardPage(), ["Settings"] = OptionsPage() };
+        pages = new() { ["Connect"] = browser.PairingPanel, ["Clipboard"] = ClipboardPage(), ["Usage"] = new UsagePage(Usage), ["Settings"] = OptionsPage() };
         IsVisibleChanged += (_, _) =>
         {
             if (IsVisible && state.Options.FirstRunGuideCompleted == false && !initialGuidePresented)
@@ -134,7 +135,7 @@ public partial class MainWindow : Window
     {
         state.Page = page;
         WorkNav.IsChecked = page == "Workspace"; ConnectNav.IsChecked = page == "Connect";
-        ClipNav.IsChecked = page == "Clipboard"; SettingsNav.IsChecked = page == "Settings";
+        ClipNav.IsChecked = page == "Clipboard"; UsageNav.IsChecked = page == "Usage"; SettingsNav.IsChecked = page == "Settings";
         WorkspacePage.Visibility = page == "Workspace" ? Visibility.Visible : Visibility.Collapsed;
         OtherPage.Content = pages.GetValueOrDefault(page);
         OtherPage.Visibility = page == "Workspace" ? Visibility.Collapsed : Visibility.Visible;

@@ -60,5 +60,7 @@ jobs:
         run: dotnet run --project tests/CampusLink.DesktopProbe -c Release --no-build -- --quick-access
       - name: Check layout, icons and controls across the Windows tabs
         run: dotnet run --project tests/CampusLink.DesktopProbe -c Release --no-build -- --settings-ui
+      - name: Check local usage history, ranges and trend controls
+        run: dotnet run --project tests/CampusLink.DesktopProbe -c Release --no-build -- --usage-ui
       - name: Check Windows device request popups and taskbar entries
         run: dotnet run --project tests/CampusLink.DesktopProbe -c Release --no-build -- --request-alerts

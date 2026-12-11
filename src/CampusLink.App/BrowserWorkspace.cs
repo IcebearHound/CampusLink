@@ -95,6 +95,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
         CloudStatus.AvailabilityChanged+=RefreshCloudPairing;
         meshApi=new(service);
         transfers = new(cache.LegacyWebRoot, kind => TransferCache.NewPayload(cache.Root(kind != "file"), TransferCache.PartialName), main.SharedFiles,rememberDevices:true,clipboardFiles:true);
+        transfers.UsageSettled += main.Usage.RecordTransfer;
         transfers.IncomingChanged += row => main.Dispatcher.InvokeAsync(() => { if (!closed) { PaintIncoming(row); Refresh(); } });
         transfers.SentProgress += (row,n) => main.Dispatcher.InvokeAsync(() =>
         {
