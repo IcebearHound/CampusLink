@@ -8,8 +8,8 @@ internal sealed record RemoteStreamPreset(string Name,int Width,int Height,int M
 
     internal static RemoteStreamPreset Recommend(DesktopLinkQuality? sample) => sample switch
     {
-        { Bars:4,ProbeCount:>=3,TimeoutCount:0,LatencyMs:<=35,JitterMs:<=8 }=>Sharp,
-        { Bars:>=3,ProbeCount:>=2,LatencyMs:not null }=>Balanced,
+        // Small control probes can rule out a bad start, but cannot establish video capacity.
+        { Bars:>=3,ProbeCount:>=3,TimeoutCount:0,LatencyMs:not null,JitterMs:<=20 }=>Balanced,
         _=>Stable
     };
 

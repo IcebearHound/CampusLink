@@ -346,8 +346,9 @@ internal sealed partial class RemoteDesktop
     private async Task RunManagedStream(Session s,MainWindow workspace,string path,string endpoint,CancellationToken token)
     {
         var display=MoonlightStream.DisplayMode(s.Window);
-        var resolutions=MoonlightStream.ManagedResolutions(display,s.StreamSource,s.StreamPreset);
-        var quality=new MoonlightQualityPolicy(display.RefreshHz,clock,resolutions.Length-1,s.StreamPreset?.MaxFps ?? 240);
+        var preset=s.StreamPreset ?? RemoteStreamPreset.Recommend(null); // Shortcuts skip the preflight dialog.
+        var resolutions=MoonlightStream.ManagedResolutions(display,s.StreamSource,preset);
+        var quality=new MoonlightQualityPolicy(display.RefreshHz,clock,resolutions.Length-1,preset.MaxFps);
         MoonlightViewer.ViewState? viewState=null;
         bool clipboardEnabled=true;
         s.AwaitingPin=false;
@@ -356,7 +357,7 @@ internal sealed partial class RemoteDesktop
             token.ThrowIfCancellationRequested();
             bool forwardSystemShortcuts=ForwardStreamSystemShortcuts;
             var command=MoonlightStream.ManagedCommand(path,endpoint,resolutions[quality.Resolution],quality.Current,
-                s.StreamPreset,forwardSystemShortcuts);
+                quality.Bitrate(preset,resolutions),forwardSystemShortcuts);
             using var process=ManagedDesktopProcess.Start(command);
             quality.Started();
             s.StreamVideo=null;
@@ -419,6 +420,7 @@ internal sealed partial class RemoteDesktop
             while (await Task.WhenAny(exit,timer.WaitForNextTickAsync(token).AsTask())!=exit)
             {
                 token.ThrowIfCancellationRequested();
+                if (s.Link is { } link) quality.ObserveLink(link.Snapshot());
                 bool shortcutsChanged=forwardSystemShortcuts!=ForwardStreamSystemShortcuts;
                 if (exit.IsCompleted || (!shortcutsChanged && (!viewer.CanChangeRate || !quality.TryChange()))) continue;
                 viewState=viewer.CaptureView();

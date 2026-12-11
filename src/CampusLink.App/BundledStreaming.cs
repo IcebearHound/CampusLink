@@ -92,7 +92,9 @@ internal sealed class BundledStreaming(string profileRoot,string? appRoot=null)
             general=0;
         }
         // V+ applies these saved overrides in addition to the CLI's resolution and the host's topology policy.
-        bool changed=Set("screencombinationmode","-1");
+        // A copied or older portable profile can disable ABR (V+ also defaults it off if absent).
+        bool changed=Set("sunshineabr","true");
+        changed|=Set("screencombinationmode","-1");
         changed|=Set("streamresolutionscale","false");
         // V+ defaults to a native floating menu. The managed window uses DesktopHud instead.
         changed|=Set("overlaymenuplacement","0");

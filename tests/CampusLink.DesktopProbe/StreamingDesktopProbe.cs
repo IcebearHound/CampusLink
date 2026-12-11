@@ -199,7 +199,7 @@ internal static class StreamingDesktopProbe
         foreach (int fps in new[] { 60,30 })
         foreach (bool enabled in new[] { true,false })
         {
-            var args=MoonlightStream.ManagedCommand(client,endpoint,display,fps,forwardSystemShortcuts:enabled).ArgumentList;
+            var args=MoonlightStream.ManagedCommand(client,endpoint,display,fps,20_000,forwardSystemShortcuts:enabled).ArgumentList;
             int option=args.IndexOf(capture), mode=args.IndexOf("--display-mode");
             Check(option>=0 && option+1<args.Count && args[option+1]==(enabled ? "always" : "never") &&
                 mode>=0 && mode+1<args.Count && args[mode+1]=="windowed",

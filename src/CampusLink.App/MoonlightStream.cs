@@ -191,9 +191,9 @@ internal static class MoonlightStream
     }
 
     internal static ProcessStartInfo ManagedCommand(string executable,string address,MoonlightDisplay display,int fps,
-        RemoteStreamPreset? preset=null,bool forwardSystemShortcuts=true)
+        int bitrateKbps,bool forwardSystemShortcuts=true)
     {
-        var command=Command(executable,address,pair:false,MoonlightQuality.Adaptive,statistics:false,display,fps,preset?.Bitrate(display,fps));
+        var command=Command(executable,address,pair:false,MoonlightQuality.Adaptive,statistics:false,display,fps,bitrateKbps);
         command.Environment.Remove("MOONLIGHT_CLIPBOARD_HELPER");
         command.ArgumentList.Add("--display-mode");
         command.ArgumentList.Add("windowed");

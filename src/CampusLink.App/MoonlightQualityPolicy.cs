@@ -31,6 +31,23 @@ internal sealed class MoonlightQualityPolicy
         return Array.FindIndex(Tiers,fps=>fps<=limit && fps<=maxFps);
     }
 
+    internal int Bitrate(RemoteStreamPreset preset,MoonlightDisplay[] modes)
+    {
+        // Several FPS tiers can hit the same preset cap. Don't restart at the same
+        // saturated bitrate just because the next frame rate is slightly lower.
+        int steps=tier-ceiling+Resolution;
+        int initial=preset.Bitrate(modes[0],Tiers[ceiling]);
+        int ceilingKbps=Math.Max(3_000,(int)(initial*Math.Pow(.75,steps)));
+        return Math.Min(ceilingKbps,preset.Bitrate(modes[Resolution],Current));
+    }
+
+    internal void ObserveLink(DesktopLinkQuality link)
+    {
+        // Control probes can veto a speculative upshift, but shouldn't interrupt good video.
+        if (!poor && (link.TimeoutCount>0 || link.JitterMs>20 || link.Bars is 1 or 2))
+            statusSince=clock.GetTimestamp();
+    }
+
     internal void Started()
     {
         started=statusSince=clock.GetTimestamp();

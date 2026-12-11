@@ -149,6 +149,9 @@ internal static partial class Program
         Check(MoonlightQualityPolicy.PoorConnection("00:00:12 - SDL Info (0): Connection status update: 1")==true &&
             MoonlightQualityPolicy.PoorConnection("00:00:22 - SDL Info (0): Connection status update: 0")==false &&
             MoonlightQualityPolicy.PoorConnection("Stream discussion: Connection status update: 1") is null,"unexpected loss status");
+        var modes=MoonlightStream.ManagedResolutions(new(new(3840,2160),165),null,RemoteStreamPreset.Sharp);
+        int Kbps()=>rate.Bitrate(RemoteStreamPreset.Sharp,modes);
+        Check(Kbps()==80_000,"manual sharp mode must retain its initial cap");
         clock.Step(30_000);
         rate.ConnectionChanged(true);
         clock.Step(9000);
@@ -157,15 +160,20 @@ internal static partial class Program
         rate.ConnectionChanged(true);
         clock.Step(10_000);
         Check(rate.TryChange() && rate.Current==150,"sustained loss should lower one tier");
+        Check(Kbps()==60_000,"a saturated 4K launch must reduce the requested bitrate on a loss-driven restart");
         rate.ConnectionChanged(true);
         clock.Step(29_000);
         Check(!rate.TryChange(),"a downgrade must wait for the dwell period");
         clock.Step(1000);
         Check(rate.TryChange() && rate.Current==144,"continued loss should lower the next tier after the dwell");
+        Check(Kbps()==45_000,"the second downgrade must continue to relieve pressure");
+        clock.Step(90_000);
+        rate.ObserveLink(new(3,70,25,0,8,0,0));
+        Check(!rate.TryChange(),"jitter should defer recovery without lowering FPS");
         clock.Step(89_000);
         Check(!rate.TryChange(),"recovery should require 90 seconds");
         clock.Step(1000);
-        Check(rate.TryChange() && rate.Current==150,"a stable stream should recover one tier");
+        Check(rate.TryChange() && rate.Current==150 && Kbps()==60_000,"a stable stream should recover one tier and its bitrate");
         rate.ConnectionChanged(true);
         clock.Step(30_000);
         Check(rate.TryChange() && rate.Current==144,"loss after a raise should lower the rate again");
