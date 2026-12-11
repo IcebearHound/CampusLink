@@ -125,7 +125,13 @@ public partial class MainWindow
                 if (WebInvitationLink.MayContainInvite(value) || ClipboardBridge.IsShortCode(value)) return;
                 content.SetText(value);
             }
-            else content.SetImage(await Task.Run(() => ClipboardBridge.DecodePng(bytes)));
+            else
+            {
+                content.SetImage(await Task.Run(() => ClipboardBridge.DecodePng(bytes)));
+                content.SetData(ClipboardBridge.PngFormat,new MemoryStream(bytes,writable:false),autoConvert:false);
+            }
+            if (browser.ClipboardBinding != live || !live.CanApply(revision)) return;
+            RecordBoundClipboard(kind,bytes,"对方 · " + peer);
             for (int attempt = 0; ; attempt++)
             {
                 if (browser.ClipboardBinding != live || !live.CanApply(revision)) return;
@@ -134,7 +140,6 @@ public partial class MainWindow
             }
             clipboardProblem = null;
             RefreshClipboardBinding();
-            RecordBoundClipboard(kind,bytes,"对方 · " + peer);
         }
         catch (Exception ex) when (ex is ExternalException or IOException or ArgumentException or InvalidOperationException or NotSupportedException or FormatException)
         {
@@ -183,6 +188,7 @@ public partial class MainWindow
             DockPanel.SetDock(actions,Dock.Right); layout.Children.Add(actions);
             SettingsAction(actions,"复制","copy",() => RestoreClipboard(item));
             if (item.Kind == "text") SettingsAction(actions,"查看","scan",() => ShowClipboardText(item));
+            else SettingsAction(actions,"保存 PNG","download",() => SaveClipboardImage(item));
             SettingsAction(actions,"删除","trash",() => ChangeHistory(() => History.Remove(item)), warning: true);
             var info = new StackPanel(); layout.Children.Add(info);
             Label(info,$"{item.Source}  ·  {item.At.ToLocalTime():yyyy-MM-dd HH:mm:ss}",0);
@@ -213,12 +219,27 @@ public partial class MainWindow
         {
             var content = new DataObject();
             if (item.Kind == "text") content.SetText(Encoding.UTF8.GetString(item.Bytes));
-            else content.SetImage(ClipboardBridge.DecodePng(item.Bytes));
+            else ClipboardBridge.SetImage(content,item.Bytes);
             WriteBoundData(content);
             state.Say("已复制到本机剪贴板。");
         }
         catch (Exception ex) when (ex is ExternalException or IOException or ArgumentException or NotSupportedException or FormatException)
         { state.Say("无法复制这条记录，请重试。"); }
+    }
+
+    private void SaveClipboardImage(ClipboardRecord item)
+    {
+        var save=new Microsoft.Win32.SaveFileDialog { Filter="PNG 图片 (*.png)|*.png",DefaultExt=".png",
+            FileName=$"截图-{item.At.ToLocalTime():yyyyMMdd-HHmmss}.png",InitialDirectory=ReceiveDirectory };
+        try
+        {
+            if (save.ShowDialog(this)!=true) return;
+            if (cache.Contains(save.FileName)) throw new IOException("请将图片保存到 CampusLink 缓存区以外。");
+            File.WriteAllBytes(save.FileName,item.Bytes);
+            ToastMessage("截图已保存。");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        { ToastMessage(ex.Message); }
     }
 
     private void ShowClipboardText(ClipboardRecord item)

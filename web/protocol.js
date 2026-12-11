@@ -80,7 +80,7 @@ export function validOffer(m) {
       m.group.size < m.size || m.group.size > maxFile * 5000)) return false;
   const limit = transferLimit(m.kind);
   return limit > 0 && m.size <= limit && (m.kind === "file" || m.size > 0) &&
-    (!largeClipboard(m.kind) || m.size > confirmationBytes);
+    (m.kind !== "clipboard-text" || m.size > confirmationBytes);
 }
 
 export async function hashBlob(blob, check = () => {}) {

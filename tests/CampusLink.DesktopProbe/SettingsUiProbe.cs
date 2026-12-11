@@ -54,13 +54,13 @@ internal static partial class Program
                 "An unpaired profile must show the workbench empty state.");
             await Capture("workspace");
             Navigate("Connect");
-            Require(new[] { "新建设备组", "编辑设备组", "创建配对", "加入配对", "附近配对", "离线配对" }.All(HasButtonIcon),
+            Require(new[] { "新建设备组", "编辑设备组", "添加设备" }.All(HasButtonIcon),
                 "Device group and pairing actions must be distinct and have glyphs.");
             Require(!FindButton(window,"编辑设备组")!.IsEnabled, "There is no group to edit initially.");
             await Capture("devices");
             Press(window, "新建设备组");
             Layout();
-            Require(FindButton(window,"在线组邀请")!.IsEnabled && !FindButton(window,"发送文件…")!.IsEnabled,
+            Require(FindButton(window,"向设备组添加设备")!.IsEnabled && !FindButton(window,"发送文件…")!.IsEnabled,
                 "An empty device group must invite before it can send.");
             Require(FindButton(window,"编辑设备组")!.IsEnabled, "A new group must be editable.");
             Navigate("Workspace");

@@ -47,20 +47,22 @@ internal static class NearbyUiProbe
             "Bluetooth advert carries a Classic route and invitation tag within the legacy BLE payload limit");
         var profile=new Profile(root.FullName);
         profile.Settings.ShowWorkspaceInThisPc=false;
+        profile.Settings.FirstRunGuideCompleted=true;
         var main=new MainWindow(new RelayState(profile),new Uri("http://127.0.0.1:1/"));
         try
         {
             main.Show();
-            main.UpdateLayout();
-            Click(main,"先继续，稍后检查");
+            main.ShowDevicePage();
             main.UpdateLayout();
             if (output is not null) Directory.CreateDirectory(output);
-            await Until(()=>Buttons(main).Any(b=>Name(b)=="创建配对" &&
+            Click(main,"添加设备");
+            var add=await Dialog("创建在线邀请");
+            await Until(()=>Buttons(add).Any(b=>Name(b)=="创建在线邀请" &&
                 AutomationProperties.GetHelpText(b).Contains("不可用")),"Cloudflare availability check");
-            var create=Buttons(main).Single(b=>Name(b)=="创建配对");
+            var create=Buttons(add).Single(b=>Name(b)=="创建在线邀请");
             Check(create.IsEnabled && create.Background.Equals(main.FindResource("Inset")),
                 "unavailable create is dimmed but remains clickable");
-            Click(main,"创建配对");
+            Click(add,"创建在线邀请");
             var unavailable=await Dialog("使用离线配对");
             Check(Find<TextBlock>(unavailable).Any(t=>t.Text.Contains("无法连接 Cloudflare")),
                 "clicking the dimmed action explains the service outage and offers offline pairing");
@@ -68,7 +70,8 @@ internal static class NearbyUiProbe
             await WaitForText(unavailable,t=>t.Contains("仍无法连接"));
             await Capture(unavailable,"cloud-unavailable.png");
             unavailable.Close();
-            Click(main,"加入配对");
+            Click(main,"添加设备");
+            Click(await Dialog("输入配对码或链接"),"输入配对码或链接");
             var join=await Dialog("加入");
             var code=Find<PairCodeInput>(join).Single();
             Check(Find<Ellipse>(code).Count(e=>e.IsVisible)==8,"join shows eight empty code dots");
@@ -83,7 +86,8 @@ internal static class NearbyUiProbe
                 Buttons(join).Single(b=>Name(b)=="加入").IsEnabled,"pasted invitations use the regular editable input");
             join.Close();
 
-            Click(main,"附近配对");
+            Click(main,"添加设备");
+            Click(await Dialog("附近配对"),"附近配对");
             var radar=await Dialog("请求连接");
             await WaitForText(radar,t=>t.EndsWith("可见"));
             Check(Find<TextBlock>(radar).Any(t=>t.Text.Length==6 && t.Text.All(char.IsAsciiDigit)) &&

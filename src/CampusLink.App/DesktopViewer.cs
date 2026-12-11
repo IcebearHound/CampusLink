@@ -122,6 +122,7 @@ internal sealed class DesktopViewer : Window
         hud.Action("最小化","minimize",()=>WindowState=WindowState.Minimized);
         monitorAction=hud.AddMonitorAction(initiallyVisible:false);
         if (openApps is not null) appAction=hud.Action("打开远程应用…","window",openApps,initiallyVisible:false);
+        hud.AddPositionAction();
         hud.Menu.Items.Add(new Separator());
         close=hud.Action("取消请求","close",stop);
 

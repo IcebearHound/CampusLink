@@ -351,7 +351,18 @@ internal static class BrowserSmoke
         await b.DecideAsync(clipOffer,false);
         try { await send; throw new IOException("A rejected large clipboard transfer succeeded."); }
         catch (BrowserTransferDeclined) { }
-        Console.WriteLine("PASS native large file, folder and clipboard consent; pause at a checkpoint and resume from receiver");
+        byte[] png=Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/9HFkzgAAAABJRU5ErkJggg==");
+        var fixture=Path.Combine(sandbox,"clipboard-screenshot.png");
+        await File.WriteAllBytesAsync(fixture,png,token);
+        var screenshot=await a.PrepareAsync(fixture,"clipboard-image","screenshot.png",token,binding:a.ClipboardTransferToken(consent));
+        var screenshotOffer=await Wait(screenshot.Id,"waiting",()=>{ send=a.SendAsync(screenshot,false,token); return Task.CompletedTask; });
+        if (File.Exists(screenshotOffer.Path)) throw new IOException("An oversized-pixel PNG bypassed clipboard confirmation.");
+        await b.DecideAsync(screenshotOffer,true);
+        await send;
+        var savedScreenshot=await File.ReadAllBytesAsync(screenshotOffer.Path,token);
+        if (!savedScreenshot.AsSpan().SequenceEqual(png)) throw new IOException("The confirmed screenshot did not retain its bytes.");
+        File.Delete(screenshotOffer.Path); // This negotiated fixture is not part of the separate cache-cleanup case.
+        Console.WriteLine("PASS native large file, folder and clipboard consent; screenshot overflow and resumable files");
     }
 
     internal static async Task RunProbeAsync(string sandbox,bool cloud,bool join,CancellationToken token)

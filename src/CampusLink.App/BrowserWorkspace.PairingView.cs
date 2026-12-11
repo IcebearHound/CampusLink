@@ -10,7 +10,6 @@ namespace CampusLink.App;
 internal sealed partial class BrowserWorkspace
 {
     private readonly TextBox device = new() { MaxLength = 48, Width = 165 };
-    private readonly StackPanel choices = new();
     private Window? dialog;
     private TextBlock? dialogFeedback;
     private DispatcherTimer? codeClock;
@@ -27,18 +26,11 @@ internal sealed partial class BrowserWorkspace
         AddRoomDetails(groups);
 
         var pair = Card(root, "配对设备", "link");
-        Caption(pair, "单独配对会建立独立连接。要邀请设备加入同一组，请从上方的设备组操作。");
-        pair.Children.Add(choices);
-        var onlineChoices = PairChoices("在线配对");
-        (createPairButton, createPairCaption) = PairChoice(onlineChoices, "qr", "创建配对", "与一台设备直连 · 分享配对码或链接",
-            async () => await StartOnline(), true);
-        PairChoice(onlineChoices, "enter", "加入配对", "输入配对码或粘贴邀请链接", OpenJoin);
-        var directChoices = PairChoices("直接配对");
-        PairChoice(directChoices, "radar", "附近配对", "搜索附近的 Windows 电脑", () => _ = OpenNearby());
-        PairChoice(directChoices, "link", "离线配对", "手动交换邀请和应答链接", async () => await ManualOffer());
-
         var identity = new DockPanel { LastChildFill = false, Margin = new(0, 6, 0, 0) };
-        choices.Children.Add(identity);
+        var add = WorkbenchButton("添加设备","plus",()=>OpenAddDevice(room));
+        add.Margin=new(0,0,12,0);
+        identity.Children.Add(add);
+        pair.Children.Add(identity);
         var symbol = Icon("monitor", 16);
         symbol.Margin = new(0, 0, 7, 0);
         identity.Children.Add(symbol);
@@ -53,15 +45,22 @@ internal sealed partial class BrowserWorkspace
         return root;
     }
 
-    private Panel PairChoices(string title)
+    private void OpenAddDevice(Room? target)
     {
-        var heading = new TextBlock { Text = title, FontWeight = FontWeights.SemiBold, Margin = new(0, 10, 0, 6) };
-        heading.SetResourceReference(FrameworkElement.StyleProperty, "Low");
-        AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level3);
-        choices.Children.Add(heading);
-        var pair = new System.Windows.Controls.Primitives.UniformGrid { Columns = 2, Margin = new(0, 0, -8, 3) };
-        choices.Children.Add(pair);
-        return pair;
+        if (attempt is not null || nearbyDiscovery is not null)
+        { main.ToastMessage("请先完成当前配对。"); return; }
+        var body=Present("add-device","添加设备",
+            target is null ? "选择一种配对方式。" : $"添加到「{target.Name}」","plus",compact:true);
+        (createPairButton,createPairCaption)=PairChoice(body,"qr","创建在线邀请",
+            target is null ? "分享配对码、链接或二维码" : "邀请一台或多台设备加入此组",async ()=>
+            {
+                DismissDialog();
+                if (target is null || rooms.Contains(target)) await StartOnlineFor(target);
+            },featured:true);
+        PaintCloudChoice(target);
+        PairChoice(body,"enter","输入配对码或链接","接受对方发来的在线或离线邀请",()=>OpenJoinFor(target));
+        PairChoice(body,"radar","附近配对","通过局域网或蓝牙发现附近的 Windows 电脑",()=>_ = OpenNearby(target));
+        PairChoice(body,"link","离线配对","无法访问 Cloudflare 时，手动交换邀请和应答",()=>_ = ManualOffer(target));
     }
 
     private (Button Button, TextBlock Caption) PairChoice(Panel parent, string icon,string title,string detail,Action action,bool featured=false)
@@ -81,7 +80,7 @@ internal sealed partial class BrowserWorkspace
         caption.SetResourceReference(FrameworkElement.StyleProperty,"Low");
         body.Children.Add(caption);
         row.Children.Add(body);
-        var button=new Button { Content=row,HorizontalContentAlignment=HorizontalAlignment.Stretch, Padding=new(9,9,9,9),Margin=new(0,0,8,0) };
+        var button=new Button { Content=row,HorizontalContentAlignment=HorizontalAlignment.Stretch, Padding=new(9,9,9,9),Margin=new(0,0,0,7) };
         var background=featured?"Tint":"Inset";
         button.SetResourceReference(Control.BackgroundProperty,background);
         AutomationProperties.SetName(button,title);
@@ -183,7 +182,9 @@ internal sealed partial class BrowserWorkspace
         Show(dialogFeedback,message.Length>0);
     }
 
-    private void OpenJoin()
+    private void OpenJoin() => OpenJoinFor(null);
+
+    private void OpenJoinFor(Room? target)
     {
         const string label="8 位配对码或邀请链接";
         var body=Present("join","加入配对","输入配对码，或粘贴在线或离线邀请链接。","enter");
@@ -195,7 +196,7 @@ internal sealed partial class BrowserWorkspace
         var actions=Actions(body);
         actions.HorizontalAlignment=HorizontalAlignment.Right;
         DialogButton(actions,"粘贴","copy",()=>Paste(input));
-        var submit=DialogButton(actions,"加入","arrow",async ()=>await JoinTarget(input.Text),true);
+        var submit=DialogButton(actions,"加入","arrow",async ()=>await JoinTarget(input.Text,target),true);
         SubmitOnEnter(input,submit);
         Focus(input);
     }
@@ -297,7 +298,11 @@ internal sealed partial class BrowserWorkspace
         DialogButton(actions,"保持连接","check",DismissDialog);
         DialogButton(actions,"断开连接","close",()=>{
             DismissDialog();
-            if (Listed(peer) && Ready(peer)) { RemoveMember(peer); Refresh(); }
+            if (Listed(peer) && Ready(peer))
+            {
+                PauseSavedMember(peer);
+                _=peer.Engine.DisconnectByChoiceAsync();
+            }
         }).SetResourceReference(FrameworkElement.StyleProperty, "Caution");
     }
 

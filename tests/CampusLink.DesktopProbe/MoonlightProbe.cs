@@ -68,11 +68,11 @@ internal static class MoonlightProbe
             var expected=File.ReadAllLines(ini);
             expected[3]="screencombinationmode=-1";
             expected[4]="streamresolutionscale=false";
-            Check(File.ReadAllLines(managedIni).SequenceEqual(expected) && File.ReadAllText(ini)==savedPreferences,
+            Check(File.ReadAllLines(managedIni).SequenceEqual(expected.Take(1).Append("connwarnings=false").Append("overlaymenuplacement=0").Concat(expected.Skip(1))) && File.ReadAllText(ini)==savedPreferences,
                 "The managed client must override copied scaling and layout without disturbing the standalone preferences.");
             File.WriteAllText(managedIni,savedPreferences.Replace("screencombinationmode=3","customscreenmode=3",StringComparison.Ordinal));
             await bundle.PrepareAsync(BundledStreaming.Client,token,managedClient:true);
-            Check(File.ReadAllLines(managedIni).SequenceEqual(new[] { "[General]", "screencombinationmode=-1",
+            Check(File.ReadAllLines(managedIni).SequenceEqual(new[] { "[General]", "connwarnings=false", "overlaymenuplacement=0", "screencombinationmode=-1",
                 "width=2560", "height=1440", "customscreenmode=3", "streamresolutionscale=false", "[hosts]", "1\\hostname=测试电脑" }),
                 "The managed client must also ignore a layout override in an existing profile.");
             var window=new MoonlightWindow(null,profile,app).Window;
@@ -188,7 +188,9 @@ internal static class MoonlightProbe
         Check(MoonlightStream.ManagedResolutions(viewer,null)[0]==viewer &&
             MoonlightStream.ManagedResolutions(viewer,new(5120,2880))[0].Size==new System.Drawing.Size(3840,2160),
             "Missing source sizes must use the viewer size, and very large sources must fit within 4K.");
-        var managed=MoonlightStream.ManagedCommand(path,target,true,nativeModes[0],165);
+        var managed=MoonlightStream.ManagedCommand(path,target,nativeModes[0],165);
+        Check(managed.ArgumentList.Contains("--no-performance-overlay") && !managed.ArgumentList.Contains("--performance-overlay"),
+            "Managed streaming uses only the CampusLink HUD");
         Check(managed.ArgumentList.Contains("2560x1600") && managed.ArgumentList.Contains("--no-ignore-aspect-ratio") &&
             managed.WindowStyle==System.Diagnostics.ProcessWindowStyle.Hidden && managed.RedirectStandardError,
             "The managed launch must use the full 2560x1600, preserve its aspect ratio, and hide external loading.");
@@ -200,7 +202,7 @@ internal static class MoonlightProbe
         var stable=RemoteStreamPreset.Stable;
         var limited=MoonlightStream.ManagedResolutions(viewer,source,stable);
         var fpsPolicy=new MoonlightQualityPolicy(viewer.RefreshHz,TimeProvider.System,limited.Length-1,stable.MaxFps);
-        Check(MoonlightStream.ManagedCommand(path,target,true,limited[0],fpsPolicy.Current,stable).ArgumentList
+        Check(MoonlightStream.ManagedCommand(path,target,limited[0],fpsPolicy.Current,stable).ArgumentList
             .Take(7).SequenceEqual(new[] { "stream","--resolution","1728x1080","--fps","30","--bitrate","12000" }),
             "The selected preset must constrain the actual launch and retain the host aspect ratio.");
         CheckAdaptiveSettings();

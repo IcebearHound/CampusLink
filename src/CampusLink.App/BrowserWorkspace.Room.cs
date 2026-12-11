@@ -13,7 +13,7 @@ internal sealed partial class BrowserWorkspace
     private readonly TextBlock roomNotice = new() { TextWrapping=TextWrapping.Wrap };
     private readonly TextBlock roomHeading = new() { FontWeight=FontWeights.SemiBold,FontSize=17 };
     private readonly ComboBox groupSelect = new() { MinWidth=126,MaxWidth=188,Margin=new(0,4,0,8),HorizontalAlignment=HorizontalAlignment.Left };
-    private Button inviteButton = null!, roomSend = null!, editGroupsButton = null!;
+    private Button roomSend = null!, editGroupsButton = null!;
     private Border groupSurface = null!;
     private readonly Dictionary<BrowserIncoming,(BrowserTransfers Engine,string Name)> roomOffers = [];
     private readonly List<Room> rooms = [];
@@ -42,7 +42,7 @@ internal sealed partial class BrowserWorkspace
         // Signaling peers stay with their original room. The ordered local list can be edited.
         public readonly List<RoomPeer> Members = [];
         public readonly List<GroupPairing> Pairings = [];
-        public bool Retired;
+        public bool Retired, Trusted;
         public bool Starting;
         public readonly string? JoinCode = joinCode;
         public readonly CancellationTokenSource Lifetime = new();
@@ -71,6 +71,7 @@ internal sealed partial class BrowserWorkspace
         public BrowserRtc? Rtc;
         public RoomUpload? Upload;
         public RemoteDesktop.Peer? Desktop;
+        public KnownDevice? Authenticated;
         public GroupPairing? Pairing;
         public string State = "正在直连";
     }
@@ -88,7 +89,7 @@ internal sealed partial class BrowserWorkspace
     private void StoreGroups()
     {
         main.StoreGroups(rooms.Where(r=>r.JoinCode is null || r.Pairings.Count>0)
-            .Select(r=>new SavedWorkbenchGroup(r.Id,r.CustomName ?? r.FirstDevice,r.Pairings.ToList())).ToList());
+            .Select(r=>new SavedWorkbenchGroup(r.Id,r.CustomName ?? r.FirstDevice,r.Pairings.ToList(),r.Trusted)).ToList());
         PaintKnownDevices();
     }
 
@@ -96,7 +97,7 @@ internal sealed partial class BrowserWorkspace
     {
         foreach (var row in main.SavedGroups.DistinctBy(g=>g.Id))
         {
-            var group=new Room(main.GroupWorkspaceRoot,row.Id) { CustomName=row.Name };
+            var group=new Room(main.GroupWorkspaceRoot,row.Id) { CustomName=row.Name,Trusted=row.Trusted };
             group.Pairings.AddRange(row.Pairings ?? []);
             rooms.Add(group);
         }
@@ -139,8 +140,9 @@ internal sealed partial class BrowserWorkspace
         AutomationProperties.SetName(groupSelect,"当前连接");
         groupSelect.Margin = new(0, 0, 8, 4);
         groupActions.Children.Add(groupSelect);
-        Button(groupActions,"新建设备组",()=>NewGroup(),"plus");
-        editGroupsButton = Button(groupActions,"编辑设备组",EditGroups,"settings");
+        groupActions.Children.Add(WorkbenchButton(null,"plus",()=>NewGroup(),"新建设备组"));
+        editGroupsButton=WorkbenchButton(null,"settings",EditGroups,"编辑设备组");
+        groupActions.Children.Add(editGroupsButton);
         groupSelect.SelectionChanged+=(_,_)=>{
             if (updatingGroups || groupSelect.SelectedItem is not ComboBoxItem item) return;
             room=item.Tag as Room;
@@ -149,19 +151,21 @@ internal sealed partial class BrowserWorkspace
         groupSurface = new Border { Child = roomPanel, Margin = new(0, 8, 0, 0) };
         groupSurface.SetResourceReference(FrameworkElement.StyleProperty, "WorkspaceState");
         pairCard.Children.Add(groupSurface);
-        roomPanel.Children.Add(roomHeading);
+        var groupHeader=new DockPanel();
+        roomPanel.Children.Add(groupHeader);
+        var buttons=new StackPanel { Orientation=Orientation.Horizontal };
+        DockPanel.SetDock(buttons,Dock.Right);
+        groupHeader.Children.Add(buttons);
+        roomHeading.TextTrimming=TextTrimming.CharacterEllipsis;
+        roomHeading.VerticalAlignment=VerticalAlignment.Center;
+        groupHeader.Children.Add(roomHeading);
+        buttons.Children.Add(WorkbenchButton(null,"plus",()=>OpenAddDevice(room),"向设备组添加设备"));
+        roomSend=WorkbenchButton(null,"file",()=>_ = PickRoomFiles(),"发送文件…");
+        buttons.Children.Add(roomSend);
+        buttons.Children.Add(WorkbenchButton(null,"lock",()=>{ if (room is { } current) OpenGroupTrust(current); },"设备组信任"));
+        buttons.Children.Add(WorkbenchButton(null,"edit",()=>{ if (room is { } current) RenameGroup(current,main); },"重命名"));
+        buttons.Children.Add(WorkbenchButton(null,"close",()=>{ if (room is { } current) DeleteGroups([current],main); },"离开设备组"));
         roomPanel.Children.Add(roomNotice);
-        var buttons=Actions(roomPanel);
-        inviteButton=Button(buttons,"在线组邀请",InviteOnline,"qr");
-        Button(buttons,"组内附近配对",()=>room is { } current ? OpenNearby(current) : Task.CompletedTask,"radar");
-        Button(buttons,"组内离线配对",()=>room is { } current ? ManualOffer(current) : Task.CompletedTask,"link");
-        roomSend=Button(buttons,"发送文件…",PickRoomFiles,"file");
-        var manage = new WrapPanel { Margin = new(3, 0, 0, 0) };
-        buttons.Children.Add(manage);
-        Button(manage,"重命名",()=>{ if (room is { } current) RenameGroup(current,main); },"edit")
-            .SetResourceReference(FrameworkElement.StyleProperty, "Quiet");
-        Button(manage,"离开设备组",()=>{ if (room is { } current) DeleteGroups([current],main); },"close")
-            .SetResourceReference(FrameworkElement.StyleProperty, "Caution");
         roomPanel.Children.Add(roomInvite);
         roomPanel.Children.Add(roomMembers);
     }
@@ -175,14 +179,23 @@ internal sealed partial class BrowserWorkspace
         return group;
     }
 
-    private async Task InviteOnline()
+    private async Task InviteOnline(Room group)
     {
-        if (room is { Ticket: { Owner:true }, SignalingEnded:false } current)
+        if (!rooms.Contains(group)) return;
+        room=group;
+        main.ShowDevicePage();
+        if (group is { Ticket: { Owner:true }, SignalingEnded:false })
         {
-            await ToggleRoomInvite(current);
+            if (group.Inviting) { group.InviteExpanded=true; Refresh(); }
+            else await ToggleRoomInvite(group);
             return;
         }
-        if (room is { Ticket:null } group) await StartRoom(null,group);
+        if (group.Ticket is { Owner:false } && !group.SignalingEnded)
+        {
+            await Cloud(true,group:group);
+            return;
+        }
+        await StartRoom(null,group);
     }
 
     private async Task StartRoom(string? code, Room? target=null)
@@ -229,7 +242,7 @@ internal sealed partial class BrowserWorkspace
                     (ex is HttpRequestException or OperationCanceledException ||
                      ex is MeshRequestException {Status:HttpStatusCode.TooManyRequests or >=HttpStatusCode.InternalServerError}))
                 {
-                    current.Notice="暂时无法更新设备组，仍可使用已建立的直连。";
+                    current.Notice="在线邀请暂不可用；组内已有直连不受影响。";
                     Refresh();
                     await Task.Delay(2000,ct);
                     continue;
@@ -255,8 +268,11 @@ internal sealed partial class BrowserWorkspace
                 foreach (var p in current.Peers.Values.Where(p=>p.Cloud && !ids.Contains(p.Member.Id)).ToArray())
                 {
                     current.Peers.Remove(p.Member.Id);
-                    FinishPeer(p,"已离开");
-                    p.Group.Members.Remove(p);
+                    if (!Ready(p))
+                    {
+                        FinishPeer(p,"已离开");
+                        p.Group.Members.Remove(p);
+                    }
                 }
                 if (current.Retired && ReleaseRetiredIfEmpty(current)) return;
                 foreach (var member in snapshot.Peers)
@@ -313,16 +329,13 @@ internal sealed partial class BrowserWorkspace
         Show(groupSurface,room is not null);
         if (room is not { } current) return;
         roomHeading.Text=current.Name;
+        roomHeading.ToolTip=current.Name;
         roomNotice.Text=SinglePeer is not null ? "已建立加密直连。" :
             current.Ticket is null && !current.Starting && RoomConnected
-                ? "已连接 "+ReadyRoomPeers.Count()+" 台设备" : current.Notice;
+                ? "已连接 "+ReadyRoomPeers.Count()+" 台设备" : current.Ticket is null && !current.Starting && current.Pairings.Count>0
+                    ? "已保存设备。未连接的成员仍可查看或手动重连。" : current.Notice;
         roomSend.IsEnabled=RoomConnected;
-        roomSend.SetResourceReference(FrameworkElement.StyleProperty, RoomConnected ? "Primary" : "Control");
-        inviteButton.SetResourceReference(FrameworkElement.StyleProperty, RoomConnected ? "Control" : "Primary");
-        Show(inviteButton,current.Ticket is null || current.Ticket.Owner && current.Active && !current.SignalingEnded);
-        inviteButton.IsEnabled=!current.Renewing && !current.Starting && attempt is null;
-        var expanded=current.Inviting && current.InviteExpanded && current.Ticket?.Owner==true;
-        LabelButton(inviteButton,current.Ticket is null ? "在线组邀请" : current.Renewing ? "正在更新…" : !current.Inviting ? "更新邀请" : expanded ? "收起邀请" : "邀请设备","qr");
+        var expanded=!current.SignalingEnded && current.Inviting && current.InviteExpanded && current.Ticket?.Owner==true;
         Show(roomInvite,expanded);
         roomInvite.IsEnabled=!current.Renewing;
         if (expanded && current.InviteCode is { } code && code!=paintedInvite)
@@ -355,8 +368,11 @@ internal sealed partial class BrowserWorkspace
 
     private void RenderRoomMembers(Room current)
     {
+        var saved=SavedOffline(current).ToArray();
+        var visible=current.Members.Where(p=>!p.Ended || p.Pairing?.Mailbox is null).ToArray();
         var signature=current.Id+"|"+string.Join("|",current.Pending.Select(p=>p.Id)
-            .Concat(current.Members.Select(p=>p.Member.Id+p.Name+p.State+Ready(p))));
+            .Concat(visible.Select(p=>p.Member.Id+p.Name+p.State+Ready(p)))
+            .Concat(saved.Select(p=>p.Mailbox+p.Name+p.Paused)));
         if (signature!=paintedRoom)
         {
             paintedRoom=signature;
@@ -368,7 +384,7 @@ internal sealed partial class BrowserWorkspace
                 Button(actions,"允许加入",()=>DecideRoom(current,request.Id,true),"check");
                 Button(actions,"拒绝",()=>DecideRoom(current,request.Id,false),"close");
             }
-            foreach (var p in current.Members)
+            foreach (var p in visible)
             {
                 var row=new DockPanel { Margin=new(0,5,0,0) };
                 if (Ready(p))
@@ -378,6 +394,7 @@ internal sealed partial class BrowserWorkspace
                 }
                 Caption(row,p.Name+" · "+p.State);
             }
+            foreach (var entry in saved) roomMembers.Children.Add(OfflineDevice(current,entry));
             if (RoomConnected) Button(Actions(roomMembers),"打开工作台",main.ShowWorkspaceAfterPairing,"arrow");
         }
     }
@@ -516,6 +533,12 @@ internal sealed partial class BrowserWorkspace
             }
             Refresh();
         });
+        engine.LinkEnded+=(link,reconnect)=>main.Dispatcher.InvokeAsync(()=>
+        {
+            if (closed) return;
+            if (engine.WasClosedByChoice(link)) PauseSavedMember(owner);
+            else if (reconnect && owner.Pairing?.Mailbox is { } mailbox) RecoverGranted(mailbox,owner.Group);
+        });
         return owner;
     }
 
@@ -605,6 +628,13 @@ internal sealed partial class BrowserWorkspace
     private void RemoveMember(RoomPeer peer)
     {
         peer.Group.Members.Remove(peer);
+        if (!closed && rooms.Contains(peer.Group))
+        {
+            if (peer.Pairing?.Mailbox is { } mailbox)
+                peer.Group.Pairings.RemoveAll(p=>p.Mailbox==mailbox);
+            else if (peer.Pairing is { } history) peer.Group.Pairings.Remove(history);
+            StoreGroups();
+        }
         if (peer.Engine==transfers)
         {
             peer.Ended=true;

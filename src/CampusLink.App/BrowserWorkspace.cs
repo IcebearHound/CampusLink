@@ -78,6 +78,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
         public bool OwnsTicket, Attached, Canceled, Offline, SwitchOffline, KnownIncoming, KnownAutomatic;
     }
     private bool PairBusy => attempt is not null || transfers.Peer is not null || sending is not null;
+    private bool KnownBusy => attempt is not null || nearbyDiscovery is not null;
     public bool SessionBusy => PairBusy || nearbyDiscovery is not null || rooms.Any(r=>r.Starting || r.Ticket is not null || r.Members.Count>0);
 
     public BrowserWorkspace(MainWindow main, CacheLocations cache, Uri service,RelayState preferences)
@@ -147,7 +148,13 @@ internal sealed partial class BrowserWorkspace : IDisposable
             desktop.ResumeAfterRepair(previous,desktopPeer);
             Refresh();
         });
-        transfers.LinkEnded += (link,reconnect) => main.Dispatcher.InvokeAsync(() => { if (!closed) KnownLinkEnded(link,reconnect); });
+        transfers.LinkEnded += (link,reconnect) => main.Dispatcher.InvokeAsync(() =>
+        {
+            if (closed) return;
+            if (transfers.WasClosedByChoice(link) && rememberedLink is { } saved && ReferenceEquals(saved.Link,link))
+                PauseSavedMember(saved.Row);
+            KnownLinkEnded(link,reconnect);
+        });
 
         RestoreGroups();
         PairingPanel=BuildPairingPanel();
@@ -225,7 +232,6 @@ internal sealed partial class BrowserWorkspace : IDisposable
     {
         var peer=transfers.Peer;
         RefreshGroups();
-        choices.IsEnabled=attempt is null && !rooms.Any(r=>r.Starting);
         RefreshKnownControls();
         Show(pause,sending is not null && sendStage != "checking");
         Show(cancel,(sending is not null && sendStage != "checking") || (outgoing is not null && sendStage is "paused" or "interrupted"));
@@ -249,7 +255,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
         return image;
     }
 
-    private async Task JoinTarget(string value)
+    private async Task JoinTarget(string value,Room? group=null)
     {
         try
         {
@@ -263,9 +269,9 @@ internal sealed partial class BrowserWorkspace : IDisposable
             {
                 var invite=BrowserInvitation.Parse(link);
                 if(invite.Type!="offer") throw new FormatException("请把应答粘贴到发起方的离线配对弹窗。");
-                await JoinOffline(invite);
+                await JoinOffline(invite,group);
             }
-            else await Cloud(false,target.Code ?? target.Link!.Fragment[6..],tryRoom:target.Code is not null);
+            else await Cloud(false,target.Code ?? target.Link!.Fragment[6..],tryRoom:target.Code is not null,group:group);
         }
         catch(FormatException ex) { Feedback(ex.Message,true); }
     }
@@ -277,7 +283,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
 
     private Attempt Begin(bool host,bool cloud=false,bool knownConnection=false,bool nearby=false)
     {
-        if (attempt is not null || knownConnection && PairBusy)
+        if (attempt is not null || knownConnection && KnownBusy)
             throw new InvalidOperationException("请先完成或取消当前配对。");
         if (!knownConnection) { CancelRecovery(); knownNotice.Text=""; }
         var current=new Attempt(host,nearby);
@@ -286,7 +292,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
         return current;
     }
 
-    private async Task Cloud(bool host,string? shortCode=null,bool tryRoom=false)
+    private async Task Cloud(bool host,string? shortCode=null,bool tryRoom=false,Room? group=null)
     {
         Attempt? current=null;
         string? failure=null;
@@ -295,6 +301,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
         try
         {
             current=Begin(host, cloud:true);
+            current.Target=group;
             var ct=current.Lifetime.Token;
             string name=BrowserInvitation.NameFor(device.Text);
             if(host) offerTask=current.Rtc.LocalDescriptionAsync(true,ct);
@@ -508,13 +515,14 @@ internal sealed partial class BrowserWorkspace : IDisposable
         await Connect(current,answer.Name);
     }
 
-    private async Task JoinOffline(BrowserInvitation invite)
+    private async Task JoinOffline(BrowserInvitation invite,Room? group=null)
     {
         Attempt? current=null;
         string? failure=null;
         try
         {
             current=Begin(false);
+            current.Target=group;
             current.Offline=true;
             var left=TimeSpan.FromMilliseconds(Math.Max(0,invite.Expires-DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
             current.Lifetime.CancelAfter(left);
@@ -568,6 +576,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
                 if (bluetooth is null) await peer.Engine.AttachAsync(current.Rtc,token,wait);
                 else await peer.Engine.AttachAsync(bluetooth,token);
                 token.ThrowIfCancellationRequested();
+                peer.Authenticated=current.SavedDevice;
                 peer.State=bluetooth is not null ? "蓝牙传输" :
                     current.Rtc.AddressFamilyLabel() is { } route ? route+" 直连" : "已直连";
                 if (!rooms.Contains(target)) rooms.Add(target);
@@ -575,7 +584,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
                 current.Attached=true;
                 TrackGroupPeer(peer);
                 room=target;
-                RecordPairing(peer);
+                RecordPairing(peer,current.SavedDevice?.Mailbox);
                 _=LearnDeviceAsync(peer,current.SavedDevice);
                 DismissDialog();
                 Refresh();
@@ -627,7 +636,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
         if (!rooms.Contains(target)) rooms.Add(target);
         var primary=AddPrimaryPeer(peerName,target);
         primary.Desktop=desktopPeer;
-        RecordPairing(primary);
+        RecordPairing(primary,current.SavedDevice?.Mailbox);
         _=LearnDeviceAsync(primary,current.SavedDevice);
         Status($"已与「{peerName}」建立加密直连。");
         DismissDialog();
@@ -671,6 +680,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
             current.Canceled=true;
             current.Lifetime.Cancel();
         }
+        else if(SinglePeer is { } peer) _=peer.Engine.DisconnectByChoiceAsync();
         else if(transfers.Peer is not null || sending is not null) _=transfers.DisconnectByChoiceAsync();
     }
 
@@ -1038,7 +1048,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
     public void Dispose()
     {
         if (closed) return;
-        closed=true; knownLifetime.Cancel(); nearbyDiscovery?.Cancel(); desktop.Dispose();
+        closed=true; knownLifetime.Cancel(); directSignal?.Dispose(); nearbyDiscovery?.Cancel(); desktop.Dispose();
         CloudStatus.Dispose();
         foreach (var group in rooms.ToArray()) LeaveRoom(group);
         foreach (var group in retiredRooms.ToArray()) ReleaseRetiredIfEmpty(group);

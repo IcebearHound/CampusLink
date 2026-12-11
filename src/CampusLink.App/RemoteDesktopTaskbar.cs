@@ -43,15 +43,9 @@ internal static class RemoteDesktopTaskbar
                 if (appId is not null)
                 {
                     // For long portable paths, the Start menu link still works: it stores the path and arguments separately.
-                    if (shortcut is null || shortcut.Command.Length>=RelaunchCommandCapacity)
+                    if (shortcut is null || !TrySetRelaunch(store,shortcut))
                         store.SetValue(in preventPinningKey,new() { Type=11,Value=-1 }); // VT_BOOL
-                    else
-                    {
-                        store.SetValue(in preventPinningKey,default);
-                        SetString(store,commandKey,shortcut.Command);
-                        SetString(store,iconKey,shortcut.IconResource);
-                        SetString(store,nameKey,shortcut.DisplayName);
-                    }
+                    else store.SetValue(in preventPinningKey,default);
                     // Set the ID last: Explorer refreshes the taskbar entry when it changes.
                     SetAppId(store,shortcut?.AppId ?? appId);
                 }
@@ -68,6 +62,28 @@ internal static class RemoteDesktopTaskbar
             finally { Marshal.ReleaseComObject(store); }
         }
         catch (COMException ex) { Debug.WriteLine($"Remote desktop taskbar identity: {ex.Message}"); }
+    }
+
+    private static bool TrySetRelaunch(IPropertyStore store,RemoteDeviceShortcut shortcut)
+    {
+        if (shortcut.Command.Length>=RelaunchCommandCapacity) return false;
+        try
+        {
+            SetString(store,commandKey,shortcut.Command);
+            SetString(store,iconKey,shortcut.IconResource);
+            SetString(store,nameKey,shortcut.DisplayName);
+            return true;
+        }
+        catch (ArgumentException ex)
+        {
+            // Some shell builds reject long commands below MAX_PATH. Keep the live
+            // window and its device ID; the Start menu shortcut is still usable.
+            Debug.WriteLine($"Remote desktop relaunch metadata: {ex.Message}");
+            store.SetValue(in commandKey,default);
+            store.SetValue(in iconKey,default);
+            store.SetValue(in nameKey,default);
+            return false;
+        }
     }
 
     internal static void SetAppId(IPropertyStore store,string appId) => SetString(store,appIdKey,appId);

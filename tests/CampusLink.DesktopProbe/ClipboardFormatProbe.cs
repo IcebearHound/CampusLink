@@ -24,6 +24,24 @@ internal static class ClipboardFormatProbe
         image.SetImage(BitmapSource.Create(2,2,96,96,PixelFormats.Bgr32,null,new byte[16],8));
         CheckHistoryCopy(image,DataFormats.Bitmap);
 
+        byte[] pixels=[31,223,87,255,9,12,243,255,240,130,15,255,1,11,222,255];
+        var screenshot=BitmapSource.Create(2,2,96,96,PixelFormats.Bgra32,null,pixels,8);
+        var encoder=new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(screenshot));
+        using var png=new MemoryStream();
+        encoder.Save(png); // Position stays at the end, as with delayed clipboard producers.
+        var capture=new DataObject();
+        capture.SetData(ClipboardBridge.PngFormat,png,autoConvert:false);
+        var decoded=ClipboardBridge.ReadImage(capture) ?? throw new IOException("PNG-only screenshot was ignored.");
+        var actual=new byte[pixels.Length];
+        new FormatConvertedBitmap(decoded,PixelFormats.Bgra32,null,0).CopyPixels(actual,8,0);
+        if (!actual.AsSpan().SequenceEqual(pixels) || png.Position!=png.Length)
+            throw new IOException("PNG-only screenshot lost its original pixels or consumed the producer stream.");
+        var received=new DataObject();
+        ClipboardBridge.SetImage(received,png.ToArray());
+        CheckHistoryCopy(received,DataFormats.Bitmap);
+        CheckNativePng(received,png.ToArray());
+
         string[] paths = [@"C:\Temp\报告.txt", @"C:\Temp\图像.png"];
         var files = ClipboardBridge.FileCopy(paths);
         if (!files.GetDataPresent(Origin,false) || !files.GetDataPresent(Private,false))
@@ -54,6 +72,26 @@ internal static class ClipboardFormatProbe
             throw new IOException($"A local {contentFormat} copy lost its content or loop-prevention marker, or was hidden from history.");
         CheckNativeDword(data,History,1);
         CheckNativeDword(data,Cloud,0);
+    }
+
+    private static void CheckNativePng(DataObject data,byte[] bytes)
+    {
+        var request=new FORMATETC { cfFormat=unchecked((short)DataFormats.GetDataFormat(ClipboardBridge.PngFormat).Id),
+            dwAspect=DVASPECT.DVASPECT_CONTENT,lindex=-1,tymed=TYMED.TYMED_HGLOBAL };
+        ((System.Runtime.InteropServices.ComTypes.IDataObject)data).GetData(ref request,out var medium);
+        try
+        {
+            var pointer=GlobalLock(medium.unionmember);
+            if (pointer==IntPtr.Zero) throw new IOException("Could not read the native PNG clipboard format.");
+            try
+            {
+                var copied=new byte[bytes.Length];
+                Marshal.Copy(pointer,copied,0,copied.Length);
+                if (!copied.AsSpan().SequenceEqual(bytes)) throw new IOException("Native PNG was not exported byte-for-byte.");
+            }
+            finally { GlobalUnlock(medium.unionmember); }
+        }
+        finally { ReleaseStgMedium(ref medium); }
     }
 
     private static void CheckNativeFileDrop(DataObject data,string[] paths)

@@ -16,7 +16,8 @@ public sealed class ClipboardBridge : IDisposable
     private const string Private = "ExcludeClipboardContentFromMonitorProcessing";
     private const string IncludeInHistory = "CanIncludeInClipboardHistory";
     private const string UploadToCloud = "CanUploadToCloudClipboard";
-    private const long MaxPixels = 16_000_000;
+    private const long MaxPixels = 16_000_000, MaxScreenshotPixels = 64_000_000;
+    internal const string PngFormat = "PNG";
     private readonly HwndSource source;
     private readonly Action<string> feedback;
     private readonly Func<BrowserClipboard?> binding;
@@ -75,6 +76,7 @@ public sealed class ClipboardBridge : IDisposable
                 string app = ClipboardApplication();
                 string kind;
                 byte[] payload;
+                bool confirm = false;
                 try
                 {
                     var data = Clipboard.GetDataObject();
@@ -87,34 +89,31 @@ public sealed class ClipboardBridge : IDisposable
                             await shareFiles(paths,bound,consent);
                         return;
                     }
-                    if (data.GetDataPresent(DataFormats.UnicodeText) && data.GetData(DataFormats.UnicodeText) is string { Length: > 0 } text)
+                    if (ReadImage(data) is { } image)
+                    {
+                        if (!SafePixels(image.PixelWidth,image.PixelHeight,MaxScreenshotPixels))
+                        { feedback("剪贴板图片超过 6400 万像素，请保存为文件发送。"); return; }
+                        kind = "image";
+                        payload = await Task.Run(() => Encode(image));
+                        confirm = payload.Length > BrowserTransfers.MaxImage || !SafePixels(image.PixelWidth,image.PixelHeight);
+                    }
+                    else if (data.GetDataPresent(DataFormats.UnicodeText) && data.GetData(DataFormats.UnicodeText) is string { Length: > 0 } text)
                     {
                         if (WebInvitationLink.MayContainInvite(text)) { feedback("配对邀请不会通过共享剪贴板自动发送。"); return; }
                         if (IsShortCode(text)) return;
                         long length = Encoding.UTF8.GetByteCount(text);
                         if (length is > BrowserTransfers.MaxText and <= BrowserTransfers.ConfirmationBytes)
                         { feedback("自动同步文本最多 1 MiB，请把文本保存为文件发送。"); return; }
-                        if (length > BrowserTransfers.MaxClipboard) { feedback("大剪贴板单项最多 256 MiB，未发送。"); return; }
+                        if (length > BrowserTransfers.MaxClipboard) { feedback("剪贴板单项最多 256 MiB，未发送。"); return; }
                         kind = "text";
                         payload = Encoding.UTF8.GetBytes(text);
-                    }
-                    else if (data.GetDataPresent(DataFormats.Bitmap) && Clipboard.GetImage() is { } image)
-                    {
-                        if ((long)image.PixelWidth * image.PixelHeight > 64_000_000)
-                        { feedback("剪贴板图片超过 6400 万像素，请保存为文件发送。"); return; }
-                        if (image.CanFreeze) image.Freeze();
-                        kind = "image";
-                        payload = await Task.Run(() => Encode(image));
-                        if (payload.Length <= BrowserTransfers.ConfirmationBytes &&
-                            (payload.Length > BrowserTransfers.MaxImage || !SafePixels(image.PixelWidth,image.PixelHeight)))
-                        { feedback("自动同步图片最多 12 MiB、1600 万像素，请保存为文件发送。"); return; }
-                        if (payload.Length > BrowserTransfers.MaxClipboard) { feedback("大剪贴板单项最多 256 MiB，未发送。"); return; }
                     }
                     else return;
                 }
                 catch (ExternalException) { if (attempt == 4) throw; await Task.Delay(45 * (attempt + 1)); continue; }
                 if (disposed || sequence != GetClipboardSequenceNumber() || bound != binding() || bound.CaptureConsent() != consent) return;
-                if (payload.Length > BrowserTransfers.ConfirmationBytes) await shareLarge(kind,payload,consent);
+                if (payload.Length > BrowserTransfers.MaxClipboard) { feedback("剪贴板单项最多 256 MiB，未发送。"); return; }
+                if (confirm || payload.Length > BrowserTransfers.ConfirmationBytes) await shareLarge(kind,payload,consent);
                 else if (bound.Publish(kind,payload,consent)) boundCopy(kind,payload,"本机 · " + app);
                 return;
             }
@@ -179,11 +178,14 @@ public sealed class ClipboardBridge : IDisposable
     {
         if (!data.GetDataPresent(format,false)) return false;
         if (data.GetData(format,false) is not MemoryStream stream) return true;
-        using (stream)
+        long position=stream.Position;
+        try
         {
+            stream.Position=0;
             Span<byte> value = stackalloc byte[4];
             return stream.Read(value) != value.Length || BinaryPrimitives.ReadInt32LittleEndian(value) == 0;
         }
+        finally { stream.Position=position; }
     }
 
     private static string ClipboardApplication()
@@ -197,24 +199,65 @@ public sealed class ClipboardBridge : IDisposable
         return "未知应用";
     }
 
-    internal static BitmapSource DecodePng(byte[] bytes, int thumbnailWidth = 0)
+    internal static BitmapSource? ReadImage(IDataObject data)
     {
-        if (bytes.Length < 24 || !bytes.AsSpan(0,8).SequenceEqual(new byte[]{137,80,78,71,13,10,26,10}) ||
-            !bytes.AsSpan(12,4).SequenceEqual("IHDR"u8) ||
-            !SafePixels(BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(16)),BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(20))))
-            throw new InvalidDataException("剪贴板图片格式无效或尺寸超限。");
-        using var stream = new MemoryStream(bytes);
-        var image = new BitmapImage();
-        image.BeginInit();
-        image.CacheOption = BitmapCacheOption.OnLoad;
-        image.StreamSource = stream;
-        image.DecodePixelWidth = thumbnailWidth;
-        image.EndInit();
-        image.Freeze();
+        // Snipping Tool and other capture tools can provide a PNG without a WPF Bitmap.
+        if (data.GetDataPresent(PngFormat,false))
+        {
+            var png = data.GetData(PngFormat,false);
+            try
+            {
+                if (png is byte[] bytes && bytes.Length <= BrowserTransfers.MaxClipboard)
+                    return DecodePng(bytes,maxPixels:MaxScreenshotPixels);
+                if (png is Stream stream && stream.CanSeek && stream.Length is >=24 and <=BrowserTransfers.MaxClipboard)
+                    return DecodePng(stream,0,MaxScreenshotPixels);
+            }
+            catch (Exception ex) when (ex is InvalidDataException or FormatException or NotSupportedException or ArgumentException)
+            { /* Some producers also publish a standard bitmap. */ }
+        }
+        if (data.GetData(DataFormats.Bitmap) is not BitmapSource image) return null;
+        if (!image.IsFrozen) { image=image.Clone(); image.Freeze(); }
         return image;
     }
 
-    private static bool SafePixels(int w, int h) => w > 0 && h > 0 && (long)w * h <= MaxPixels;
+    internal static void SetImage(DataObject content, byte[] bytes)
+    {
+        content.SetImage(DecodePng(bytes));
+        content.SetData(PngFormat,new MemoryStream(bytes,writable:false),autoConvert:false);
+    }
+
+    internal static BitmapSource DecodePng(byte[] bytes, int thumbnailWidth = 0, long maxPixels = MaxPixels)
+    {
+        using var stream = new MemoryStream(bytes,writable:false);
+        return DecodePng(stream,thumbnailWidth,maxPixels);
+    }
+
+    private static BitmapSource DecodePng(Stream stream,int thumbnailWidth,long maxPixels)
+    {
+        var position=stream.Position;
+        try
+        {
+            Span<byte> bytes=stackalloc byte[24];
+            stream.Position=0;
+            stream.ReadExactly(bytes);
+            if (!bytes[..8].SequenceEqual(new byte[]{137,80,78,71,13,10,26,10}) ||
+                !bytes[12..16].SequenceEqual("IHDR"u8) ||
+                !SafePixels(BinaryPrimitives.ReadInt32BigEndian(bytes[16..]),BinaryPrimitives.ReadInt32BigEndian(bytes[20..]),maxPixels))
+                throw new InvalidDataException("剪贴板图片格式无效或尺寸超限。");
+            stream.Position=0;
+            var image = new BitmapImage();
+            image.BeginInit();
+            image.CacheOption = BitmapCacheOption.OnLoad;
+            image.StreamSource = stream;
+            image.DecodePixelWidth = thumbnailWidth;
+            image.EndInit();
+            image.Freeze();
+            return image;
+        }
+        finally { stream.Position=position; }
+    }
+
+    private static bool SafePixels(int w, int h,long limit=MaxPixels) => w > 0 && h > 0 && (long)w * h <= limit;
     private static byte[] Encode(BitmapSource image)
     {
         var png = new PngBitmapEncoder();

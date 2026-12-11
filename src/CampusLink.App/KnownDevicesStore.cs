@@ -11,7 +11,7 @@ internal sealed record RememberedDevice(KnownDevice Device,DateTimeOffset LastSe
 
 internal sealed class KnownDevicesStore(string root)
 {
-    private sealed record Record(byte[] Key,byte[] Secret,List<RememberedDevice> Devices);
+    private sealed record Record(byte[] Key,byte[] Secret,List<RememberedDevice> Devices,int DirectPort=0);
     private readonly string file=Path.Combine(root,"paired-devices.dat");
     private static readonly byte[] Entropy="CampusLink.Windows.KnownDevices.v1"u8.ToArray();
     private Record? value;
@@ -44,11 +44,19 @@ internal sealed class KnownDevicesStore(string root)
     internal string Mailbox => KnownDeviceCrypto.Mailbox(Ensure().Secret);
     internal string Secret => Convert.ToHexStringLower(Ensure().Secret);
 
-    internal KnownDevice Advertise(string name)
+    internal int DirectPort => Read()?.DirectPort ?? 0;
+
+    internal void SaveDirectPort(int port)
+    {
+        var record=Ensure();
+        if (record.DirectPort!=port) Save(record with { DirectPort=port });
+    }
+
+    internal KnownDevice Advertise(string name,KnownDirectRoute? direct=null)
     {
         using var key=Key();
         return new(BrowserInvitation.NameFor(name),KnownDevice.NormalizeComputer(Environment.MachineName),Mailbox,
-            Convert.ToBase64String(key.ExportSubjectPublicKeyInfo()),RdpPort(),ReadNetworks(),ReconnectReceipt:true);
+            Convert.ToBase64String(key.ExportSubjectPublicKeyInfo()),RdpPort(),ReadNetworks(),ReconnectReceipt:true,Direct:direct);
     }
 
     private static DeviceNetwork[] ReadNetworks()

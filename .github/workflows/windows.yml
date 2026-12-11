@@ -22,6 +22,8 @@ jobs:
       - run: dotnet run --project tests/CampusLink.Smoke -c Release --no-build
       - name: Check Windows clipboard history and cloud privacy formats
         run: dotnet run --project tests/CampusLink.DesktopProbe -c Release --no-build -- --clipboard-formats
+      - name: Restore and bridge trusted Windows groups without Cloudflare
+        run: dotnet run --project tests/CampusLink.DesktopProbe -c Release --no-build -- --group-reconnect
       - name: Check Windows title-bar connection lights
         run: dotnet run --project tests/CampusLink.DesktopProbe -c Release --no-build -- --titlebar-status
       - name: Verify nearby Bluetooth TLS on the Windows socket adapter

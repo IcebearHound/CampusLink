@@ -23,6 +23,10 @@ internal sealed partial class MoonlightViewer : Window
     private readonly Border desktopCover;
     private readonly Border inputNotice;
     private DesktopDisplayPower? power;
+    private string? videoDescription, performanceDescription;
+    private bool videoPoor;
+    private bool showingPerformance;
+    private long performanceAt;
     private WindowPlacement placement;
     private int originalStyle;
     private bool fullscreen, focused, streamForeground, closed, dismissed;
@@ -50,7 +54,6 @@ internal sealed partial class MoonlightViewer : Window
         else if (initialState==WindowState.Maximized) _=ShowWindow(stream,3); // SW_MAXIMIZE
         else if (initialState==WindowState.Minimized) MinimizeStream();
         hud.Text="已连接 · 等待画面…";
-        hud.More.ToolTip="远程桌面设置 · Ctrl+Alt+Shift+S 切换实时串流统计";
         UpdateLink(default);
         hud.ShowSignal();
         if (openTransfer is not null) hud.Action("文件传输","transfer",()=>openTransfer(this));
@@ -70,7 +73,9 @@ internal sealed partial class MoonlightViewer : Window
         full.InputGestureText="F11";
         hud.Action("最小化","minimize",MinimizeStream);
         hud.MonitorVisible=priorView?.MonitorVisible ?? true;
-        hud.AddMonitorAction(initiallyVisible:true);
+        hud.Position=priorView?.HudPosition;
+        var monitor=hud.AddMonitorAction(initiallyVisible:true);
+        monitor.InputGestureText="Ctrl+Alt+Shift+S";
         var shortcuts=new MenuItem { Header="转发系统快捷键",IsCheckable=true,IsChecked=getSystemShortcuts(),
             ToolTip="更改时，串流画面会短暂重连。" };
         shortcuts.SetResourceReference(Control.ForegroundProperty,"Ink");
@@ -83,6 +88,7 @@ internal sealed partial class MoonlightViewer : Window
         hud.Menu.Opened+=(_,_)=>shortcuts.IsChecked=getSystemShortcuts();
         hud.Menu.Items.Add(shortcuts);
         if (openApps is not null) hud.Action("打开远程应用…","window",openApps);
+        hud.AddPositionAction();
         hud.Menu.Items.Add(new Separator());
         hud.Action("结束会话","close",stop);
         fullscreenControls=hud.FullscreenControls(MinimizeStream,RestoreCaption,()=>
@@ -109,9 +115,11 @@ internal sealed partial class MoonlightViewer : Window
             }
         };
         Content=new Grid { Children={hud,inputNotice,fullscreenControls,desktopCover} };
-        keys=new(Dispatcher,stream,()=>IsVisible,vk=>vk!=0x7a && (vk!=0x1b || !fullscreen),(vk,down)=>
+        keys=new(Dispatcher,stream,()=>IsVisible,vk=>vk!=0x7a && (vk!=0x1b || !fullscreen) && !IsHudShortcut(vk),(vk,down)=>
         {
-            if (down) ToggleFullscreen();
+            if (!down) return;
+            if (vk==0x53) monitor.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            else if (vk!=0x4f) ToggleFullscreen();
         }, allowRepeat:false);
         tracking=new(DispatcherPriority.Input,Dispatcher) { Interval=TimeSpan.FromMilliseconds(60) };
         tracking.Tick+=(_,_)=>TrackWindow();
@@ -142,12 +150,17 @@ internal sealed partial class MoonlightViewer : Window
         if (closed) return;
         if (!IsWindow(stream)) { Close(); return; }
         AlignOverlay();
+        if (showingPerformance && System.Diagnostics.Stopwatch.GetElapsedTime(performanceAt).TotalSeconds>3)
+        {
+            showingPerformance=false;
+            ShowVideoDescription();
+        }
         fullscreenControls.Visibility=fullscreen || !HasWindowedFrame(GetWindowLong(stream,StyleIndex))
             ? Visibility.Visible : Visibility.Collapsed;
         var foreground=GetForegroundWindow();
         bool streamActive=foreground==stream;
         // SDL regrabs system keys on focus gain. Keep the fullscreen Escape ahead of its hook.
-        if (fullscreen && streamActive && !streamForeground) keys.TryInstall(prioritize:true);
+        if (streamActive && !streamForeground) keys.TryInstall(prioritize:true);
         streamForeground=streamActive;
         bool active=!IsIconic(stream) &&
             (streamActive || foreground==new WindowInteropHelper(this).Handle || hud.Menu.IsOpen);
@@ -155,6 +168,11 @@ internal sealed partial class MoonlightViewer : Window
         focused=active;
         focusChanged(active);
     }
+
+    private static bool IsHudShortcut(int key) => key is 0x53 or 0x4f &&
+        GetAsyncKeyState(0x11)<0 && GetAsyncKeyState(0x12)<0 && GetAsyncKeyState(0x10)<0;
+
+    [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
 
     private void AlignOverlay()
     {
@@ -181,14 +199,14 @@ internal sealed partial class MoonlightViewer : Window
         Close();
     }
 
-    internal bool CanChangeRate => !closed && focused && !hud.Menu.IsOpen &&
+    internal bool CanChangeRate => !closed && focused && !hud.IsDragging && !hud.Menu.IsOpen &&
         (IsActive || GetForegroundWindow()==stream);
 
     internal ViewState CaptureView()
     {
-        if (fullscreen) return new(placement,true,hud.MonitorVisible,IsIconic(stream));
+        if (fullscreen) return new(placement,true,hud.MonitorVisible,IsIconic(stream),hud.Position);
         WindowPlacement state=new() { Length=Marshal.SizeOf<WindowPlacement>() };
-        return new(GetWindowPlacement(stream,ref state) ? state : default,false,hud.MonitorVisible,IsIconic(stream));
+        return new(GetWindowPlacement(stream,ref state) ? state : default,false,hud.MonitorVisible,IsIconic(stream),hud.Position);
     }
 
     internal bool RequestStreamClose() => PostMessage(stream,0x0010,0,0); // WM_CLOSE
@@ -252,7 +270,33 @@ internal sealed partial class MoonlightViewer : Window
     }
 
     internal void UpdateLink(DesktopLinkQuality quality) => hud.UpdateLink(quality,"CampusLink 控制通道");
-    internal void SetVideo(string description) => hud.Text="串流中 · "+description;
+    internal void SetVideo(string description)
+    {
+        videoDescription=description;
+        if (!showingPerformance) ShowVideoDescription();
+    }
+
+    internal void SetStreamHealth(bool poor)
+    {
+        videoPoor=poor;
+        ShowVideoDescription();
+    }
+
+    private void ShowVideoDescription()
+    {
+        string text=showingPerformance && performanceDescription is { } live ? live :
+            videoDescription is { } video ? "串流中 · "+video : "已连接 · 等待画面…";
+        hud.Text=videoPoor ? "串流不稳 · "+text : text;
+    }
+
+    internal void SetPerformance(StreamPerformance sample)
+    {
+        performanceAt=System.Diagnostics.Stopwatch.GetTimestamp();
+        showingPerformance=true;
+        string fps=sample.Fps is { } rate ? $" · 主机 {rate:F0} FPS" : "";
+        performanceDescription=$"{sample.Width} × {sample.Height}{fps} · {sample.Kbps/1000d:F1} Mbps";
+        ShowVideoDescription();
+    }
     internal void SetDesktopState(bool paused,bool inputBlocked)
     {
         desktopCover.Visibility=paused ? Visibility.Visible : Visibility.Collapsed;
@@ -302,7 +346,7 @@ internal sealed partial class MoonlightViewer : Window
         public NativePoint Min,Max;
         public NativeRect Restore;
     }
-    internal readonly record struct ViewState(WindowPlacement Placement,bool Fullscreen,bool MonitorVisible,bool Minimized);
+    internal readonly record struct ViewState(WindowPlacement Placement,bool Fullscreen,bool MonitorVisible,bool Minimized,Point? HudPosition);
 
     private delegate bool WindowEnumerator(nint hwnd,nint data);
     [DllImport("user32.dll")] private static extern bool EnumWindows(WindowEnumerator callback,nint data);

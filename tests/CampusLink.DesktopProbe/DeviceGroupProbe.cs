@@ -286,10 +286,13 @@ internal static partial class Program
             var old=InviteCode();
             Press(host,"新建设备组");
             if (backgroundGroup) CheckDeviceStatus("已连接",host);
-            Press(host,"在线组邀请");
+            Press(host,"向设备组添加设备");
+            Press(await WaitWindow("CampusLink · 配对设备",ct),"创建在线邀请");
             await Until(()=>InviteCode() is { Length:8 } code && code!=old,"创建设备组邀请码");
-            Press(guest,"加入配对");
+            Press(guest,"添加设备");
+            Press(await WaitWindow("CampusLink · 配对设备",ct),"输入配对码或链接");
             var popup=await WaitWindow("CampusLink · 配对设备",ct);
+            popup.UpdateLayout();
             Elements<TextBox>(popup).Single(t=>AutomationProperties.GetName(t)=="8 位配对码或邀请链接").Text=InviteCode();
             var selector=Elements<ComboBox>(host).Single(c=>AutomationProperties.GetName(c)=="当前连接");
             if (backgroundGroup) selector.SelectedIndex=0;

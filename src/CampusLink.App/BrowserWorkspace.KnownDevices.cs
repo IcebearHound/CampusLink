@@ -20,6 +20,8 @@ internal sealed partial class BrowserWorkspace
     private void StartKnownRelay()
     {
         if (closed || knownRelay is not null) return;
+        AdvertiseDirect();
+        StartGroupReconnect();
         var relay=knownRelay=new(service,known.Secret);
         _=relay.ListenAsync(envelope=>_ = main.Dispatcher.InvokeAsync(async ()=>await ReceiveKnown(envelope)),knownLifetime.Token);
     }
@@ -33,8 +35,9 @@ internal sealed partial class BrowserWorkspace
         root.Children.Add(knownList);
         LabelButton(stopRecovery,"停止重连","close");
         stopRecovery.Click+=(_,_)=> {
+            foreach (var dial in localDials.Values.Where(d=>!d.Incoming && !d.Offer.Automatic)) dial.Stop.Cancel();
             if (recovery is not null) CancelRecovery();
-            else Stop();
+            else if (attempt is not null) Stop();
             KnownStatus("已停止重连。");
         };
         PaintKnownDevices();
@@ -50,58 +53,35 @@ internal sealed partial class BrowserWorkspace
         IReadOnlyList<RememberedDevice> items;
         try { items=known.Devices; }
         catch (IOException ex) { Caption(card,ex.Message); return; }
-        foreach (var group in rooms.Where(g=>g.Pairings.Count>0))
+        Caption(card,"组信任与单独信任各自生效。组信任只允许自动重连和转发加密连接信令，不授予远程操作权限。");
+        var grouped=new HashSet<string>();
+        foreach (var group in rooms)
         {
             var history=new StackPanel();
             var block=new Border { Child=history,Margin=new(0,7,0,0) };
             block.SetResourceReference(FrameworkElement.StyleProperty,"WorkspaceState");
             card.Children.Add(block);
             history.Children.Add(MainWindow.CardHeading(group.Name,"devices"));
+            GroupTrustToggle(history,group);
             foreach (var entry in group.Pairings)
             {
                 var saved=items.FirstOrDefault(d=>d.Device.Mailbox==entry.Mailbox);
-                var trust=saved is null ? "仅配对记录" : saved.AutoConnect ? "已信任" : "未开启重连信任";
-                Caption(history,$"{entry.Name} · {entry.At.ToLocalTime():yyyy-MM-dd HH:mm} · {trust}");
+                if (saved is null)
+                {
+                    Caption(history,$"{entry.Name} · 仅配对记录");
+                    continue;
+                }
+                grouped.Add(saved.Device.Mailbox);
+                AddSavedRow(history,saved,group,entry);
             }
         }
-        if (items.Count==0)
-            Caption(card,"支持设备身份的 Windows 电脑配对后，可以逐台设置重连信任。");
-        else
+        var loose=items.Where(item=>!grouped.Contains(item.Device.Mailbox)).ToArray();
+        if (loose.Length>0)
         {
-            card.Children.Add(MainWindow.CardHeading("设备信任","lock"));
-            Caption(card,"信任按设备设置：自动重连，也可直接查看应用窗口，不授权键鼠。");
+            card.Children.Add(MainWindow.CardHeading("未分组设备","monitor"));
+            foreach (var item in loose) AddSavedRow(card,item,null,null);
         }
-
-        foreach (var item in items)
-        {
-            var line=new StackPanel();
-            var block=new Border { Child=line, Margin=new(0,7,0,0) };
-            block.SetResourceReference(FrameworkElement.StyleProperty,"WorkspaceState");
-            card.Children.Add(block);
-            var identity=new DockPanel();
-            line.Children.Add(identity);
-            var row=new WrapPanel { VerticalAlignment=VerticalAlignment.Center };
-            DockPanel.SetDock(row,Dock.Right);
-            identity.Children.Add(row);
-            var connect=Button(row,"连接",()=>Reconnect(item),"enter");
-            knownConnectButtons.Add(connect);
-            var shortcut=Button(row,RemoteDeviceShortcut.Label,()=>ShowRemoteShortcut(main,item.Device.Mailbox),"external");
-            System.Windows.Automation.AutomationProperties.SetName(shortcut,$"「{item.Device.Name}」的远程桌面快捷入口");
-            if (item is {WakeLogin:true,Device.RdpPort:>0})
-                Button(row,"Windows 登录…",()=>OpenKnownWindowsLogin(item.Device.Mailbox),"monitor");
-            var forget=Button(row,"忘记",()=>ForgetKnown(item),"trash");
-            forget.SetResourceReference(FrameworkElement.StyleProperty,"Caution");
-            System.Windows.Automation.AutomationProperties.SetHelpText(forget,"忘记后需要重新配对。");
-
-            var icon=Icon("monitor",18);
-            icon.Margin=new(0,0,8,0);
-            identity.Children.Add(icon);
-            identity.Children.Add(new TextBlock { Text=item.Device.Name,FontWeight=FontWeights.SemiBold,TextWrapping=TextWrapping.Wrap,
-                VerticalAlignment=VerticalAlignment.Center,Margin=new(0,0,8,0) });
-            if (GroupFor(item.Device.Mailbox) is null)
-                Caption(line,$"最近配对 · {item.LastSeen.ToLocalTime():yyyy-MM-dd HH:mm}");
-            TrustToggle(line,item);
-        }
+        if (rooms.Count==0 && items.Count==0) Caption(card,"配对后可在此设置设备信任。");
         RefreshKnownControls();
     }
 
@@ -131,6 +111,80 @@ internal sealed partial class BrowserWorkspace
         catch (IOException ex) { main.ToastMessage(ex.Message); }
     }
 
+    private void AddSavedRow(Panel host,RememberedDevice item,Room? group,GroupPairing? entry)
+    {
+        var line=new StackPanel { Margin=new(10,8,0,6) };
+        host.Children.Add(line);
+        var identity=new DockPanel();
+        line.Children.Add(identity);
+        var row=new StackPanel { Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Center };
+        DockPanel.SetDock(row,Dock.Right);
+        identity.Children.Add(row);
+        var connect=WorkbenchButton(null,"enter",()=>_ = Reconnect(item,group),$"连接 {item.Device.Name}");
+        connect.Tag=item.Device.Mailbox;
+        knownConnectButtons.Add(connect);
+        row.Children.Add(connect);
+        row.Children.Add(WorkbenchButton(null,"external",()=>ShowRemoteShortcut(main,item.Device.Mailbox),
+            $"「{item.Device.Name}」的远程桌面快捷入口"));
+        if (item is { WakeLogin:true,Device.RdpPort:>0 })
+            row.Children.Add(WorkbenchButton(null,"monitor",()=>OpenKnownWindowsLogin(item.Device.Mailbox),"Windows 登录"));
+        row.Children.Add(WorkbenchButton(null,"trash",()=>ForgetKnown(item),$"忘记 {item.Device.Name}"));
+        var symbol=Icon("monitor",16);
+        symbol.Margin=new(0,0,8,0);
+        identity.Children.Add(symbol);
+        identity.Children.Add(new TextBlock { Text=entry?.Name ?? item.Device.Name,FontWeight=FontWeights.SemiBold,
+            TextTrimming=TextTrimming.CharacterEllipsis,VerticalAlignment=VerticalAlignment.Center });
+        var status=entry?.Paused==true ? "已手动断开" : group?.Trusted==true ? "继承组信任" : "";
+        if (status.Length>0) Caption(line,status);
+        TrustToggle(line,item);
+    }
+
+    private void GroupTrustToggle(Panel root,Room group)
+    {
+        var toggle=new CheckBox { IsChecked=group.Trusted,Margin=new(0,6,0,4),
+            Content=PreferenceLabel("lock","信任此设备组并自动重连") };
+        System.Windows.Automation.AutomationProperties.SetName(toggle,$"信任设备组 {group.Name}");
+        toggle.Click+=(_,_) =>
+        {
+            if (!rooms.Contains(group)) return;
+            group.Trusted=toggle.IsChecked==true;
+            foreach (var entry in group.Pairings)
+            {
+                if (entry.Mailbox is not { } id) continue;
+                nextLocalDial.Remove(id);
+                if (!group.Trusted && known.Find(id)?.AutoConnect!=true && localDials.GetValueOrDefault(id) is { } dial && dial.Group==group)
+                    dial.Stop.Cancel();
+            }
+            foreach (var peer in group.Members.Where(Ready)) RefreshPeerPermission(peer);
+            StoreGroups();
+            Refresh();
+        };
+        root.Children.Add(toggle);
+    }
+
+    private void OpenGroupTrust(Room group)
+    {
+        if (!rooms.Contains(group)) return;
+        var content=new StackPanel { Margin=new(20,8,20,18) };
+        var window=new PopupWindow("设备组信任",420,main) { Content=content };
+        content.Children.Add(MainWindow.CardHeading(group.Name,"devices"));
+        Caption(content,"允许本机对已配对的组内设备自动重连。远程桌面和键鼠授权仍需单独设置。");
+        GroupTrustToggle(content,group);
+        DialogButton(Actions(content),"完成","check",window.Close,true).IsCancel=true;
+        window.ShowDialog();
+    }
+
+    private void PauseSavedMember(RoomPeer peer)
+    {
+        if (!rooms.Contains(peer.Group) || peer.Pairing?.Mailbox is not { } mailbox) return;
+        int index=peer.Group.Pairings.FindIndex(p=>p.Mailbox==mailbox);
+        if (index<0 || peer.Group.Pairings[index].Paused) return;
+        peer.Pairing=peer.Group.Pairings[index]=peer.Group.Pairings[index] with { Paused=true };
+        if (localDials.TryGetValue(mailbox,out var pending)) pending.Stop.Cancel();
+        StoreGroups();
+        Refresh();
+    }
+
     private void ShowSavedDevices()
     {
         main.ShowDevicePage();
@@ -154,34 +208,41 @@ internal sealed partial class BrowserWorkspace
 
     private void RefreshKnownControls()
     {
-        Show(stopRecovery,recovery is not null || attempt is { SavedDevice:not null,KnownIncoming:false });
+        Show(stopRecovery,recovery is not null || attempt is { SavedDevice:not null,KnownIncoming:false } ||
+            localDials.Values.Any(d=>!d.Incoming && !d.Offer.Automatic));
         Show(knownNotice,knownNotice.Text.Length>0);
-        foreach (var button in knownConnectButtons) button.IsEnabled=!PairBusy && recovery is null;
+        foreach (var button in knownConnectButtons)
+            button.IsEnabled=!KnownBusy && recovery is null && button.Tag is string id &&
+                !localDials.ContainsKey(id) && LiveSaved(id) is null;
     }
 
     private void TrustToggle(Panel root,RememberedDevice item)
     {
         var toggle=new CheckBox {IsChecked=item.AutoConnect,Margin=new(0,7,0,2)};
         System.Windows.Automation.AutomationProperties.SetName(toggle,$"信任 {item.Device.Name} 并自动重连");
-        toggle.Content = PreferenceLabel("lock", "信任此设备并自动重连");
+        toggle.Content = PreferenceLabel("lock", "单独信任此设备并自动重连");
         toggle.Click+=(_,_) =>
         {
             try
             {
                 bool allow=toggle.IsChecked==true;
                 known.AllowAutomatic(item.Device.Mailbox,allow);
+                nextLocalDial.Remove(item.Device.Mailbox);
                 if (allow) StartKnownRelay();
                 else
                 {
-                    CancelIncoming(item.Device.Mailbox);
+                    var id=item.Device.Mailbox;
+                    if (localDials.GetValueOrDefault(id) is { } active && !active.Group.Trusted) active.Stop.Cancel();
+                    CancelIncoming(id);
                     desktop.RevokeDeviceTrust(item.Device.Mailbox);
                 }
                 if (rememberedLink is { } live && live.Peer.Mailbox==item.Device.Mailbox &&
                     ReferenceEquals(live.Link,transfers.Connection))
                 {
-                    transfers.SetReconnectPermission(live.Link,allow);
                     if (allow && desktopPeer is { } peer) peer.AutomaticIdentity=live.Peer;
                 }
+                foreach (var peer in AllRoomPeers.Where(p=>Ready(p) && p.Pairing?.Mailbox==item.Device.Mailbox))
+                    RefreshPeerPermission(peer);
             }
             catch (Exception ex) when (Expected(ex) || ex is CryptographicException) { main.ToastMessage(Message(ex)); }
             PaintKnownDevices();
@@ -238,6 +299,7 @@ internal sealed partial class BrowserWorkspace
         try
         {
             known.Forget(item.Device.Mailbox);
+            if (localDials.GetValueOrDefault(item.Device.Mailbox) is { } dial) dial.Stop.Cancel();
             if (attempt is { SavedDevice:{ } target } && target.Mailbox==item.Device.Mailbox) Stop();
             desktop.RevokeDeviceTrust(item.Device.Mailbox);
             if (rememberedLink is { } live && live.Peer.Mailbox==item.Device.Mailbox)
@@ -267,19 +329,21 @@ internal sealed partial class BrowserWorkspace
         if (!engine.SupportsKnownDevices || engine.Connection is not { } connection) return;
         try
         {
-            var profile=await engine.ExchangeDeviceAsync(known.Advertise(device.Text),knownLifetime.Token);
+            var profile=await engine.ExchangeDeviceAsync(known.Advertise(device.Text,AdvertiseDirect()),knownLifetime.Token);
             if (closed || !Listed(peer) || !ReferenceEquals(connection,engine.Connection) || profile is null) return;
             if (expected is not null && (profile.Mailbox!=expected.Mailbox || profile.PublicKey!=expected.PublicKey))
                 throw new IOException("对方的设备身份未匹配，本次未更新设备记录。");
             known.Remember(profile);
             if (peer.Desktop is { } remote) remote.ShortcutMailbox=profile.Mailbox;
             RecordPairing(peer,profile.Mailbox);
+            WatchGroupBridge(peer);
+            RefreshPeerPermission(peer);
+            nextLocalDial.Remove(profile.Mailbox);
             StartKnownRelay();
             if (engine==transfers)
             {
                 rememberedLink=(profile,connection,peer);
                 if (desktopPeer?.WakeOffered is { } wake) known.SetWakeLogin(profile.Mailbox,wake);
-                transfers.SetReconnectPermission(connection,known.Find(profile.Mailbox)?.AutoConnect==true);
                 PaintKnownDevices();
             }
         }
@@ -301,8 +365,22 @@ internal sealed partial class BrowserWorkspace
         if (rememberedLink is not { } previous || !ReferenceEquals(connection,previous.Link)) return;
         rememberedLink=null;
         PaintKnownDevices();
-        if (closed || !shouldReconnect || transfers.Connection is not null || attempt is not null) return;
-        if (recovery is null) _=RecoverKnown(previous.Peer.Mailbox,previous.Row.Group);
+        if (shouldReconnect) RecoverGranted(previous.Peer.Mailbox,previous.Row.Group);
+    }
+
+    private void RefreshPeerPermission(RoomPeer peer)
+    {
+        if (peer.Engine.Connection is { } link && peer.Pairing?.Mailbox is { } mailbox &&
+            known.Find(mailbox) is { } item)
+            peer.Engine.SetReconnectPermission(link,GroupAllows(peer.Group,item));
+    }
+
+    private void RecoverGranted(string mailbox,Room group)
+    {
+        // A connected peer can grant automatic recovery even if our side has not
+        // opted into accepting its future requests (the original one-sided flow).
+        if (!closed && recovery is null && rooms.Contains(group) && LiveSaved(mailbox) is null)
+            _=RecoverKnown(mailbox,group);
     }
 
     private void CancelRecovery()
@@ -323,17 +401,24 @@ internal sealed partial class BrowserWorkspace
         int delay=2;
         try
         {
-            while (!closed && transfers.Peer is null)
+            while (!closed && rooms.Contains(group) && LiveSaved(mailbox) is null)
             {
                 if (knownNotice.Text.Length==0) Status("直连已中断，正在自动重连…");
                 Refresh();
                 await Task.Delay(TimeSpan.FromSeconds(delay),run.Token);
-                if (transfers.Peer is not null) break;
-                if (!rooms.Contains(group) || !PairBusy && !await Reconnect(mailbox,true,group)) break;
+                if (!rooms.Contains(group) || LiveSaved(mailbox) is not null || known.Find(mailbox) is not { } saved) break;
+                if (!localDials.ContainsKey(mailbox) && !KnownBusy)
+                {
+                    var result=await DialLocal(group,saved,automatic:true,run.Token);
+                    if (result is DialResult.Connected or DialResult.Declined || run.IsCancellationRequested) break;
+                    if (result==DialResult.Unavailable && CloudStatus.Available!=false &&
+                        !await Reconnect(mailbox,true,group)) break;
+                }
                 delay=Math.Min(20,delay*2);
             }
         }
         catch (OperationCanceledException) { }
+        catch (IOException ex) { if (!closed) KnownStatus(ex.Message); }
         finally
         {
             if (ReferenceEquals(recovery,run))
@@ -344,21 +429,38 @@ internal sealed partial class BrowserWorkspace
         }
     }
 
-    private async Task Reconnect(RememberedDevice selected)
+    private Task Reconnect(RememberedDevice selected) => Reconnect(selected,null);
+
+    private async Task Reconnect(RememberedDevice selected,Room? group)
     {
         // An explicit request to the same device should not interrupt an in-flight recovery.
         if (attempt is { KnownAutomatic:true,SavedDevice:{ } active } && active.Mailbox==selected.Device.Mailbox)
             return;
+        if (localDials.TryGetValue(selected.Device.Mailbox,out var pending))
+            await pending.Finished.Task;
+        if (closed || LiveSaved(selected.Device.Mailbox) is not null) return;
         CancelRecovery();
-        await Reconnect(selected.Device.Mailbox,false);
+        group ??= GroupFor(selected.Device.Mailbox);
+        if (group is not null)
+        {
+            var result=await DialLocal(group,selected,automatic:false);
+            if (result!=DialResult.Unavailable)
+            {
+                if (result==DialResult.Connected) KnownStatus($"已与「{selected.Device.Name}」恢复直连。");
+                else if (result==DialResult.Declined) KnownStatus("对方未允许此次重连。");
+                else if (!closed) KnownStatus("已停止本次重连。");
+                return;
+            }
+        }
+        if (!closed) await Reconnect(selected.Device.Mailbox,false,group);
     }
 
-    // An explicit refusal is terminal; offline or busy peers may recover.
     private Task<bool> Reconnect(string mailbox,bool automatic) => Reconnect(mailbox,automatic,GroupFor(mailbox));
 
+    // An explicit refusal is terminal; offline or busy peers may recover.
     private async Task<bool> Reconnect(string mailbox,bool automatic,Room? group)
     {
-        if (PairBusy || closed) return false;
+        if (KnownBusy || closed || localDials.ContainsKey(mailbox)) return false;
         Attempt? current=null;
         string? failure=null;
         bool posted=false,relayOperation=false,waitingForPeer=false;
@@ -472,7 +574,8 @@ internal sealed partial class BrowserWorkspace
             }
             if (seenKnown.Count>=96) return;
             seenKnown.Add(id,msg.Expires);
-            if (msg.Automatic && !peer.AutoConnect) { _=TrySendKnown(peer.Device,msg with {Kind="deny",Sdp=null}); return; }
+            if (msg.Automatic && GroupFor(peer.Device.Mailbox,g=>GroupAllows(g,peer)) is null &&
+                !(GroupFor(peer.Device.Mailbox) is null && peer.AutoConnect)) { _=TrySendKnown(peer.Device,msg with {Kind="deny",Sdp=null}); return; }
             if (attempt is { SavedDevice: { } other,KnownIncoming:false } crossed && other.Mailbox==peer.Device.Mailbox)
             {
                 // If both sides dial after the same drop, only the lower mailbox remains the offerer.
@@ -480,7 +583,8 @@ internal sealed partial class BrowserWorkspace
                 crossed.Canceled=true;
                 await Finish(crossed,null);
             }
-            if (PairBusy) { _=TrySendKnown(peer.Device,msg with {Kind="busy",Sdp=null}); return; }
+            if (KnownBusy || localDials.ContainsKey(peer.Device.Mailbox) || LiveSaved(peer.Device.Mailbox) is not null)
+            { _=TrySendKnown(peer.Device,msg with {Kind="busy",Sdp=null}); return; }
             if (msg.Receipt) _=TrySendKnown(peer.Device,msg with {Kind="received",Sdp=null});
             await AcceptKnown(peer,msg);
         }
@@ -495,14 +599,15 @@ internal sealed partial class BrowserWorkspace
         try
         {
             current=Begin(false,knownConnection:true);
-            current.Target=GroupFor(peer.Device.Mailbox);
+            current.Target=GroupFor(peer.Device.Mailbox,g=>GroupAllows(g,peer)) ?? GroupFor(peer.Device.Mailbox);
             current.KnownIncoming=true;
             current.SavedDevice=peer.Device;
             current.SavedRequest=offer.Id;
             current.KnownExpires=offer.Expires;
             current.Lifetime.CancelAfter(TimeSpan.FromMilliseconds(Math.Max(0,offer.Expires-DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())));
             var ct=current.Lifetime.Token;
-            bool needsConsent=!peer.AutoConnect;
+            bool Allowed(RememberedDevice item) => current.Target is { } group ? GroupAllows(group,item) : item.AutoConnect;
+            bool needsConsent=!Allowed(peer);
             if (needsConsent)
             {
                 if (!await AskConnection(peer.Device.Name,ct)) { refused=true; return; }
@@ -511,7 +616,7 @@ internal sealed partial class BrowserWorkspace
             current.Rtc.RemoteDescription(offer.Sdp!,true);
             string sdp=await current.Rtc.LocalDescriptionAsync(false,ct);
             var remembered=known.Find(peer.Device.Mailbox);
-            if (remembered is null || (!needsConsent && !remembered.AutoConnect))
+            if (remembered is null || (!needsConsent && !Allowed(remembered)))
             {
                 refused=true;
                 throw new IOException("此设备的重连授权已撤销。");
@@ -556,8 +661,9 @@ internal sealed partial class BrowserWorkspace
     private static string KnownDirectMessage(Exception failure) =>
         failure is TimeoutException ? "等待加密直连确认超时。请检查两台设备间的网络后重试。" : Message(failure);
 
-    private Room? GroupFor(string mailbox) =>
+    private Room? GroupFor(string mailbox,Func<Room,bool>? accepts=null) =>
         (from scope in rooms
+         where accepts is null || accepts(scope)
          from entry in scope.Pairings
          where entry.Mailbox==mailbox
          orderby entry.At descending

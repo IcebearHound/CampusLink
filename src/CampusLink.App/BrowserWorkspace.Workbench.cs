@@ -15,6 +15,7 @@ internal sealed partial class BrowserWorkspace
     private sealed record WorkbenchCard(Border Surface, TextBlock Title, TextBlock Status, StackPanel Devices, WorkspaceBrowser Files)
     {
         public (RoomPeer Peer,string Name,string State,bool Ready,bool Desktop)[] Rows=[];
+        public GroupPairing[] Offline=[];
     }
 
     internal bool HasGroups => rooms.Count>0;
@@ -79,17 +80,20 @@ internal sealed partial class BrowserWorkspace
             card.Status.SetResourceReference(TextBlock.ForegroundProperty,online>0 ? "Success" : "Soft");
             AutomationProperties.SetName(card.Surface,"设备组 "+group.Name);
             card.Files.CanSend(online>0);
-            var rows=group.Members.Select(p=>(p,p.Name,p.State,Ready(p),p.Desktop is not null)).ToArray();
-            if (card.Devices.Children.Count>0 && rows.SequenceEqual(card.Rows)) continue;
+            var offline=SavedOffline(group).ToArray();
+            var rows=group.Members.Where(p=>!p.Ended || p.Pairing?.Mailbox is null).Select(p=>(p,p.Name,p.State,Ready(p),p.Desktop is not null)).ToArray();
+            if (card.Devices.Children.Count>0 && rows.SequenceEqual(card.Rows) && offline.SequenceEqual(card.Offline)) continue;
             card.Rows=rows;
+            card.Offline=offline;
             card.Devices.Children.Clear();
-            if (rows.Length==0)
+            if (rows.Length==0 && offline.Length==0)
             {
                 var hint=Text("添加设备，或将其他组的设备拖到这里。",13,"Soft");
                 hint.TextWrapping=TextWrapping.Wrap;
                 card.Devices.Children.Add(new Border { Padding=new(9,12,9,12),Child=hint });
             }
             foreach (var (peer,_,_,_,_) in rows) card.Devices.Children.Add(WorkbenchDevice(group,peer));
+            foreach (var entry in offline) card.Devices.Children.Add(OfflineDevice(group,entry));
         }
     }
 
@@ -105,12 +109,8 @@ internal sealed partial class BrowserWorkspace
         body.Children.Add(header);
         var actions=new StackPanel { Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Center };
         DockPanel.SetDock(actions,Dock.Right);
-        actions.Children.Add(WorkbenchButton("添加设备","plus",()=>{
-            if (!rooms.Contains(group)) return;
-            room=group;
-            Refresh();
-            main.ShowDevicePage();
-        }));
+        actions.Children.Add(WorkbenchButton(null,"plus",()=>OpenAddDevice(group),"添加设备"));
+        actions.Children.Add(WorkbenchButton(null,"lock",()=>OpenGroupTrust(group),"设备组信任"));
         actions.Children.Add(WorkbenchButton(null,"settings",()=>OpenGroupSettings(group),"设备组设置"));
         header.Children.Add(actions);
         var tile=IconTile("devices");
@@ -166,6 +166,26 @@ internal sealed partial class BrowserWorkspace
         var devices=new StackPanel();
         side.Children.Add(devices);
         return new(card,title,status,devices,files);
+    }
+
+    private FrameworkElement OfflineDevice(Room group,GroupPairing entry)
+    {
+        var row=new DockPanel { Margin=new(0,4,0,2), MinHeight=32 };
+        var reconnect=WorkbenchButton(null,"refresh",async ()=>
+        {
+            if (known.Find(entry.Mailbox!) is { } item) await Reconnect(item,group);
+        },$"重连：{entry.Name}");
+        DockPanel.SetDock(reconnect,Dock.Right);
+        row.Children.Add(reconnect);
+        var icon=IconTile("monitor",27);
+        icon.Margin=new(2,0,7,0);
+        row.Children.Add(icon);
+        var name=Text(entry.Name+(entry.Paused ? " · 已断开" : " · 未连接"),13,"Soft");
+        name.VerticalAlignment=VerticalAlignment.Center;
+        name.TextTrimming=TextTrimming.CharacterEllipsis;
+        name.ToolTip=name.Text;
+        row.Children.Add(name);
+        return row;
     }
 
     private FrameworkElement WorkbenchDevice(Room group,RoomPeer peer)
@@ -293,7 +313,11 @@ internal sealed partial class BrowserWorkspace
                 ReleaseRetiredIfEmpty(peer.Origin);
             }
             if (peer.Engine==transfers) primaryRoom=target;
-            if (peer.Pairing is { }) RecordPairing(peer);
+            if (peer.Pairing is { } pair)
+            {
+                source.Pairings.Remove(pair);
+                RecordPairing(peer);
+            }
             main.ToastMessage($"已将「{peer.Name}」移到「{target.Name}」。");
         }
         Refresh();

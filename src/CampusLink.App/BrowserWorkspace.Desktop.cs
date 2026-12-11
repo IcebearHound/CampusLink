@@ -34,7 +34,7 @@ internal sealed partial class BrowserWorkspace
     private void TrackRoomDesktop(RoomPeer peer)
     {
         var link=peer.Engine.Connection;
-        peer.Desktop=desktop.Track(peer.Engine.Desktop,peer.Member.Name,peer.Engine.Clipboard,
+        peer.Desktop=desktop.Track(peer.Engine.Desktop,peer.Member.Name,peer.Engine.Clipboard,peer.Authenticated,
             offerFile:path=>SendToPeer([main.SharedFiles.BrowseFile(path)],peer),repair:peer.Engine.RepairDesktop,
             files:new(()=>peer.Group.Files,()=>!peer.Ended && FileLinkLive(peer.Engine,link),items=>SendToPeer(items,peer)));
         if (peer.Desktop is { } remote) remote.ShortcutMailbox=peer.Pairing?.Mailbox;
@@ -95,9 +95,9 @@ internal sealed partial class BrowserWorkspace
             if (desktop.SessionActive)
             { Inform("请先结束当前的远程桌面或远程应用会话。"); return; }
             if (OpenLiveTarget()) return;
-            if (PairBusy)
+            if (KnownBusy)
             {
-                Inform("当前已有设备直连或正在配对。请结束当前连接或等待配对完成，再打开此快捷方式。");
+                Inform("当前正在配对。请完成配对后再打开此快捷方式。");
                 return;
             }
             DesktopActivation.Show(main);
@@ -227,7 +227,7 @@ internal sealed partial class BrowserWorkspace
         var connection=Reconnect(target);
         knownNotice.BringIntoView();
         await connection;
-        if (!closed && transfers.Peer is not null && desktopPeer is { } peer && peer.AutomaticIdentity?.Mailbox==target.Device.Mailbox)
+        if (!closed && LiveSaved(target.Device.Mailbox)?.Desktop is { } peer)
             desktop.Request(peer,streaming:true);
     }
 }

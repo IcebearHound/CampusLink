@@ -19,7 +19,18 @@ internal sealed class DesktopHud : Border
         Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Center,
         Background=Brushes.Transparent,Margin=new(8,0,1,0),Visibility=Visibility.Collapsed
     };
+    private const double Inset=12;
     private readonly Border[] bars=new Border[4];
+    private readonly Thumb grip=new() { Width=27,Cursor=Cursors.SizeAll,ToolTip="拖动 HUD" };
+    private readonly TranslateTransform offset=new();
+    private FrameworkElement? host;
+    private Point? position;
+    internal bool IsDragging => grip.IsDragging;
+    internal Point? Position
+    {
+        get=>position;
+        set { position=value; Place(); }
+    }
     private static readonly Brush[] colors=
         [Brush(0xA4,0xB1,0xC3),Brush(0xFB,0x71,0x85),Brush(0xFB,0x92,0x3C),Brush(0xFA,0xCC,0x15),Brush(0x4A,0xDE,0x80)];
     internal readonly Button More=new()
@@ -53,13 +64,77 @@ internal sealed class DesktopHud : Border
         monitor.Children.Add(signal);
         monitor.Children.Add(stats);
         DockPanel.SetDock(More,Dock.Right);
-        Child=new DockPanel { Children={More,monitor} };
+        var surface=new FrameworkElementFactory(typeof(Border));
+        surface.SetValue(Border.BackgroundProperty,Brushes.Transparent);
+        var handle=new FrameworkElementFactory(typeof(Glyph));
+        handle.SetValue(Glyph.KindProperty,"grip");
+        handle.SetValue(WidthProperty,17d);
+        handle.SetValue(HeightProperty,17d);
+        handle.SetValue(HorizontalAlignmentProperty,HorizontalAlignment.Center);
+        handle.SetValue(VerticalAlignmentProperty,VerticalAlignment.Center);
+        handle.SetValue(Control.ForegroundProperty,Brush(164,177,195));
+        surface.AppendChild(handle);
+        grip.Template=new ControlTemplate(typeof(Thumb)) { VisualTree=surface };
+        AutomationProperties.SetName(grip,"拖动 HUD");
+        grip.DragDelta+=(_,e)=>DragBy(e.HorizontalChange,e.VerticalChange);
+        Child=new DockPanel { Children={More,grip,monitor} };
+        Loaded+=(_,_) =>
+        {
+            if (host is not null) return;
+            host=Parent as FrameworkElement;
+            if (host is not null) host.SizeChanged+=LayoutChanged;
+            Place();
+        };
+        Unloaded+=(_,_) =>
+        {
+            if (host is not null) host.SizeChanged-=LayoutChanged;
+            host=null;
+        };
+        SizeChanged+=LayoutChanged;
+
         Background=Brush(18,25,38,230);
         CornerRadius=new(9);
-        Margin=new(12);
+        Margin=new(Inset);
+        RenderTransform=offset;
         HorizontalAlignment=HorizontalAlignment.Left;
         VerticalAlignment=VerticalAlignment.Bottom;
         UpdateLink(default);
+    }
+
+    internal void AddPositionAction()
+    {
+        var reset=Action("重置 HUD 位置","refresh",()=>Position=null);
+        Menu.Opened+=(_,_)=>reset.IsEnabled=Position is not null;
+    }
+
+    private void LayoutChanged(object sender,SizeChangedEventArgs e) => Place();
+
+    private (double X,double Y) Travel(FrameworkElement parent) =>
+        (Math.Max(0,parent.ActualWidth-ActualWidth-2*Inset),Math.Max(0,parent.ActualHeight-ActualHeight-2*Inset));
+
+    private void DragBy(double dx,double dy)
+    {
+        if (Parent is not FrameworkElement parent || parent.ActualWidth<=0 || parent.ActualHeight<=0) return;
+        var p=TranslatePoint(new Point(),parent);
+        var (x,y)=Travel(parent);
+        Position=new(x>0 ? Math.Clamp((p.X+dx-Inset)/x,0,1) : 0,
+            y>0 ? Math.Clamp((p.Y+dy-Inset)/y,0,1) : 0);
+    }
+
+    private void Place()
+    {
+        if (position is { } anchor && Parent is FrameworkElement parent)
+        {
+            var (x,y)=Travel(parent);
+            VerticalAlignment=VerticalAlignment.Top;
+            offset.X=x*anchor.X;
+            offset.Y=y*anchor.Y;
+        }
+        else
+        {
+            VerticalAlignment=VerticalAlignment.Bottom;
+            offset.X=offset.Y=0;
+        }
     }
 
     internal static void AttachMenu(FrameworkElement surface,Button more,ContextMenu menu,string label,PlacementMode placement)

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { deflateSync } from "node:zlib";
-import { addressFamily, description, fileName, hashBlob, inviteUrl, isPrivatePairingText, pairingTarget, parseInvite, scannedPairingTarget, windowBytes } from "../protocol.js";
+import { addressFamily, description, fileName, hashBlob, inviteUrl, isPrivatePairingText, pairingTarget, parseInvite, scannedPairingTarget, validOffer, windowBytes } from "../protocol.js";
 import { Transfers } from "../transfers.js";
 import { ClipboardLink } from "../clipboard-link.js";
 import { PairingDiagnostics } from "../pairing-diagnostics.js";
@@ -266,6 +266,12 @@ test("resume from a persisted nonzero offset, then cancel a new transfer before 
   } finally { again.close(); }
 });
 
+test("Windows screenshot overflow can offer compressed PNG for confirmation", () => {
+  const image={type:"offer",id:crypto.randomUUID(),kind:"clipboard-image",name:"screenshot.png",
+    hash:"0".repeat(64),size:12_600_000};
+  assert.equal(validOffer(image),true);
+  assert.equal(validOffer({...image,kind:"clipboard-text"}),false);
+});
 test("large offers wait before opening storage; the boundary and legacy gate are strict", async () => {
   const a = new Transfers(() => {},() => {},store,null,async () => {});
   let opened = 0;

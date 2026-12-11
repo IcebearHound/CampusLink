@@ -32,7 +32,7 @@ internal sealed class BundledStreaming(string profileRoot,string? appRoot=null)
             if (File.Exists(executable))
             {
                 if (managedClient)
-                    await Task.Run(()=>ConfigureManagedVideo(Path.Combine(install,ClientPreferences)),token).ConfigureAwait(false);
+                    await Task.Run(()=>ConfigureManagedClient(Path.Combine(install,ClientPreferences)),token).ConfigureAwait(false);
                 return executable;
             }
             if (!Available(component)) throw new IOException("安装包缺少串流组件。请用完整的 CampusLink 安装包更新。");
@@ -59,7 +59,7 @@ internal sealed class BundledStreaming(string profileRoot,string? appRoot=null)
                             File.Delete(Path.Combine(folder,"moonlight-clipboard-helper.exe"));
                             string existing=Path.Combine(standalone,ClientPreferences);
                             if (File.Exists(existing)) File.Copy(existing,preferences,overwrite:true);
-                            ConfigureManagedVideo(preferences);
+                            ConfigureManagedClient(preferences);
                         }
                     }
                     else
@@ -82,7 +82,7 @@ internal sealed class BundledStreaming(string profileRoot,string? appRoot=null)
         finally { installGate.Release(); }
     }
 
-    private static void ConfigureManagedVideo(string preferences)
+    private static void ConfigureManagedClient(string preferences)
     {
         var lines=File.Exists(preferences) ? File.ReadAllLines(preferences).ToList() : [];
         int general=lines.FindIndex(line=>line.Trim().Equals("[General]",StringComparison.OrdinalIgnoreCase));
@@ -94,6 +94,9 @@ internal sealed class BundledStreaming(string profileRoot,string? appRoot=null)
         // V+ applies these saved overrides in addition to the CLI's resolution and the host's topology policy.
         bool changed=Set("screencombinationmode","-1");
         changed|=Set("streamresolutionscale","false");
+        // V+ defaults to a native floating menu. The managed window uses DesktopHud instead.
+        changed|=Set("overlaymenuplacement","0");
+        changed|=Set("connwarnings","false");
         if (!changed) return;
 
         bool Set(string key,string value)

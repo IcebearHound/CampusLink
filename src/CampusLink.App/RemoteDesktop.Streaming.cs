@@ -219,7 +219,10 @@ internal sealed partial class RemoteDesktop
             _=CompleteStreamPairing(s);
         else if (kind==DesktopMessage.StreamMetrics && s.Phase==Phase.Viewing && !s.AwaitingPin &&
             StreamPerformance.Decode(body.Span) is { } sample)
+        {
             BeginMetrics(s).UpdateStream(sample);
+            s.StreamViewer?.SetPerformance(sample);
+        }
         else if (kind==DesktopMessage.DesktopPaused && s.Peer.Wire.SupportsRemoteAppWindows &&
             s.Phase==Phase.Viewing && body.Length==1 && body.Span[0]<=1)
         {
@@ -333,31 +336,34 @@ internal sealed partial class RemoteDesktop
         var resolutions=MoonlightStream.ManagedResolutions(display,s.StreamSource,s.StreamPreset);
         var quality=new MoonlightQualityPolicy(display.RefreshHz,clock,resolutions.Length-1,s.StreamPreset?.MaxFps ?? 240);
         MoonlightViewer.ViewState? viewState=null;
-        bool clipboardEnabled=true,showStats=true;
+        bool clipboardEnabled=true;
         s.AwaitingPin=false;
         while (session==s)
         {
             token.ThrowIfCancellationRequested();
             bool forwardSystemShortcuts=ForwardStreamSystemShortcuts;
-            var command=MoonlightStream.ManagedCommand(path,endpoint,showStats,resolutions[quality.Resolution],quality.Current,
+            var command=MoonlightStream.ManagedCommand(path,endpoint,resolutions[quality.Resolution],quality.Current,
                 s.StreamPreset,forwardSystemShortcuts);
             using var process=ManagedDesktopProcess.Start(command);
             quality.Started();
             s.StreamVideo=null;
+            bool streamPoor=false;
             s.StreamProcess=process;
             process.Process.ErrorDataReceived+=(_,e)=>
             {
                 if (e.Data is not { } line) return;
                 var video=MoonlightViewer.VideoDescription(line);
                 var poor=MoonlightQualityPolicy.PoorConnection(line);
-                bool statsToggled=line.EndsWith(" - SDL Info (0): Detected stats toggle combo",StringComparison.Ordinal) ||
-                    line.EndsWith(" - SDL Info (0): Detected stats toggle gamepad combo",StringComparison.Ordinal);
-                if (video is null && poor is null && !statsToggled) return;
+                if (video is null && poor is null) return;
                 _=main.Dispatcher.InvokeAsync(()=>
                 {
                     if (session!=s || s.StreamProcess!=process) return;
-                    if (poor is { } state) quality.ConnectionChanged(state);
-                    if (statsToggled) showStats=!showStats;
+                    if (poor is { } state)
+                    {
+                        quality.ConnectionChanged(state);
+                        streamPoor=state;
+                        s.StreamViewer?.SetStreamHealth(state);
+                    }
                     if (video is not null)
                     {
                         s.StreamVideo=video;
@@ -387,6 +393,7 @@ internal sealed partial class RemoteDesktop
             if (session!=s) { viewer.Dismiss(); return; }
             s.StreamViewer=viewer;
             viewer.SetDesktopState(s.DesktopPaused,s.StreamInputBlocked);
+            viewer.SetStreamHealth(streamPoor);
             BeginMetrics(s);
             if (s.StreamVideo is { } video) viewer.SetVideo(video);
             var request=s.Viewer;

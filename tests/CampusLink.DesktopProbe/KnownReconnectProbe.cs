@@ -66,7 +66,7 @@ internal static class KnownReconnectProbe
             SwitchToDevices(window);
             window.UpdateLayout();
 
-            Click(browser.PairingPanel,"连接");
+            Click(browser.PairingPanel,"连接 测试电脑");
             await Until(()=>browser.Detail.StartsWith("本机未能通过 Cloudflare 配对服务交换重连信令",StringComparison.Ordinal),token,"local signal timeout");
             var notice=Field<TextBlock>(browser,"knownNotice");
             if (!notice.IsVisible || notice.Text!=browser.Detail || !notice.Text.Contains("本机开启系统代理",StringComparison.Ordinal) ||
@@ -81,7 +81,7 @@ internal static class KnownReconnectProbe
 
             receiver=relay.ListenAsync(_=>{},listening.Token);
             await relay.WaitAsync(token);
-            Click(browser.PairingPanel,"连接");
+            Click(browser.PairingPanel,"连接 测试电脑");
             await Until(()=>browser.Detail.StartsWith("对方未在线",StringComparison.Ordinal),token,"peer offline");
             if (!notice.IsVisible || notice.Text!=browser.Detail || !notice.Text.Contains("对方电脑上开启系统代理",StringComparison.Ordinal))
                 throw new IOException("The offline peer was not distinguished from the local signal timeout.");
@@ -215,7 +215,7 @@ internal static class KnownReconnectProbe
             await (Task)reconnect.Invoke(left,[target,true])!;
             var reconnectNotice=Field<TextBlock>(left,"knownNotice");
             if (!reconnectNotice.Text.Contains("对方未允许",StringComparison.Ordinal) || left.Connected || right.Connected ||
-                Application.Current.Windows.OfType<Window>().Any(w=>w.Owner==b && w.IsVisible))
+                b.Requests.Count!=0)
                 throw new IOException($"A revoked automatic attempt was not denied without prompting. Status: {reconnectNotice.Text}");
 
             await CheckManualReconnectAndRemote(pairingGroup);
@@ -268,7 +268,7 @@ internal static class KnownReconnectProbe
         async Task CheckManualReconnectAndRemote(Guid pairingGroup)
         {
             b.WindowState=WindowState.Minimized;
-            Click(left.PairingPanel,"连接");
+            Elements<Button>(left.PairingPanel).Single(btn=>(AutomationProperties.GetName(btn) ?? "").StartsWith("连接 ")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             var manual=await Dialog(b,"允许连接",token);
             CheckRequest(b,manual);
             Click(manual,"允许连接");
@@ -288,7 +288,7 @@ internal static class KnownReconnectProbe
         {
             string mailbox=new KnownDevicesStore(leftProfile.Root).Devices.Single().Device.Mailbox;
             SwitchToDevices(a);
-            var create=Elements<Button>(left.PairingPanel).Single(btn=>Equals(btn.Content,RemoteDeviceShortcut.Label));
+            var create=Elements<Button>(left.PairingPanel).Single(btn=>(AutomationProperties.GetName(btn) ?? "").EndsWith("的远程桌面快捷入口"));
             if (!create.IsVisible || !create.IsEnabled) throw new IOException("The paired computer has no usable shortcut action.");
             _=a.Dispatcher.InvokeAsync(()=>create.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)));
             var shortcuts=await Dialog(a,"创建桌面快捷方式…",token);
@@ -331,8 +331,10 @@ internal static class KnownReconnectProbe
         {
             var aLink=left.FileConnection;
             var bLink=right.FileConnection;
-            Field<BrowserTransfers>(left,"transfers").Disconnect();
-            Field<BrowserTransfers>(right,"transfers").Disconnect();
+            var leftEngine=ConnectedEngine(left);
+            var rightEngine=ConnectedEngine(right);
+            leftEngine.Disconnect();
+            rightEngine.Disconnect();
             await Until(()=>left.FileConnection is not null && right.FileConnection is not null &&
                 !ReferenceEquals(left.FileConnection,aLink) && !ReferenceEquals(right.FileConnection,bLink),token,scenario);
             await Until(()=>!left.Pairing && !right.Pairing,token,scenario+" settled");
@@ -378,6 +380,13 @@ internal static class KnownReconnectProbe
 
     private static void SwitchToDevices(MainWindow window) =>
         window.GetType().GetMethod("Switch",BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(window,["Connect"]);
+    private static BrowserTransfers ConnectedEngine(BrowserWorkspace workspace)
+    {
+        var peer=typeof(BrowserWorkspace).GetProperty("SinglePeer",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(workspace)
+            ?? throw new IOException("No selected connected peer.");
+        return (BrowserTransfers)peer.GetType().GetField("Engine")!.GetValue(peer)!;
+    }
+
     private static T Field<T>(object obj,string name) =>
         (T)obj.GetType().GetField(name,BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(obj)!;
     private static CheckBox? Trust(Window window) =>

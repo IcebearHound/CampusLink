@@ -13,9 +13,18 @@ internal sealed partial class BrowserWorkspace
 
     private void RefreshCloudPairing()
     {
-        ApplyCloudAppearance(createPairButton,featured:true);
-        createPairCaption.Text=CloudUnavailable ? "配对服务不可用 · 点击查看" : "与一台设备直连 · 分享配对码或链接";
+        if (dialogScene=="add-device") PaintCloudChoice(addDeviceTarget);
         main.RefreshConnectionView();
+    }
+
+    private Room? addDeviceTarget;
+
+    private void PaintCloudChoice(Room? target)
+    {
+        addDeviceTarget=target;
+        ApplyCloudAppearance(createPairButton,featured:true);
+        createPairCaption.Text=CloudUnavailable ? "配对服务不可用 · 点击查看" :
+            target is null ? "分享配对码、链接或二维码" : "邀请一台或多台设备加入此组";
     }
 
     internal void ApplyCloudAppearance(Button button,bool featured=false)
@@ -42,9 +51,12 @@ internal sealed partial class BrowserWorkspace
         }
     }
 
-    private Task StartOnline()
+    private Task StartOnline() => StartOnlineFor(null);
+
+    private Task StartOnlineFor(Room? target)
     {
-        if (!CloudUnavailable) return Cloud(true);
+        Task Create()=>target is null ? Cloud(true) : InviteOnline(target);
+        if (!CloudUnavailable) return Create();
         var body=Present("cloud-unavailable","暂时无法创建配对",CloudUnavailableText,"alert",compact:true);
         var actions=Actions(body);
         Button retry=null!;
@@ -54,10 +66,10 @@ internal sealed partial class BrowserWorkspace
             var available=await CloudStatus.CheckAsync();
             if (closed || dialogScene!="cloud-unavailable" || !body.IsVisible) return;
             retry.IsEnabled=true;
-            if (available) await Cloud(true);
+            if (available) { DismissDialog(); await Create(); }
             else Feedback("仍无法连接，可以改用离线配对。",true);
         });
-        DialogButton(actions,"使用离线配对","link",async ()=>await ManualOffer(),true);
+        DialogButton(actions,"使用离线配对","link",async ()=>await ManualOffer(target),true);
         return Task.CompletedTask;
     }
 }

@@ -67,6 +67,10 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
     public CancellationToken ConnectionClosed => current?.Transport.Closed ?? new CancellationToken(true);
     public bool SupportsPaths => current?.Paths == true;
     public bool SupportsKnownDevices => current?.KnownDevices==true;
+    public event Action<object,KnownRoutePacket>? KnownRouteReceived;
+    public bool SendKnownRoute(object connection,KnownRoutePacket packet) =>
+        current is { KnownBridge:true } link && ReferenceEquals(connection,link) &&
+        packet.IsValid() && TrySend(link,new { type="known-route",packet });
 
     public async Task<KnownDevice?> ExchangeDeviceAsync(KnownDevice local,CancellationToken token)
     {
@@ -97,8 +101,10 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
     public void SetReconnectPermission(object connection,bool granted)
     {
         if (current is { KnownReconnect:true } link && ReferenceEquals(connection,link))
-            Send(link,new {type="known-permission",allowed=granted});
+            TrySend(link,new {type="known-permission",allowed=granted});
     }
+
+    public bool WasClosedByChoice(object connection) => connection is Link { IntentionalClose:true };
 
     public async Task DisconnectByChoiceAsync()
     {
@@ -122,7 +128,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
         public Guid Peer;
         public BrowserClipboard? Clipboard;
         public bool DesktopEnabled, DesktopRecovery;
-        public bool Paths, Controls, KnownDevices, KnownReconnect, ClipboardFiles;
+        public bool Paths, Controls, KnownDevices, KnownReconnect, KnownBridge, ClipboardFiles;
         public volatile bool PeerAllowsReconnect, IntentionalClose;
         public readonly TaskCompletionSource Goodbye = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly TaskCompletionSource<KnownDevice> Device = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -156,7 +162,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
         try
         {
             bool streaming=transport.Desktop?.LocalStreaming==true;
-            Send(link,new {type="hello",version=1,session,clipboard=clipboardEnabled ? 1 : 0,desktopClipboard=transport.Desktop is not null && (clipboardEnabled || desktopClipboardOnly) ? 1 : 0,paths=Volatile.Read(ref receiveWorkspace) is not null,transferControl=1,clipboardFiles=clipboardFiles ? 1 : 0,desktop=transport.Desktop is null ? 0 : 1,desktopText=transport.Desktop is not null,desktopApp=transport.Desktop is not null ? 1 : 0,desktopAppWindows=transport.Desktop is not null ? 1 : 0,desktopAppTaskbar=transport.Desktop is not null ? 1 : 0,desktopAppTrust=transport.Desktop is not null ? 1 : 0,desktopLinkCheck=transport.Desktop is not null ? 1 : 0,desktopRecovery=transport.Desktop is not null && transport is BrowserRtc {CanNegotiateDesktopRecovery:true} ? 1 : 0,desktopVideo=(byte)(transport.Desktop?.LocalVideo ?? DesktopVideoFormats.None),desktopScroll=transport.Desktop?.LocalScroll==true ? 1 : 0,desktopStreaming=streaming ? 1 : 0,desktopStreamClipboard=streaming ? 1 : 0,desktopChallenge=transport.Desktop?.LocalChallenge,knownDevices=rememberDevices?1:0,knownReconnect=rememberDevices?1:0});
+            Send(link,new {type="hello",version=1,session,clipboard=clipboardEnabled ? 1 : 0,desktopClipboard=transport.Desktop is not null && (clipboardEnabled || desktopClipboardOnly) ? 1 : 0,paths=Volatile.Read(ref receiveWorkspace) is not null,transferControl=1,clipboardFiles=clipboardFiles ? 1 : 0,desktop=transport.Desktop is null ? 0 : 1,desktopText=transport.Desktop is not null,desktopApp=transport.Desktop is not null ? 1 : 0,desktopAppWindows=transport.Desktop is not null ? 1 : 0,desktopAppTaskbar=transport.Desktop is not null ? 1 : 0,desktopAppTrust=transport.Desktop is not null ? 1 : 0,desktopLinkCheck=transport.Desktop is not null ? 1 : 0,desktopRecovery=transport.Desktop is not null && transport is BrowserRtc {CanNegotiateDesktopRecovery:true} ? 1 : 0,desktopVideo=(byte)(transport.Desktop?.LocalVideo ?? DesktopVideoFormats.None),desktopScroll=transport.Desktop?.LocalScroll==true ? 1 : 0,desktopStreaming=streaming ? 1 : 0,desktopStreamClipboard=streaming ? 1 : 0,desktopChallenge=transport.Desktop?.LocalChallenge,knownDevices=rememberDevices?1:0,knownReconnect=rememberDevices?1:0,knownBridge=rememberDevices?1:0});
             await link.Hello.Task.WaitAsync(TimeSpan.FromSeconds(8),token).ConfigureAwait(false);
         }
         catch { transport.Dispose(); throw; }
@@ -191,7 +197,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
         if (relative is not null) ReceivePaths.Validate(relative);
         using var file = File.OpenRead(path);
         if (Limit(kind) == 0 || file.Length > Limit(kind) || kind != "file" && file.Length == 0 ||
-            IsLargeClipboard(kind) && file.Length <= ConfirmationBytes) throw new IOException("超出传输大小限制。");
+            kind=="clipboard-text" && file.Length <= ConfirmationBytes) throw new IOException("超出传输大小限制。");
         if (NeedsConsent(file.Length,group) && (!SupportsControls || group is not null && !SupportsPaths))
             throw new IOException("对方版本不支持大内容接收确认，请先更新。");
         if (IsBoundClipboard(kind) && (current is not { } link || !CanTransferClipboard(link,kind,binding,true)))
@@ -430,6 +436,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
             }
             link.KnownDevices=rememberDevices && Number(obj,"knownDevices")==1;
             link.KnownReconnect=link.KnownDevices && Number(obj,"knownReconnect")==1;
+            link.KnownBridge=link.KnownDevices && Number(obj,"knownBridge")==1;
             link.Peer = other;
             link.Controls = Number(obj,"transferControl") == 1;
             link.ClipboardFiles = clipboardFiles && Number(obj,"clipboardFiles") == 1;
@@ -451,6 +458,19 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
                 obj.TryGetProperty("generation",out var value) && value.ValueKind==JsonValueKind.Number &&
                 value.TryGetInt32(out int generation) && generation>=0)
                 rtc.RestartDesktop(generation);
+            return;
+        }
+        if (type=="known-route")
+        {
+            if (link.KnownBridge && obj.TryGetProperty("packet",out var value))
+            {
+                try
+                {
+                    if (value.Deserialize<KnownRoutePacket>(Json) is { } packet && packet.IsValid())
+                        KnownRouteReceived?.Invoke(link,packet);
+                }
+                catch (JsonException) { /* Optional bridge traffic must not interrupt the file connection. */ }
+            }
             return;
         }
         if (type=="known-device")
@@ -524,7 +544,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
                 size < 0 || size > Limit(kind) || kind != "file" && size == 0)
             { TrySend(link,new {type="skip",id}); return; }
             string? binding = IsBoundClipboard(kind) ? Value(obj,"binding") : null;
-            if ((IsLargeClipboard(kind) && size <= ConfirmationBytes) ||
+            if ((kind=="clipboard-text" && size <= ConfirmationBytes) ||
                 (IsBoundClipboard(kind) && !CanTransferClipboard(link,kind,binding,false)))
             { TrySend(link,new {type="skip",id}); return; }
             incoming.TryGetValue(id,out var old);
