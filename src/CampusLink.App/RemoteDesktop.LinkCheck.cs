@@ -7,7 +7,7 @@ internal sealed partial class RemoteDesktop
     private sealed record LinkCheck(Peer Peer,Guid Id,DesktopLinkMonitor Monitor);
     private LinkCheck? linkCheck;
 
-    internal async Task<DesktopLinkQuality?> CheckLinkAsync(Peer peer,CancellationToken token)
+    internal async Task<DesktopLinkQuality?> CheckLinkAsync(Peer peer,CancellationToken token,Action<DesktopLinkQuality> report)
     {
         var wire=peer.Wire;
         if (disposed || !wire.SupportsLinkCheck || wire.Closed.IsCancellationRequested) return null;
@@ -23,6 +23,7 @@ internal sealed partial class RemoteDesktop
                 if (disposed || linkCheck!=check) return null;
                 int queued=wire.BufferedBytes;
                 check.Monitor.Tick(queued);
+                report(check.Monitor.Snapshot());
                 if (sample<5 && queued<384*1024)
                 {
                     int length=check.Monitor.StartProbe(request,requestQueue:true);

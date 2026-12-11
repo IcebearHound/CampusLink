@@ -54,10 +54,13 @@ internal static class StreamingDesktopProbe
             Check(grants.StreamGrants.Count==0,"Native view-only trust automatically granted streaming control");
             grants.TrustStream(new("device","设备"));
             grants=new(root.FullName);
-            Check(grants.StreamGrants.Count==1 && !grants.StreamGrants[0].Clipboard && grants.Grants.Single().Control==false,
+            Check(grants.StreamGrants.Count==1 && grants.StreamGrants[0].Clipboard is null && grants.Grants.Single().Control==false,
                 "An older streaming grant should not automatically acquire clipboard permission");
+            grants.TrustStream(new("device","设备",Clipboard:false));
+            Check(new DesktopTrustedDevices(root.FullName).StreamGrants.Single().Clipboard==false,
+                "An explicit clipboard opt-out must stay distinct from an unanswered grant.");
             grants.TrustStream(new("device","设备",Clipboard:true));
-            Check(new DesktopTrustedDevices(root.FullName).StreamGrants.Single().Clipboard,"Streaming clipboard permission did not persist");
+            Check(new DesktopTrustedDevices(root.FullName).StreamGrants.Single().Clipboard==true,"Streaming clipboard permission did not persist");
             grants.RevokeStream("device");
             Check(grants.StreamGrants.Count==0 && grants.Find("device") is not null,"Revoking streaming also removed native trust");
 
@@ -70,7 +73,9 @@ internal static class StreamingDesktopProbe
             await Task.WhenAll(localFiles.AttachAsync(local,token),peerFiles.AttachAsync(peer,token));
             var notice=new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
             using var remote=new RemoteDesktop(main,message=>notice.TrySetResult(message),grants);
-            var tracked=remote.Track(localFiles.Desktop,"流式测试电脑")!;
+            var tracked=remote.Track(localFiles.Desktop,"流式测试电脑",localFiles.Clipboard)!;
+            var clipboardTransitions=new System.Collections.Generic.List<bool>();
+            remote.ClipboardSessionChanged+=(_,active)=>clipboardTransitions.Add(active);
             var wire=peerFiles.Desktop!;
             Check(BrowserWorkspace.StreamingBlocker(localFiles,tracked) is null && tracked.Wire.SupportsStreamingClipboard,
                 "The peer did not negotiate the new capability on the existing link.");
@@ -125,6 +130,20 @@ internal static class StreamingDesktopProbe
             Check((await notice.Task.WaitAsync(token)).Contains("对方拒绝了请求",StringComparison.Ordinal),
                 "A declined streaming request must not be shown as an unsupported peer.");
             Check(remote.LastReport is null,"A canceled or declined streaming request must not create a session report.");
+            Check(clipboardTransitions.Count==0,"Canceling or declining a request started sharing the clipboard.");
+
+            remote.Request(tracked,streaming:true);
+            Check(await inbox.MoveNextAsync() &&
+                DesktopProtocol.TryRead(inbox.Current,out var approved,out id) && approved==DesktopMessage.StreamRequest,
+                "The controller could not send the clipboard-enabled request.");
+            DesktopProtocol.Send(wire,DesktopMessage.RequestReceived,id,[1]);
+            DesktopProtocol.Send(wire,DesktopMessage.Features,id,[1 | 1<<5]); // Clipboard and pause support.
+            DesktopProtocol.Send(wire,DesktopMessage.StreamReady,id,[0]);
+            // This fixture has no workbench to launch Moonlight. The binding must start at readiness and be removed on launch failure.
+            Check(await inbox.MoveNextAsync() &&
+                DesktopProtocol.TryRead(inbox.Current,out var failed,out var failedId) && failed==DesktopMessage.End && failedId==id &&
+                clipboardTransitions.SequenceEqual(new[] { true,false }) && localFiles.Clipboard?.Active==false,
+                "Clipboard sync should start with the authorized session and end if the viewer fails to launch.");
 
             remote.Request(tracked);
             Check(await inbox.MoveNextAsync() &&

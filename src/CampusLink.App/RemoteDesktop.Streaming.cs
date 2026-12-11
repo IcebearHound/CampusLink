@@ -65,27 +65,37 @@ internal sealed partial class RemoteDesktop
         var s=session=new(peer,id,Phase.Approval,clock.GetTimestamp(),Mode.Streaming) {VerifiedKey=key};
         TrySend(peer,id,DesktopMessage.RequestReceived);
         _=Watch(s);
+        bool supportsClipboard=CanShareStreamingClipboard(peer);
+        StreamGrant? grant=null;
         try
         {
-            if (Trusted?.FindStream(key) is { } grant)
-            { _=StartStreamHost(s,remember:false,grant.Clipboard); return; }
+            grant=Trusted?.FindStream(key);
+            if (grant is not null && (grant.Clipboard.HasValue || !supportsClipboard))
+            { _=StartStreamHost(s,remember:false,grant.Clipboard==true); return; }
         }
         catch (IOException ex) { notify(ex.Message); }
         var prompt=requests.Create("远程桌面请求",out var panel,448);
         s.Window=prompt;
-        Caption(panel,"「"+peer.Name+"」请求观看屏幕并操作鼠标和键盘。只允许你认识的设备。仅观看请改用备用远程桌面。");
-        if (peer.Wire.SupportsRemoteAppWindows) Caption(panel,"对方也可从共享屏幕中选取应用窗口单独查看。");
-        var clipboard=new CheckBox { Content=peer.Clipboard?.SupportsFiles==true ? "同步剪贴板（文件需确认接收）" : "同步新复制的文本和图片",IsChecked=true,Margin=new(0,8,0,0),
-            Visibility=peer.Wire.SupportsStreamingClipboard && peer.Clipboard is not null ? Visibility.Visible : Visibility.Collapsed };
+        Caption(panel,grant is null
+            ? "「"+peer.Name+"」请求观看屏幕并操作鼠标和键盘。只允许你认识的设备。仅观看请改用备用远程桌面。"
+            : "「"+peer.Name+"」已获远程控制信任。请确认是否也同步剪贴板，此选择会用于以后的连接。");
+        if (grant is null && peer.Wire.SupportsRemoteAppWindows)
+            Caption(panel,"对方也可从共享屏幕中选取应用窗口单独查看。");
+        var clipboard=new CheckBox { Content=peer.Clipboard?.SupportsFiles==true ? "同步剪贴板（文件需确认接收）" : "同步新复制的文本和图片",
+            IsChecked=true,Margin=new(0,8,0,0),
+            Visibility=supportsClipboard ? Visibility.Visible : Visibility.Collapsed };
         panel.Children.Add(clipboard);
-        var remember=new CheckBox {Content="信任此设备：免确认远程桌面和查看主屏应用",Margin=new(0,8,0,0),IsEnabled=Trusted is not null};
+        var remember=new CheckBox {Content="信任此设备：免确认远程桌面和查看主屏应用",Margin=new(0,8,0,0),
+            IsEnabled=Trusted is not null,Visibility=grant is null ? Visibility.Visible : Visibility.Collapsed };
         panel.Children.Add(remember);
         var actions=Buttons(panel);
         ActionButton(actions,"拒绝",()=>End(s,decline:true));
-        ActionButton(actions,"允许控制",()=>_ = StartStreamHost(s,remember.IsChecked==true,clipboard.IsChecked==true),primary:true);
+        ActionButton(actions,"允许控制",()=>_ = StartStreamHost(s,grant is not null || remember.IsChecked==true,clipboard.IsChecked==true),primary:true);
         prompt.Closed+=(_,_)=> { if (session==s && s.Window==prompt) End(s,decline:true,close:false); };
         requests.Show(prompt);
     }
+
+    private static bool CanShareStreamingClipboard(Peer peer) => peer.Wire.SupportsStreamingClipboard && peer.Clipboard is not null;
 
     private async Task StartStreamHost(Session s,bool remember,bool clipboard)
     {
@@ -95,7 +105,8 @@ internal sealed partial class RemoteDesktop
         s.LaunchingStream=true;
         s.RequestReceived=true;
         Interlocked.Exchange(ref s.LastHeard,clock.GetTimestamp());
-        s.Clipboard=clipboard && s.Peer.Wire.SupportsStreamingClipboard && s.Peer.Clipboard is not null;
+        bool supportsClipboard=CanShareStreamingClipboard(s.Peer);
+        s.Clipboard=supportsClipboard && clipboard;
         if (!ShowSharingStatus(s,null,s.Clipboard,"正在共享屏幕 · 远程桌面")) return;
         if (!Send(s,DesktopMessage.RequestReceived,[1])) return;
         var token=s.Life.Token;
@@ -109,7 +120,7 @@ internal sealed partial class RemoteDesktop
             if (session!=s) return;
             if (count>1) throw new IOException("此设备的串流配置有多个客户端，请改用备用远程桌面。");
             if (remember)
-                try { Trusted?.TrustStream(new(key,s.Peer.Name,s.Clipboard)); }
+                try { Trusted?.TrustStream(new(key,s.Peer.Name,supportsClipboard ? clipboard : null)); }
                 catch (IOException ex) { notify(ex.Message); }
             s.AwaitingPin=count==0;
             s.Phase=Phase.Hosting;
@@ -196,8 +207,8 @@ internal sealed partial class RemoteDesktop
             s.FeaturesReceived=true;
             s.PeerReportsQueue=(body.Span[0]&DesktopLinkMonitor.QueueFeature)!=0;
             s.PeerSupportsClipboardPause=(body.Span[0]&ClipboardPauseFeature)!=0;
-            s.Clipboard=s.Peer.Wire.SupportsStreamingClipboard && s.PeerSupportsClipboardPause &&
-                 (body.Span[0]&ClipboardFeature)!=0 && s.Peer.Clipboard is not null;
+            s.Clipboard=CanShareStreamingClipboard(s.Peer) && s.PeerSupportsClipboardPause &&
+                (body.Span[0]&ClipboardFeature)!=0;
         }
         else if (kind==DesktopMessage.StreamSourceSize && s.StreamPeerApproved &&
             (s.Phase==Phase.Requesting || s.Phase==Phase.Viewing && s.AwaitingPin) &&
@@ -209,7 +220,9 @@ internal sealed partial class RemoteDesktop
             if (s.Phase==Phase.Viewing && body.Span[0]!=0) return;
             s.Phase=Phase.Viewing;
             Interlocked.Exchange(ref s.LastHeard,clock.GetTimestamp());
-            _=LaunchStreamClient(s,body.Span[0]==1);
+            bool pairing=body.Span[0]==1;
+            if (!pairing && s.Clipboard) SetClipboardSession(s,true);
+            _=LaunchStreamClient(s,pairing);
         }
         else if (kind==DesktopMessage.StreamPin && s.Phase==Phase.Hosting && s.AwaitingPin &&
             s.StreamPairConfirmation is null && ManagedDesktopHost.DecodePin(body.Span) is { } pin)
@@ -400,8 +413,6 @@ internal sealed partial class RemoteDesktop
             if (request is { IsActive:true,WindowState:not WindowState.Minimized }) viewer.ActivateStream();
             s.Window=s.Viewer=null;
             request?.Close();
-            if (viewState is null && s.Clipboard) SetClipboardSession(s,true);
-
             var exit=process.Process.WaitForExitAsync(token);
             using var timer=new PeriodicTimer(TimeSpan.FromSeconds(1));
             string? restartFailure=null;
@@ -432,6 +443,12 @@ internal sealed partial class RemoteDesktop
             catch (TimeoutException) { throw new IOException(restartFailure); }
             s.StreamProcess=null;
         }
+    }
+
+    internal void SetTrustedStreamClipboard(string key,bool enabled)
+    {
+        if (Trusted?.FindStream(key) is { } grant)
+            Trusted.TrustStream(grant with { Clipboard=enabled });
     }
 
     internal void RevokeStreamTrust(string key)

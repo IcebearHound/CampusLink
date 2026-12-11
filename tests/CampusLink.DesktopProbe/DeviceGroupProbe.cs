@@ -124,17 +124,42 @@ internal static partial class Program
                 !Elements<Glyph>(desktopOption).Any(icon=>icon.Kind=="monitor") ||
                 !Elements<Glyph>(appOption).Any(icon=>icon.Kind=="window") || advanced.IsExpanded)
                 throw new IOException("Remote connection must show two icon options with advanced settings collapsed.");
-            await Until(()=>Elements<TextBlock>(remote).Any(t=>t.Text.Contains("往返",StringComparison.Ordinal)),
-                "远程连接前实测链路延迟");
+            TextBlock Status(Window popup)=>Elements<TextBlock>(popup)
+                .Single(t=>AutomationProperties.GetName(t)=="网络检测状态");
+            ProgressBar Progress(Window popup)=>Elements<ProgressBar>(popup)
+                .Single(p=>AutomationProperties.GetName(p)=="网络检测进度");
+            await Until(()=>Progress(remote).IsVisible,"远程连接网络检测进度");
+            if (!desktopOption.IsEnabled || Status(remote).Text!="正在检测")
+                throw new IOException("Remote desktop must remain clickable while the network check is running.");
+            await Until(()=>Status(remote).Text.StartsWith("检测完成",StringComparison.Ordinal),
+                "远程连接前实测链路质量");
+            if (Progress(remote).IsVisible || !Elements<TextBlock>(remote).Any(t=>
+                AutomationProperties.GetName(t)=="往返延迟" && t.Text.EndsWith(" ms",StringComparison.Ordinal)) ||
+                !Elements<TextBlock>(remote).Any(t=>AutomationProperties.GetName(t)=="探测超时" &&
+                    t.Text.Contains('/',StringComparison.Ordinal)))
+                throw new IOException("Network check completion must retain latency and timeout information.");
             if (guest.Requests.Count!=0) throw new IOException("Network preflight started remote sharing consent.");
             advanced.IsExpanded=true;
             remote.UpdateLayout();
             if (!Elements<ComboBox>(remote).Any(t=>t.IsVisible && AutomationProperties.GetName(t)=="串流画质预设"))
                 throw new IOException("The quality presets were not inside advanced settings.");
-            Press(remote,"备用远程桌面");
+            if (FindButton(remote,"备用远程桌面") is null)
+                throw new IOException("The backup option was not inside advanced settings.");
+            Press(remote,"取消");
             await choose;
-            var request=await WaitWindow("远程协助请求",ct);
+
+            var chooseNow=host.Dispatcher.InvokeAsync(()=>PressIn(second,"远程连接：乙电脑"));
+            var immediate=await WaitWindow("远程连接",ct);
+            await Until(()=>Progress(immediate).IsVisible,"第二次网络检测开始");
+            var option=FindButton(immediate,"远程桌面")!;
+            bool streaming=Elements<TextBlock>(option).Any(t=>t.Text.StartsWith("观看和控制整个桌面",StringComparison.Ordinal));
+            Press(immediate,"远程桌面");
+            await chooseNow;
+            var request=await WaitWindow(streaming ? "远程桌面请求" : "远程协助请求",ct);
             if (!guest.Requests.Contains(request)) throw new IOException("组卡片的远程连接请求未送达指定设备。");
+            if (!Elements<CheckBox>(request).Any(box=>box.IsVisible && box.IsChecked==true &&
+                box.Content is "同步新复制的文本和图片" or "同步剪贴板（文件需确认接收）"))
+                throw new IOException("Desktop clipboard sync must be selected by default in the receiving device's consent prompt.");
             request.Close();
 
             var editDevice=host.Dispatcher.InvokeAsync(()=>PressIn(second,"设备设置：乙电脑"));

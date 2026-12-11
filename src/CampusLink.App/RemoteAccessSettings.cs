@@ -48,7 +48,7 @@ internal sealed class RemoteAccessSettings
         var permissions=new StackPanel {Margin=new(0,19,0,0)};
         body.Children.Add(permissions);
         permissions.Children.Add(MainWindow.CardHeading("远程桌面信任","check"));
-        Note(permissions,"在这里取消已保存的远程桌面授权。主屏幕仅观看的免确认设置在「设备」页。");
+        Note(permissions,"可取消已保存的远程桌面授权，或更改下次连接是否自动同步剪贴板。主屏幕免确认观看在「设备」页设置。");
         permissions.Children.Add(trusted);
         permissions.Children.Add(trustStatus);
         AddAdvanced(body,window);
@@ -165,14 +165,28 @@ internal sealed class RemoteAccessSettings
             {
                 var row=new DockPanel { Margin=new(0,6,0,0) };
                 var button=RevokeButton();
+                var clipboard=new CheckBox
+                {
+                    Content="同步剪贴板",IsChecked=grant.Clipboard==true,VerticalAlignment=VerticalAlignment.Center,
+                    ToolTip="下次连接时自动同步剪贴板；文件仍需确认接收"
+                };
                 AutomationProperties.SetName(button,"取消远程桌面信任 "+grant.Name);
+                AutomationProperties.SetName(clipboard,"自动同步剪贴板 "+grant.Name);
                 DockPanel.SetDock(button,Dock.Right);
+                DockPanel.SetDock(clipboard,Dock.Right);
                 row.Children.Add(button);
+                row.Children.Add(clipboard);
                 button.Click+=(_,_)=> {
                     try { desktop.RevokeStreamTrust(grant.Key); ShowTrust(); }
                     catch (IOException ex) { ShowTrustError(ex.Message); }
                 };
-                Note(row,grant.Name+" · 远程桌面（可操作"+(grant.Clipboard ? "、剪贴板同步" : "")+"）");
+                clipboard.Click+=(_,_)=>
+                {
+                    bool enabled=clipboard.IsChecked==true;
+                    try { desktop.SetTrustedStreamClipboard(grant.Key,enabled); trustStatus.Visibility=Visibility.Collapsed; }
+                    catch (IOException ex) { clipboard.IsChecked=!enabled; ShowTrustError(ex.Message); }
+                };
+                Note(row,grant.Name+" · 远程桌面（可操作）");
                 trusted.Children.Add(row);
             }
         }
