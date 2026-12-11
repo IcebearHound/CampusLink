@@ -320,7 +320,7 @@ internal sealed partial class RemoteDesktop : IDisposable
 
     private static void ShowLink(Session s,DesktopLinkQuality quality)
     {
-        if (s.Streaming) s.StreamViewer?.UpdateLink(quality);
+        if (s.Streaming) s.StreamViewer?.UpdateMonitor(quality,s.Metrics?.LiveStream);
         else s.Viewer?.UpdateLink(quality);
     }
 

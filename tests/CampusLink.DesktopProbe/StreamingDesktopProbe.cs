@@ -10,6 +10,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -238,53 +239,15 @@ internal static class StreamingDesktopProbe
             Check(stats=="1920 × 1080  ·  目标 120 FPS","The negotiated mode must not be labelled as measured FPS.");
             viewer.SetVideo(stats!);
             string status="串流中 · "+stats;
-            viewer.UpdateLink(new(3,80,6,0,4,0,0));
+            viewer.UpdateMonitor(new(3,80,6,0,4,0,0),null);
             var hud=Elements<DesktopHud>(viewer).Single();
-            var viewport=(Grid)viewer.Content;
-            var grip=Elements<System.Windows.Controls.Primitives.Thumb>(hud).Single();
-            await Dispatcher.Yield(DispatcherPriority.Loaded);
-            viewport.UpdateLayout();
-            var initial=hud.TranslatePoint(new Point(),viewport);
-            Drag(120,-140);
-            var moved=hud.TranslatePoint(new Point(),viewport);
-            Check(moved.X>initial.X+30 && moved.Y<initial.Y-30 && hud.Position is not null,
-                "Dragging the network HUD should change its in-video position.");
-            Drag(50_000,-50_000);
-            Check(hud.Position==new Point(1,0) && hud.TranslatePoint(new Point(hud.ActualWidth,0),viewport).X<=viewport.ActualWidth,
-                "The HUD can be dragged beyond the video bounds.");
-            Press("重置 HUD 位置");
-            viewport.UpdateLayout();
-            Check(hud.Position is null && hud.TranslatePoint(new Point(),viewport)==initial,
-                "Reset did not return the HUD to its original corner.");
-            Drag(120,-140);
-            var movedPosition=hud.Position;
-            void MeasurePerformance()
-            {
-                viewer.SetPerformance(new StreamPerformance(24_500,117,1920,1080));
-                viewport.UpdateLayout();
-                if (preview is null) return;
-                var image=new RenderTargetBitmap((int)Math.Ceiling(viewer.ActualWidth),(int)Math.Ceiling(viewer.ActualHeight),
-                    96,96,PixelFormats.Pbgra32);
-                image.Render(viewer);
-                var png=new PngBitmapEncoder();
-                png.Frames.Add(BitmapFrame.Create(image));
-                using var file=File.Create(Path.ChangeExtension(preview,"moved.png"));
-                png.Save(file);
-            }
-
-            void Drag(double x,double y)
-            {
-                grip.RaiseEvent(new System.Windows.Controls.Primitives.DragDeltaEventArgs(x,y)
-                    { RoutedEvent=System.Windows.Controls.Primitives.Thumb.DragDeltaEvent });
-                viewport.UpdateLayout();
-            }
             Press("文件传输");
             Check(transferOwner==viewer,"The stream HUD did not open file transfer on its own monitor.");
             Check(Elements<TextBlock>(hud).Any(text=>text.Text==status) &&
                 Elements<StackPanel>(hud).Any(panel=>panel.ToolTip is TextBlock tip && tip.Text.Contains("CampusLink 控制通道")),
                 "The stream HUD does not display the shared stats and identify the measured channel.");
-            MeasurePerformance();
-            status="1920 × 1080 · 主机 117 FPS · 24.5 Mbps";
+            viewer.SetPerformance(new StreamPerformance(24_500,117,1920,1080));
+            status="117 FPS  ·  24.50 Mbps";
             Check(Elements<TextBlock>(hud).Any(text=>text.Text==status),
                 "The HUD must display measured host FPS and bitrate without Moonlight's stats overlay.");
             viewer.SetStreamHealth(true);
@@ -349,6 +312,44 @@ internal static class StreamingDesktopProbe
             Check(forwardShortcuts,"The HUD shortcut switch must save on again.");
             hud.Menu.IsOpen=false;
             Press("显示监控数据");
+            viewer.UpdateMonitor(new(3,80,6,1,4,2048,8192),new(8300,48,1920,1080));
+            Check(VisibleText("48 FPS  ·  8.30 Mbps") && VisibleText("80 ms") && !VisibleText("抖动"),
+                "The compact HUD must show the live send rate, bandwidth and round-trip delay.");
+            Press("切换为详细 HUD");
+            viewer.UpdateLayout();
+            Check(VisibleText("发送帧率") && VisibleText("48 FPS") && VisibleText("抖动") && VisibleText("1/4") &&
+                VisibleText("2 / 8 KiB") && hud.ActualWidth<=310 && hud.ActualHeight<=110,
+                "Detailed metrics must fit in a small HUD and distinguish the stream from control measurements.");
+            var drag=Elements<Thumb>(hud).Single(thumb=>AutomationProperties.GetName(thumb)=="拖动网络状态 HUD");
+            var viewport=(FrameworkElement)viewer.Content;
+            Point origin=hud.TranslatePoint(new Point(),viewport);
+            drag.RaiseEvent(new DragDeltaEventArgs(95,-62) { RoutedEvent=Thumb.DragDeltaEvent });
+            var moved=hud.TranslatePoint(new Point(),viewport);
+            Check(Math.Abs(moved.X-origin.X-95)<1 && Math.Abs(moved.Y-origin.Y+62)<1,
+                "Dragging the HUD grip must move only the HUD inside the stream viewport.");
+            var movedState=hud.State;
+            if (preview is not null)
+            {
+                var capture=new RenderTargetBitmap((int)Math.Ceiling(hud.ActualWidth),(int)Math.Ceiling(hud.ActualHeight),96,96,PixelFormats.Pbgra32);
+                var rect=new DrawingVisual();
+                using (var drawing=rect.RenderOpen())
+                {
+                    var brush=new VisualBrush(hud);
+                    drawing.DrawRectangle(brush,null,new System.Windows.Rect(new Point(),hud.RenderSize));
+                }
+                capture.Render(rect);
+                var png=new PngBitmapEncoder();
+                png.Frames.Add(BitmapFrame.Create(capture));
+                using var file=File.Create(Path.ChangeExtension(preview,".detail.png"));
+                png.Save(file);
+            }
+            drag.RaiseEvent(new DragDeltaEventArgs(10_000,-10_000) { RoutedEvent=Thumb.DragDeltaEvent });
+            Check(hud.State.Position==new Point(1,0) &&
+                hud.TranslatePoint(new Point(hud.ActualWidth,0),viewport).X<=viewport.ActualWidth,
+                "The HUD grip must clamp to the viewport edges.");
+            Press("重置 HUD 位置");
+            Check(hud.State.Position==new Point(0,1),"Reset must return the HUD to the lower-left corner.");
+            hud.State=movedState;
             Check(GetWindowRect(hwnd,out var original),"Could not query the native stream bounds.");
             var screen=System.Windows.Forms.Screen.FromHandle(hwnd).Bounds;
             _=ShowWindow(hwnd,3); // SW_MAXIMIZE
@@ -366,7 +367,7 @@ internal static class StreamingDesktopProbe
             Press("隐藏监控数据");
             buttons[0].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             var minimizedView=viewer.CaptureView();
-            Check(IsIconic(hwnd) && minimizedView is { Fullscreen:true, Minimized:true, MonitorVisible:false },
+            Check(IsIconic(hwnd) && minimizedView is { Fullscreen:true, Minimized:true, Hud.Visible:false },
                 "A stream restarted for new shortcut settings must remember when fullscreen was minimized.");
             viewer.ActivateStream();
             await WaitForOverlayAsync();
@@ -392,8 +393,8 @@ internal static class StreamingDesktopProbe
             Check(stopped,"Confirming close must end the CampusLink session.");
             var state=viewer.CaptureView();
             stopped=false;
-            Check(state.Fullscreen && state.Placement.Length>0 && viewer.RequestStreamClose(),
-                "A tier change must save the viewer layout and request a graceful close of the actual stream.");
+            Check(state.Fullscreen && state.Placement.Length>0 && state.Hud==movedState && viewer.RequestStreamClose(),
+                "A tier change must save the viewer and HUD layout and request a graceful close of the actual stream.");
             viewer.Dismiss();
             await fixture.Process.WaitForExitAsync(token);
             Check(!stopped,"Dismissing the viewer during a tier change must keep the CampusLink session alive.");
@@ -404,8 +405,9 @@ internal static class StreamingDesktopProbe
                 ()=>false,_=>true,priorView:minimizedView);
             try
             {
-                Check(replacementViewer.CaptureView() is { Fullscreen:true, Minimized:true, MonitorVisible:false } restoredView && restoredView.HudPosition==movedPosition,
-                    "Replacing the video window must retain fullscreen, minimized state and the folded HUD.");
+                Check(replacementViewer.CaptureView() is { Fullscreen:true, Minimized:true, Hud.Visible:false } restoredView &&
+                    restoredView.Hud==movedState with { Visible=false },
+                    "Replacing the video window must retain fullscreen, minimized state, and HUD mode and location.");
                 replacementViewer.ActivateStream();
                 Check(replacementViewer.CaptureView() is { Fullscreen:true, Minimized:false } &&
                     GetWindowRect(replacementHwnd,out var resumedReplacement) && resumedReplacement==full,
@@ -415,6 +417,7 @@ internal static class StreamingDesktopProbe
 
             void Press(string name) => hud.Menu.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,name))
                 .RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            bool VisibleText(string text) => Elements<TextBlock>(hud).Any(label=>label.IsVisible && label.Text==text);
 
             async Task ConfirmCloseAsync(bool confirm)
             {

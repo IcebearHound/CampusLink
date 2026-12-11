@@ -124,8 +124,10 @@ internal static partial class Program
         stream.UpdateStream(sample.Value);
         clock.Step(1000);
         stream.Sample(default);
+        if (stream.LiveStream!=sample) throw new IOException("The HUD lost a fresh stream sample.");
         clock.Step(3500);
         stream.Sample(default); // e.g. Moonlight is switching to a new FPS tier.
+        if (stream.LiveStream is not null) throw new IOException("The HUD must clear stale stream values.");
         stream.UpdateStream(sample.Value with { Kbps=4000, Fps=31.5 });
         clock.Step(1000);
         var result=stream.Finish("fixture",RemoteDesktop.Mode.Streaming,true,"done",default);

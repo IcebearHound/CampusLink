@@ -145,10 +145,11 @@ internal static partial class Program
         if (Elements<TextBlock>(root).Any(x=>x.Text.Contains("IPv6",StringComparison.Ordinal) || x.Text.Contains("键鼠协助",StringComparison.Ordinal)))
             throw new IOException("The HUD should keep network details within the icon.");
         Press("隐藏监控数据");
-        if (signal.Parent is not UIElement { Visibility:Visibility.Collapsed } || more.Visibility!=Visibility.Visible)
+        var hud=Elements<DesktopHud>(root).Single();
+        if (hud.State.Visible || more.Visibility!=Visibility.Visible)
             throw new IOException("Hiding monitoring must leave the HUD settings available.");
         Press("显示监控数据");
-        if (signal.Parent is not UIElement { Visibility:Visibility.Visible })
+        if (!hud.State.Visible)
             throw new IOException("The HUD monitoring could not be restored.");
         if (Action("结束会话").Visibility!=Visibility.Visible || Action("全屏").Visibility!=Visibility.Visible)
             throw new IOException("Active session commands are missing from the HUD menu.");

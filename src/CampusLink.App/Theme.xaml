@@ -13,6 +13,15 @@
  <Style TargetType="TextBlock" x:Key="Heading" BasedOn="{StaticResource {x:Type TextBlock}}">
   <Setter Property="FontSize" Value="19"/><Setter Property="FontWeight" Value="SemiBold"/>
  </Style>
+ <Style x:Key="DesktopHudGrip" TargetType="Thumb">
+  <Setter Property="Template">
+   <Setter.Value><ControlTemplate TargetType="Thumb">
+    <Border Background="Transparent" CornerRadius="5" Margin="2">
+     <ui:Glyph Kind="grip" Width="15" Height="15" Foreground="#B6C5D9"/>
+    </Border>
+   </ControlTemplate></Setter.Value>
+  </Setter>
+ </Style>
  <Style TargetType="Border" x:Key="Card">
   <Setter Property="Background" Value="{DynamicResource Panel}"/><Setter Property="BorderBrush" Value="{DynamicResource Line}"/>
   <Setter Property="BorderThickness" Value="1"/><Setter Property="CornerRadius" Value="16"/><Setter Property="Padding" Value="20"/>

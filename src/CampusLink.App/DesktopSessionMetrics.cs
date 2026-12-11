@@ -54,6 +54,14 @@ internal sealed class DesktopSessionMetrics(TimeProvider clock, bool streaming)
         }
     }
 
+    internal StreamPerformance? LiveStream
+    {
+        get
+        {
+            lock (gate) return finished ? null : FreshStream(clock.GetElapsedTime(start).TotalSeconds);
+        }
+    }
+
     internal void Sample(DesktopLinkQuality link)
     {
         lock (gate)
@@ -95,7 +103,7 @@ internal sealed class DesktopSessionMetrics(TimeProvider clock, bool streaming)
         double? fps = null, mbps = null;
         if (streaming)
         {
-            if (stream is { } sample && now - streamAt <= StreamSampleLifetime)
+            if (FreshStream(now) is { } sample)
             {
                 var covered = Math.Min(observed, now - Math.Max(last, streamAt - 1));
                 if (covered > 0)
@@ -127,6 +135,8 @@ internal sealed class DesktopSessionMetrics(TimeProvider clock, bool streaming)
         }
         last = now;
     }
+
+    private StreamPerformance? FreshStream(double now) => now-streamAt<=StreamSampleLifetime ? stream : null;
 
     private static double? Divide(double value, double seconds) => seconds > 0 ? value / seconds : null;
 }

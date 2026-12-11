@@ -407,7 +407,7 @@ internal sealed partial class RemoteDesktop
             s.StreamViewer=viewer;
             viewer.SetDesktopState(s.DesktopPaused,s.StreamInputBlocked);
             viewer.SetStreamHealth(streamPoor);
-            BeginMetrics(s);
+            viewer.SetPerformance(BeginMetrics(s).LiveStream);
             if (s.StreamVideo is { } video) viewer.SetVideo(video);
             var request=s.Viewer;
             if (request is { IsActive:true,WindowState:not WindowState.Minimized }) viewer.ActivateStream();

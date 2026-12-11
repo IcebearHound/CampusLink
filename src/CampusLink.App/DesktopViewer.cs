@@ -18,7 +18,7 @@ internal sealed class DesktopViewer : Window
     private readonly Image image = new() { Stretch = Stretch.Uniform, SnapsToDevicePixels = true };
     private readonly Canvas pointerLayer = new() { ClipToBounds = true };
     private static readonly Geometry CursorShape = Geometry.Parse("M1,1 L1,19 L6,14 L10,22 L14,20 L10,12 L17,12 Z");
-    private readonly MenuItem full, close, textAction, fileAction, clipboardAction, monitorAction;
+    private readonly MenuItem full, close, textAction, fileAction, clipboardAction;
     private readonly MenuItem? transferAction;
     private readonly MenuItem? appAction;
     private readonly DesktopHud hud=new();
@@ -120,9 +120,8 @@ internal sealed class DesktopViewer : Window
         full = hud.Action("全屏","maximize",ToggleFullscreen,initiallyVisible:false);
         full.InputGestureText="F11";
         hud.Action("最小化","minimize",()=>WindowState=WindowState.Minimized);
-        monitorAction=hud.AddMonitorAction(initiallyVisible:false);
+        hud.AddMonitorActions();
         if (openApps is not null) appAction=hud.Action("打开远程应用…","window",openApps,initiallyVisible:false);
-        hud.AddPositionAction();
         hud.Menu.Items.Add(new Separator());
         close=hud.Action("取消请求","close",stop);
 
@@ -228,7 +227,11 @@ internal sealed class DesktopViewer : Window
                 Margin=new(14),HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center };
             viewport.Children.Add(appCover);
         }
-        else viewport.Children.Add(hud);
+        else
+        {
+            viewport.Children.Add(hud);
+            hud.Attach(viewport);
+        }
         resumeInput.SetResourceReference(StyleProperty,"Primary");
         resumeInput.Click+=(_,_) =>
         {
@@ -522,7 +525,7 @@ internal sealed class DesktopViewer : Window
             Left=Math.Max(workArea.Left,Math.Min(centerX-Width/2,workArea.Right-Width));
             Top=Math.Max(workArea.Top,Math.Min(centerY-Height/2,workArea.Bottom-Height));
         }
-        stage.Visibility=full.Visibility=monitorAction.Visibility=Visibility.Visible;
+        stage.Visibility=full.Visibility=Visibility.Visible;
         UpdateInputResume();
         hud.ShowSignal();
         fileAction.Visibility=workspaceAvailable ? Visibility.Visible : Visibility.Collapsed;

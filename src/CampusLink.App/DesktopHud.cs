@@ -7,52 +7,73 @@ namespace CampusLink.App;
 
 internal sealed class DesktopHud : Border
 {
+    internal readonly record struct ViewState(bool Visible,bool Detailed,Point Position);
+
     private readonly TextBlock stats=new()
     {
         Foreground=Brushes.WhiteSmoke,FontSize=12,FontWeight=FontWeights.SemiBold,
-        VerticalAlignment=VerticalAlignment.Center,Margin=new(7,0,7,0),TextTrimming=TextTrimming.CharacterEllipsis
+        VerticalAlignment=VerticalAlignment.Center,Margin=new(7,0,5,0),TextTrimming=TextTrimming.CharacterEllipsis
     };
-    private readonly DockPanel monitor=new();
+    private readonly TextBlock compactLatency=MetricText(11);
+    private readonly StackPanel monitor=new();
+    private readonly UniformGrid detailGrid=new() { Columns=3,Margin=new(8,1,8,7),Visibility=Visibility.Collapsed };
     private readonly TextBlock details=new() { LineHeight=19 };
     private readonly StackPanel signal=new()
     {
         Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Center,
-        Background=Brushes.Transparent,Margin=new(8,0,1,0),Visibility=Visibility.Collapsed
+        Background=Brushes.Transparent,Margin=new(0,0,1,0),Visibility=Visibility.Collapsed
     };
-    private const double Inset=12;
     private readonly Border[] bars=new Border[4];
-    private readonly Thumb grip=new() { Width=27,Cursor=Cursors.SizeAll,ToolTip="拖动 HUD" };
+    private readonly TextBlock fps, bandwidth, latency, jitter, timeouts, queue;
+    private readonly Thumb grip=new() { Width=23,Height=30,Visibility=Visibility.Collapsed,Cursor=Cursors.SizeAll,
+        ToolTip="拖动网络状态 HUD" };
     private readonly TranslateTransform offset=new();
-    private FrameworkElement? host;
-    private Point? position;
-    internal bool IsDragging => grip.IsDragging;
-    internal Point? Position
-    {
-        get=>position;
-        set { position=value; Place(); }
-    }
+    private readonly bool streaming;
+    private StreamPerformance? performance;
+    private MenuItem? monitorAction, detailAction, resetAction;
+    private FrameworkElement? viewport;
+    private string description="";
+    private bool expanded, ready, streamPoor;
+    private Point position=new(0,1);
+    private const double Edge=10;
     private static readonly Brush[] colors=
         [Brush(0xA4,0xB1,0xC3),Brush(0xFB,0x71,0x85),Brush(0xFB,0x92,0x3C),Brush(0xFA,0xCC,0x15),Brush(0x4A,0xDE,0x80)];
+    private static readonly Brush Subtle=Brush(182,197,217);
     internal readonly Button More=new()
     {
         Content="⋯",FontSize=20,FontWeight=FontWeights.SemiBold,Foreground=Brushes.WhiteSmoke,
-        Background=Brushes.Transparent,BorderBrush=Brushes.Transparent,Width=36,Padding=new(0)
+        Background=Brushes.Transparent,BorderBrush=Brushes.Transparent,Width=32,Height=30,MinHeight=0,Padding=new(0)
     };
     internal ContextMenu Menu { get; }=new();
-    internal bool MonitorVisible
-    {
-        get=>monitor.Visibility==Visibility.Visible;
-        set=>monitor.Visibility=value ? Visibility.Visible : Visibility.Collapsed;
-    }
+    internal bool Dragging => grip.IsDragging;
     internal string Text
     {
-        set { stats.Text=value; stats.ToolTip=value; }
+        set
+        {
+            if (description==value) return;
+            description=value;
+            RenderSummary();
+        }
+    }
+    internal ViewState State
+    {
+        get=>new(monitor.Visibility==Visibility.Visible,expanded,position);
+        set
+        {
+            expanded=value.Detailed;
+            position=value.Position;
+            monitor.Visibility=value.Visible ? Visibility.Visible : Visibility.Collapsed;
+            RefreshMode();
+        }
     }
 
-    internal DesktopHud()
+    internal DesktopHud(bool streaming=false)
     {
+        this.streaming=streaming;
         AutomationProperties.SetName(stats,"远程桌面监控");
         AttachMenu(this,More,Menu,"远程桌面设置",PlacementMode.Top);
+        AutomationProperties.SetName(grip,"拖动网络状态 HUD");
+        grip.SetResourceReference(StyleProperty,"DesktopHudGrip");
         for (int i=0;i<bars.Length;i++)
         {
             bars[i]=new Border { Width=3,Height=4+i*3,Margin=new(0,0,2,0),
@@ -60,81 +81,38 @@ internal sealed class DesktopHud : Border
             signal.Children.Add(bars[i]);
         }
         signal.ToolTip=details;
+        var header=new DockPanel { LastChildFill=true, MinHeight=30 };
         DockPanel.SetDock(signal,Dock.Left);
-        monitor.Children.Add(signal);
-        monitor.Children.Add(stats);
+        DockPanel.SetDock(compactLatency,Dock.Right);
+        compactLatency.Foreground=Subtle;
+        compactLatency.VerticalAlignment=VerticalAlignment.Center;
+        compactLatency.Margin=new(0,0,3,0);
+        header.Children.Add(signal);
+        header.Children.Add(compactLatency);
+        header.Children.Add(stats);
+        monitor.Children.Add(header);
+        fps=Metric("发送帧率",streaming);
+        bandwidth=Metric("串流带宽",streaming);
+        latency=Metric("往返延迟");
+        jitter=Metric("抖动");
+        timeouts=Metric("探测超时");
+        queue=Metric("排队 · 本机 / 对方");
+        monitor.Children.Add(detailGrid);
         DockPanel.SetDock(More,Dock.Right);
-        var surface=new FrameworkElementFactory(typeof(Border));
-        surface.SetValue(Border.BackgroundProperty,Brushes.Transparent);
-        var handle=new FrameworkElementFactory(typeof(Glyph));
-        handle.SetValue(Glyph.KindProperty,"grip");
-        handle.SetValue(WidthProperty,17d);
-        handle.SetValue(HeightProperty,17d);
-        handle.SetValue(HorizontalAlignmentProperty,HorizontalAlignment.Center);
-        handle.SetValue(VerticalAlignmentProperty,VerticalAlignment.Center);
-        handle.SetValue(Control.ForegroundProperty,Brush(164,177,195));
-        surface.AppendChild(handle);
-        grip.Template=new ControlTemplate(typeof(Thumb)) { VisualTree=surface };
-        AutomationProperties.SetName(grip,"拖动 HUD");
-        grip.DragDelta+=(_,e)=>DragBy(e.HorizontalChange,e.VerticalChange);
+        DockPanel.SetDock(grip,Dock.Left);
+        grip.VerticalAlignment=VerticalAlignment.Top;
+        More.VerticalAlignment=VerticalAlignment.Top;
         Child=new DockPanel { Children={More,grip,monitor} };
-        Loaded+=(_,_) =>
-        {
-            if (host is not null) return;
-            host=Parent as FrameworkElement;
-            if (host is not null) host.SizeChanged+=LayoutChanged;
-            Place();
-        };
-        Unloaded+=(_,_) =>
-        {
-            if (host is not null) host.SizeChanged-=LayoutChanged;
-            host=null;
-        };
-        SizeChanged+=LayoutChanged;
-
-        Background=Brush(18,25,38,230);
-        CornerRadius=new(9);
-        Margin=new(Inset);
-        RenderTransform=offset;
+        Background=Brush(18,25,38,198);
+        BorderBrush=Brush(226,237,255,36);
+        BorderThickness=new(1);
+        CornerRadius=new(8);
+        Margin=new(Edge);
         HorizontalAlignment=HorizontalAlignment.Left;
         VerticalAlignment=VerticalAlignment.Bottom;
+        RenderTransform=offset;
+        ClipToBounds=true;
         UpdateLink(default);
-    }
-
-    internal void AddPositionAction()
-    {
-        var reset=Action("重置 HUD 位置","refresh",()=>Position=null);
-        Menu.Opened+=(_,_)=>reset.IsEnabled=Position is not null;
-    }
-
-    private void LayoutChanged(object sender,SizeChangedEventArgs e) => Place();
-
-    private (double X,double Y) Travel(FrameworkElement parent) =>
-        (Math.Max(0,parent.ActualWidth-ActualWidth-2*Inset),Math.Max(0,parent.ActualHeight-ActualHeight-2*Inset));
-
-    private void DragBy(double dx,double dy)
-    {
-        if (Parent is not FrameworkElement parent || parent.ActualWidth<=0 || parent.ActualHeight<=0) return;
-        var p=TranslatePoint(new Point(),parent);
-        var (x,y)=Travel(parent);
-        Position=new(x>0 ? Math.Clamp((p.X+dx-Inset)/x,0,1) : 0,
-            y>0 ? Math.Clamp((p.Y+dy-Inset)/y,0,1) : 0);
-    }
-
-    private void Place()
-    {
-        if (position is { } anchor && Parent is FrameworkElement parent)
-        {
-            var (x,y)=Travel(parent);
-            VerticalAlignment=VerticalAlignment.Top;
-            offset.X=x*anchor.X;
-            offset.Y=y*anchor.Y;
-        }
-        else
-        {
-            VerticalAlignment=VerticalAlignment.Bottom;
-            offset.X=offset.Y=0;
-        }
     }
 
     internal static void AttachMenu(FrameworkElement surface,Button more,ContextMenu menu,string label,PlacementMode placement)
@@ -184,19 +162,88 @@ internal sealed class DesktopHud : Border
         return item;
     }
 
-    internal MenuItem AddMonitorAction(bool initiallyVisible)
+    internal void AddMonitorActions(string detailGesture="")
     {
-        MenuItem item=null!;
-        string Label()=>MonitorVisible ? "隐藏监控数据" : "显示监控数据";
-        item=Action(Label(),"devices",()=>
+        monitorAction=Action("隐藏监控数据","devices",()=>
         {
-            MonitorVisible=!MonitorVisible;
-            item.Header=Label();
-        },initiallyVisible);
-        return item;
+            State=State with { Visible=!State.Visible };
+        },initiallyVisible:ready);
+        detailAction=Action("切换为详细 HUD","monitor",ToggleDetails,initiallyVisible:ready);
+        detailAction.InputGestureText=detailGesture;
+        resetAction=Action("重置 HUD 位置","grip",()=> { position=new(0,1); Reposition(); },initiallyVisible:ready);
+        RefreshMode();
     }
 
-    internal void ShowSignal() => signal.Visibility=Visibility.Visible;
+    internal void ToggleDetails()
+    {
+        if (!ready) return;
+        State=State with { Visible=true,Detailed=!expanded };
+    }
+
+    internal void ShowSignal()
+    {
+        ready=true;
+        signal.Visibility=grip.Visibility=Visibility.Visible;
+        if (monitorAction is not null) monitorAction.Visibility=Visibility.Visible;
+        if (detailAction is not null) detailAction.Visibility=Visibility.Visible;
+        if (resetAction is not null) resetAction.Visibility=Visibility.Visible;
+        RefreshMode();
+    }
+
+    internal void Attach(FrameworkElement viewport,Action? dragCompleted=null)
+    {
+        this.viewport=viewport;
+        viewport.SizeChanged+=(_,_)=>Reposition();
+        SizeChanged+=(_,_)=>Reposition();
+        grip.DragDelta+=(_,e)=>
+        {
+            var range=MovementSpace;
+            if (range.Width>0)
+                position.X=Math.Clamp(position.X+e.HorizontalChange/range.Width,0,1);
+            if (range.Height>0)
+                position.Y=Math.Clamp(position.Y+e.VerticalChange/range.Height,0,1);
+            Reposition();
+        };
+        grip.DragCompleted+=(_,_)=>dragCompleted?.Invoke();
+        Reposition();
+    }
+
+    private Size MovementSpace => viewport is { } area
+        ? new(Math.Max(0,area.ActualWidth-ActualWidth-2*Edge),Math.Max(0,area.ActualHeight-ActualHeight-2*Edge))
+        : new(0,0);
+
+    private void Reposition()
+    {
+        MaxWidth=viewport is { ActualWidth:>2*Edge } area ? Math.Min(310,area.ActualWidth-2*Edge) : 310;
+        var range=MovementSpace;
+        offset.X=position.X*range.Width;
+        offset.Y=(position.Y-1)*range.Height;
+    }
+
+    private void RefreshMode()
+    {
+        detailGrid.Visibility=ready && expanded ? Visibility.Visible : Visibility.Collapsed;
+        compactLatency.Visibility=ready && !expanded ? Visibility.Visible : Visibility.Collapsed;
+        if (monitorAction is not null) monitorAction.Header=State.Visible ? "隐藏监控数据" : "显示监控数据";
+        if (detailAction is not null) detailAction.Header=expanded ? "切换为简略 HUD" : "切换为详细 HUD";
+        RenderSummary();
+        Reposition();
+    }
+
+    internal void UpdateStream(StreamPerformance? sample)
+    {
+        if (performance==sample) return;
+        performance=sample;
+        fps.Text=Fps(sample);
+        bandwidth.Text=Bandwidth(sample);
+        RenderSummary();
+    }
+
+    internal void SetStreamHealth(bool poor)
+    {
+        streamPoor=poor;
+        RenderSummary();
+    }
 
     internal void UpdateLink(DesktopLinkQuality link,string? channel=null)
     {
@@ -205,10 +252,14 @@ internal sealed class DesktopHud : Border
         string title=$"网络质量：{state}（{litBars} 格）";
         if (channel is not null) title+=" · "+channel;
         string timing=$"往返延迟：{Millis(link.LatencyMs)}　抖动：{Millis(link.JitterMs)}";
-        string timeouts=link.ProbeCount>0 ? $"{link.TimeoutCount}/{link.ProbeCount}" : "—";
-        string queue=$"发送排队（近 3 秒采样峰值）：本机 {Size(link.ViewerQueueBytes)} · 对方 {Size(link.HostQueueBytes)}";
-        details.Text=$"{title}\n{timing}\n探测超时（近 8 秒）：{timeouts}\n{queue}";
-        AutomationProperties.SetName(signal,$"{title}，{timing}，探测超时：{timeouts}，{queue}");
+        string missed=link.ProbeCount>0 ? $"{link.TimeoutCount}/{link.ProbeCount}" : "—";
+        string backlog=$"发送排队（近 3 秒采样峰值）：本机 {Size(link.ViewerQueueBytes)} · 对方 {Size(link.HostQueueBytes)}";
+        details.Text=$"{title}\n{timing}\n探测超时（近 8 秒）：{missed}\n{backlog}";
+        AutomationProperties.SetName(signal,$"{title}，{timing}，探测超时：{missed}，{backlog}");
+        compactLatency.Text=latency.Text=Millis(link.LatencyMs);
+        jitter.Text=Millis(link.JitterMs);
+        timeouts.Text=missed;
+        queue.Text=$"{KiB(link.ViewerQueueBytes)} / {KiB(link.HostQueueBytes)} KiB";
         for (int i=0;i<bars.Length;i++)
         {
             bool lit=i<litBars;
@@ -217,8 +268,37 @@ internal sealed class DesktopHud : Border
         }
 
         static string Millis(double? value) => value is { } ms ? $"{ms:F0} ms" : "—";
-        static string Size(int? value) => value is { } bytes ? $"{bytes/1024d:F0} KiB" : "—";
+        static string KiB(int? value) => value is { } bytes ? $"{bytes/1024d:F0}" : "—";
+        static string Size(int? value) => value.HasValue ? KiB(value)+" KiB" : "—";
     }
+
+    private void RenderSummary()
+    {
+        string summary=streaming && !expanded && performance is not null
+            ? $"{Fps(performance)}  ·  {Bandwidth(performance)}" : description;
+        stats.Text=streamPoor ? "串流不稳 · "+summary : summary;
+        stats.ToolTip=description;
+    }
+
+    private TextBlock Metric(string label,bool visible=true)
+    {
+        var panel=new StackPanel { Margin=new(2,3,4,1),Visibility=visible ? Visibility.Visible : Visibility.Collapsed };
+        panel.Children.Add(MetricText(10,label,Subtle));
+        var value=MetricText(12,"—");
+        value.FontWeight=FontWeights.SemiBold;
+        AutomationProperties.SetName(value,label);
+        panel.Children.Add(value);
+        detailGrid.Children.Add(panel);
+        return value;
+    }
+
+    private static TextBlock MetricText(int font,string text="",Brush? foreground=null) => new()
+    {
+        Text=text,FontSize=font,Foreground=foreground ?? Brushes.WhiteSmoke,TextTrimming=TextTrimming.CharacterEllipsis
+    };
+
+    private static string Fps(StreamPerformance? sample) => sample?.Fps is { } fps ? $"{fps:F0} FPS" : "— FPS";
+    private static string Bandwidth(StreamPerformance? sample) => sample is { } rate ? $"{rate.Kbps/1000d:F2} Mbps" : "— Mbps";
 
     internal Border FullscreenControls(Action minimize,Action restore,Action close)
     {
