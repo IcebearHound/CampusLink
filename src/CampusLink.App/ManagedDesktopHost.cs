@@ -30,8 +30,7 @@ internal sealed class ManagedDesktopHost : IDisposable
 
     private static async Task<ManagedDesktopHost> StartExclusiveAsync(string root,string executable,string verifiedKey,CancellationToken token)
     {
-        if (await BundledStreamHost.ListeningAsync(SunshineTarget.DefaultPort,token) ||
-            await BundledStreamHost.ListeningAsync(BundledStreamHost.ManagementPort,token))
+        if (await PortsOccupiedAsync(SunshineTarget.DefaultPort,BundledStreamHost.ManagementPort,token))
             throw new IOException("已有 Sunshine 正在使用串流端口。请先停止它，再开启远程桌面。");
         string id=Convert.ToHexString(SHA256.HashData(Convert.FromBase64String(verifiedKey)));
         string folder=Path.GetFullPath(Path.Combine(root,"remote-stream-hosts",id));
@@ -46,24 +45,17 @@ internal sealed class ManagedDesktopHost : IDisposable
         command.CreateNoWindow=true;
         command.RedirectStandardOutput=true;
         command.ArgumentList.Add(config);
+        if (await StreamEncoderHint.ReadAsync(Path.Combine(folder,"sunshine.log"),executable,token) is { } encoder)
+            command.ArgumentList.Add("encoder="+encoder); // Foundation validates it, then tries the others on failure.
+        token.ThrowIfCancellationRequested();
         var process=ManagedDesktopProcess.Start(command);
         try
         {
             // Use only this owned process's startup probe, never a size left behind in a log from a prior connection.
-            var capture=new TaskCompletionSource<StreamSourceSize?>(TaskCreationOptions.RunContinuationsAsynchronously);
-            StreamSourceSize? measured=null;
-            bool ambiguous=false;
-            process.Process.OutputDataReceived+=(_,e)=>
-            {
-                if (capture.Task.IsCompleted) return;
-                if (e.Data is not { } line || line.Contains("]: Info: [startup] encoder probe ",StringComparison.Ordinal))
-                    capture.TrySetResult(ambiguous ? null : measured);
-                else if (StreamSourceSize.FromProbeLine(line) is { } size)
-                {
-                    ambiguous|=measured.HasValue && size!=measured.Value;
-                    measured=size;
-                }
-            };
+            var screens=System.Windows.Forms.Screen.AllScreens;
+            var capture=new StreamStartupProbe(screens is [var screen]
+                ? new StreamSourceSize(screen.Bounds.Width,screen.Bounds.Height) : null);
+            process.Process.OutputDataReceived+=(_,e)=>capture.Observe(e.Data);
             process.Process.BeginOutputReadLine();
             using var startup=CancellationTokenSource.CreateLinkedTokenSource(token);
             startup.CancelAfter(TimeSpan.FromSeconds(12));
@@ -93,8 +85,8 @@ internal sealed class ManagedDesktopHost : IDisposable
                         {
                             _=await host.ClientCountAsync(startup.Token);
                             // The management listener can answer before the probe has measured the display.
-                            try { host.SourceSize=await capture.Task.WaitAsync(TimeSpan.FromSeconds(4),token); }
-                            catch (TimeoutException) { capture.TrySetResult(null); }
+                            try { host.SourceSize=await capture.Result.WaitAsync(TimeSpan.FromSeconds(4),token); }
+                            catch (TimeoutException) { capture.TimedOut(); }
                             return host;
                         }
                         catch (Exception ex) when ((ex is HttpRequestException or OperationCanceledException) &&
@@ -109,6 +101,22 @@ internal sealed class ManagedDesktopHost : IDisposable
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
         { process.Dispose(); throw new IOException("内置 Sunshine 未能在期限内准备好。"); }
         catch { process.Dispose(); throw; }
+    }
+
+    internal static async Task<bool> PortsOccupiedAsync(int control,int management,CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        try
+        {
+            // Starting an idle host should not incur four loopback connect timeouts on Windows.
+            var listeners=System.Net.NetworkInformation.IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners();
+            return listeners.Any(ep=>ep.Port==control || ep.Port==management);
+        }
+        catch (System.Net.NetworkInformation.NetworkInformationException)
+        {
+            return await BundledStreamHost.ListeningAsync(control,token) ||
+                await BundledStreamHost.ListeningAsync(management,token);
+        }
     }
 
     internal static async Task WriteConfigurationAsync(string folder,CancellationToken token)

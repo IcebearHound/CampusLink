@@ -50,6 +50,7 @@ internal static class StreamingDesktopProbe
         try
         {
             await CheckAppCatalogAsync(root.FullName,token);
+            await StreamStartupChecks.RunAsync(token);
             var grants=new DesktopTrustedDevices(root.FullName);
             grants.Trust(new("device","设备","screen",false));
             Check(grants.StreamGrants.Count==0,"Native view-only trust automatically granted streaming control");
