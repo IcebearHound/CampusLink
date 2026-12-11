@@ -113,7 +113,7 @@ internal sealed partial class BrowserWorkspace
             ? remote : null;
 
         RemoteStreamPreset SelectedPreset() => (presets.SelectedItem as PresetChoice)?.Preset ??
-            RemoteStreamPreset.Recommend(!measuring && Current()==sampledPeer ? sample : null);
+            RemoteStreamPreset.Recommend(Current()==sampledPeer ? sample : null,complete:!measuring);
 
         void Choose(RemoteDesktop.Mode mode)
         {
@@ -136,7 +136,7 @@ internal sealed partial class BrowserWorkspace
             {
                 if (token.IsCancellationRequested) return;
                 sample=quality;
-                RefreshNetwork(Current());
+                RefreshDialog();
             });
             if (token.IsCancellationRequested) return;
             measuring=false;

@@ -199,6 +199,29 @@ internal static partial class Program
             Check(low.TryChange() && low.Current==30 && low.Resolution==resolution,
                 "Recovery should restore the source resolution before raising FPS.");
         }
-        Console.WriteLine("PASS streaming FPS tiers, sustained loss, cooldown and recovery backoff");
+        var weak=RemoteStreamPreset.SlowStart;
+        var adaptive=new MoonlightQualityPolicy(165,clock,2,weak.MaxFps,weak.StartMaxFps);
+        var good=new DesktopLinkQuality(4,3,1,0,8,0,0);
+        void Observe(int seconds,DesktopLinkQuality link,bool video)
+        {
+            for (int i=0;i<seconds;i++) { clock.Step(1000); adaptive.ObserveLink(link,video); }
+        }
+        Observe(95,good,false);
+        Check(adaptive.Current==30 && !adaptive.TryChange(),"no upgrade on good control RTT alone");
+        Observe(89,good,true);
+        Observe(1,good with {TimeoutCount=1},true);
+        Observe(89,good,true);
+        Check(!adaptive.TryChange(),"a probe timeout should reset the healthy video window");
+        clock.Step(20_000);
+        adaptive.ObserveLink(good,true);
+        Check(!adaptive.TryChange(),"a gap in observations is not sustained recovery");
+        Observe(90,good,true);
+        Check(adaptive.TryChange() && adaptive.Current==60 && adaptive.Bitrate(weak,modes)<=12_000,
+            "a weak automatic start should recover to 60 FPS within its conservative bitrate ceiling");
+        adaptive.ConnectionChanged(true);
+        clock.Step(30_000);
+        Check(adaptive.TryChange() && adaptive.Current==30 && adaptive.Bitrate(weak,modes)<=9_000,
+            "video loss after recovery should reduce load again");
+        Console.WriteLine("PASS streaming FPS tiers, sustained loss, low-start recovery and bitrate backoff");
     }
 }

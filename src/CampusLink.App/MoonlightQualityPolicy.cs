@@ -7,16 +7,20 @@ internal sealed class MoonlightQualityPolicy
     private static readonly TimeSpan Dwell=TimeSpan.FromSeconds(30), PoorFor=TimeSpan.FromSeconds(10);
     private readonly TimeProvider clock;
     private readonly int ceiling, lastResolution;
+    private readonly bool needsLiveRecovery;
+    private long? healthySince, lastObservation;
     private int tier;
     private long started, statusSince;
     private bool poor, lastChangeRaised;
     private int recoverySeconds=90;
 
-    internal MoonlightQualityPolicy(uint refreshHz,TimeProvider clock,int lastResolution=0,int maxFps=240)
+    internal MoonlightQualityPolicy(uint refreshHz,TimeProvider clock,int lastResolution=0,int maxFps=240,int? startMaxFps=null)
     {
         this.clock=clock;
         this.lastResolution=lastResolution;
-        tier=ceiling=InitialTier(refreshHz,maxFps);
+        ceiling=InitialTier(refreshHz,maxFps);
+        tier=startMaxFps is { } start ? InitialTier(refreshHz,Math.Min(start,maxFps)) : ceiling;
+        needsLiveRecovery=tier>ceiling;
         Started();
     }
 
@@ -41,16 +45,25 @@ internal sealed class MoonlightQualityPolicy
         return Math.Min(ceilingKbps,preset.Bitrate(modes[Resolution],Current));
     }
 
-    internal void ObserveLink(DesktopLinkQuality link)
+    internal void ObserveLink(DesktopLinkQuality link,bool activeVideo=false)
     {
+        long now=clock.GetTimestamp();
         // Control probes can veto a speculative upshift, but shouldn't interrupt good video.
         if (!poor && (link.TimeoutCount>0 || link.JitterMs>20 || link.Bars is 1 or 2))
-            statusSince=clock.GetTimestamp();
+            statusSince=now;
+        if (!needsLiveRecovery) return;
+        if (lastObservation is not { } last || clock.GetElapsedTime(last,now)>TimeSpan.FromSeconds(3))
+            healthySince=null;
+        lastObservation=now;
+        if (!poor && activeVideo && link is { Bars:>=3,ProbeCount:>=3,TimeoutCount:0,LatencyMs:not null,JitterMs:<=20 })
+            healthySince??=now;
+        else healthySince=null;
     }
 
     internal void Started()
     {
         started=statusSince=clock.GetTimestamp();
+        healthySince=lastObservation=null;
         poor=false; // Moonlight considers a newly started stream good until it detects video loss.
     }
 
@@ -73,7 +86,9 @@ internal sealed class MoonlightQualityPolicy
             else Resolution++;
             lastChangeRaised=false;
         }
-        else if (!poor && (tier>ceiling || Resolution>0) && held>=TimeSpan.FromSeconds(recoverySeconds))
+        else if (!poor && (tier>ceiling || Resolution>0) && held>=TimeSpan.FromSeconds(recoverySeconds) &&
+            (!needsLiveRecovery || healthySince is { } since && lastObservation is { } last &&
+                clock.GetElapsedTime(last,now)<=TimeSpan.FromSeconds(3) && clock.GetElapsedTime(since,now)>=TimeSpan.FromSeconds(recoverySeconds)))
         {
             if (Resolution>0) Resolution--;
             else tier--;

@@ -1,20 +1,29 @@
 namespace CampusLink.App;
 
-internal sealed record RemoteStreamPreset(string Name,int Width,int Height,int MaxFps,int MaxKbps)
+internal sealed record RemoteStreamPreset(string Name,int Width,int Height,int MaxFps,int MaxKbps,int? StartMaxFps=null)
 {
     internal static readonly RemoteStreamPreset Sharp=new("清晰",3840,2160,240,80_000);
     internal static readonly RemoteStreamPreset Balanced=new("均衡",2560,1600,60,25_000);
     internal static readonly RemoteStreamPreset Stable=new("稳连",1920,1080,30,12_000);
 
-    internal static RemoteStreamPreset Recommend(DesktopLinkQuality? sample) => sample switch
+    // A missing measurement limits the bitrate, not text resolution or refresh rate.
+    internal static readonly RemoteStreamPreset Cautious=Balanced with { Name="均衡（限码率）",MaxKbps=Stable.MaxKbps };
+    internal static readonly RemoteStreamPreset SlowStart=Cautious with { Name="低帧率起步",StartMaxFps=30 };
+
+    internal static RemoteStreamPreset Recommend(DesktopLinkQuality? sample,bool complete=true) => sample switch
     {
-        // Small control probes can rule out a bad start, but cannot establish video capacity.
-        { Bars:>=3,ProbeCount:>=3,TimeoutCount:0,LatencyMs:not null,JitterMs:<=20 }=>Balanced,
-        _=>Stable
+        { TimeoutCount:>0 } or { Bars:1 or 2 } or { JitterMs:>20 }=>SlowStart,
+        { Bars:>=3,ProbeCount:>=3,LatencyMs:not null,JitterMs:<=20 } when complete=>Balanced,
+        _=>Cautious
     };
 
-    internal string Description(uint refreshHz) =>
-        $"源画面最高 {Width} × {Height} · {MoonlightQualityPolicy.Initial(refreshHz,MaxFps)} FPS · 码率上限 {MaxKbps/1000} Mbps";
+    internal string Description(uint refreshHz)
+    {
+        int target=MoonlightQualityPolicy.Initial(refreshHz,MaxFps);
+        int start=MoonlightQualityPolicy.Initial(refreshHz,StartMaxFps ?? MaxFps);
+        string fps=start<target ? $"{start} FPS 起步，稳定后可达 {target} FPS" : $"{target} FPS";
+        return $"源画面最高 {Width} × {Height} · {fps} · 码率上限 {MaxKbps/1000} Mbps";
+    }
 
     internal int Bitrate(MoonlightDisplay display,int fps)
     {

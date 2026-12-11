@@ -348,7 +348,7 @@ internal sealed partial class RemoteDesktop
         var display=MoonlightStream.DisplayMode(s.Window);
         var preset=s.StreamPreset ?? RemoteStreamPreset.Recommend(null); // Shortcuts skip the preflight dialog.
         var resolutions=MoonlightStream.ManagedResolutions(display,s.StreamSource,preset);
-        var quality=new MoonlightQualityPolicy(display.RefreshHz,clock,resolutions.Length-1,preset.MaxFps);
+        var quality=new MoonlightQualityPolicy(display.RefreshHz,clock,resolutions.Length-1,preset.MaxFps,preset.StartMaxFps);
         MoonlightViewer.ViewState? viewState=null;
         bool clipboardEnabled=true;
         s.AwaitingPin=false;
@@ -420,7 +420,7 @@ internal sealed partial class RemoteDesktop
             while (await Task.WhenAny(exit,timer.WaitForNextTickAsync(token).AsTask())!=exit)
             {
                 token.ThrowIfCancellationRequested();
-                if (s.Link is { } link) quality.ObserveLink(link.Snapshot());
+                quality.ObserveLink(s.Link?.Snapshot() ?? default,s.Metrics?.LiveStream is { Kbps:>0,Fps:>0 });
                 bool shortcutsChanged=forwardSystemShortcuts!=ForwardStreamSystemShortcuts;
                 if (exit.IsCompleted || (!shortcutsChanged && (!viewer.CanChangeRate || !quality.TryChange()))) continue;
                 viewState=viewer.CaptureView();
