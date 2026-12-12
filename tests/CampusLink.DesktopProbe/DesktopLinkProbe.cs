@@ -238,5 +238,55 @@ internal static partial class Program
         Observe(90,good,119);
         Check(adaptive.TryChange() && adaptive.Current==180,"stable video should recover after the longer wait");
         Console.WriteLine("PASS streaming FPS tiers, 180 Hz recovery, idle suppression and loss-driven bitrate backoff");
+
+        // Replay a 2560x1600 Sharp connection: severe jitter with no control probe loss or queue.
+        var sharp=RemoteStreamPreset.Sharp;
+        var native=MoonlightStream.ManagedResolutions(new(new(2560,1440),180),new(2560,1600),sharp);
+        var jitter=new DesktopLinkQuality(1,35,114,0,9,0,0);
+        adaptive=new MoonlightQualityPolicy(180,clock,native.Length-1,sharp.MaxFps);
+        int Budget()=>adaptive.Bitrate(sharp,native);
+        Observe(30,good,37);
+        Check(!adaptive.TryChange(),"a low source frame rate alone must not reopen the video");
+        Observe(15,jitter,176);
+        Check(!adaptive.TryChange(),"high control jitter must not interrupt fluent video");
+        Observe(15,jitter,5);
+        Check(!adaptive.TryChange(),"an idle source is not proof of a stall");
+        Observe(9,jitter,37);
+        Check(!adaptive.TryChange(),"one jitter window must not trigger a switch");
+        Observe(1,jitter,null);
+        Observe(6,jitter,37);
+        clock.Step(5000);
+        Check(!adaptive.TryChange(),"stale samples must not complete a stall window");
+        Observe(10,jitter,37);
+        Check(!adaptive.TryChange() && Budget()==68_426,"a gap must restart the ten-second timer");
+        Observe(1,jitter,37);
+        Check(adaptive.TryChange() && adaptive.Current==120 && Budget()==25_000 && adaptive.Resolution==0,
+            "sustained 37/180 FPS with 114 ms jitter should keep native pixels and cut the burst budget in one step");
+        Observe(45,jitter,37);
+        Check(!adaptive.TryChange(),"continued jitter must not cause a restart loop");
+        Observe(95,good,5);
+        Check(!adaptive.TryChange(),"an inactive Sharp stream must not bounce back to full bandwidth");
+        Observe(5,good,119);
+        Check(adaptive.TryChange() && adaptive.Current==180 && Budget()==68_426,
+            "stable motion should restore the original Sharp target without intermediate restarts");
+        Observe(30,jitter,37);
+        Check(adaptive.TryChange() && adaptive.Current==120,"a failed recovery must back off again");
+        Observe(95,good,119);
+        Check(!adaptive.TryChange(),"failed jitter recovery should double the next wait");
+        adaptive.ConnectionChanged(true);
+        clock.Step(10_000);
+        Check(adaptive.TryChange() && adaptive.Current==90 && Budget()==18_750,
+            "confirmed loss must continue to reduce the new ceiling");
+        var auto=RemoteStreamPreset.HighRefresh;
+        adaptive=new MoonlightQualityPolicy(120,clock,2,auto.MaxFps,auto.StartMaxFps);
+        Observe(29,jitter,37);
+        Check(!adaptive.TryChange(),"jitter cannot bypass the minimum dwell");
+        Observe(1,jitter,37);
+        Check(adaptive.TryChange() && adaptive.Current==60 && adaptive.Bitrate(auto,native)==18_750,
+            "a 120 Hz automatic connection should retreat to 60 at a lower bitrate");
+        adaptive=new MoonlightQualityPolicy(60,clock,2);
+        Observe(45,jitter,24);
+        Check(!adaptive.TryChange(),"jitter alone must never take a 60 FPS session down to 30");
+        Console.WriteLine("PASS high-refresh jitter fallback, native 120 FPS recovery path and bitrate ceilings");
     }
 }

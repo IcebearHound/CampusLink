@@ -1,6 +1,6 @@
 namespace CampusLink.App;
 
-/// <summary>Changes tiers only after sustained video loss or a long recovery.</summary>
+/// <summary>Backs off for sustained loss or corroborated high-refresh stalls; restores quality slowly.</summary>
 internal sealed class MoonlightQualityPolicy
 {
     private static readonly int[] Tiers=[240,180,165,150,144,120,90,60,30];
@@ -9,7 +9,8 @@ internal sealed class MoonlightQualityPolicy
     private readonly int lastResolution;
     private readonly bool automatic;
     private readonly int[] levels;
-    private long? healthySince, motionSince, lastObservation;
+    private long? healthySince, motionSince, lastObservation, stalledSince;
+    private (int From,int To)? jitterStep;
     private int tier, bitratePenalty;
     private long started, statusSince;
     private bool poor, lastChangeRaised;
@@ -45,8 +46,12 @@ internal sealed class MoonlightQualityPolicy
         // Several FPS tiers can hit the same preset cap. Don't restart at the same
         // saturated bitrate just because the next frame rate is slightly lower.
         int initial=preset.Bitrate(modes[0],levels[0]);
-        int ceilingKbps=Math.Max(3_000,(int)(initial*Math.Pow(.75,bitratePenalty)));
-        return Math.Min(ceilingKbps,preset.Bitrate(modes[Resolution],Current));
+        double limit=initial*Math.Pow(.75,bitratePenalty);
+        // A high-refresh burst can still congest the path at 75% of Sharp's budget.
+        // Each subsequent loss must lower the reduced ceiling as well.
+        if (jitterStep is { } step)
+            limit=Math.Min(limit,RemoteStreamPreset.Balanced.MaxKbps*Math.Pow(.75,tier-step.To+Resolution));
+        return Math.Min(Math.Max(3_000,(int)limit),preset.Bitrate(modes[Resolution],Current));
     }
 
     internal void ObserveLink(DesktopLinkQuality link,double? sentFps=null)
@@ -55,10 +60,15 @@ internal sealed class MoonlightQualityPolicy
         // Control probes can veto a speculative upshift, but shouldn't interrupt good video.
         if (!poor && (link.TimeoutCount>0 || link.JitterMs>20 || link.Bars is 1 or 2))
             statusSince=now;
-        if (!automatic) return;
         if (lastObservation is not { } last || clock.GetElapsedTime(last,now)>TimeSpan.FromSeconds(3))
-            healthySince=motionSince=null;
+            healthySince=motionSince=stalledSince=null;
         lastObservation=now;
+        // Jitter is an eight-second rolling statistic. Require longer than a whole window
+        // of concurrent slow, non-idle video. Neither an RTT spike nor low FPS alone is loss.
+        if (!poor && jitterStep is null && Current>60 && link is { ProbeCount:>=4,JitterMs:>60 } &&
+            sentFps>=12 && sentFps<=Current*.5)
+            stalledSince??=now;
+        else stalledSince=null;
         if (!poor && sentFps>0 && link is { Bars:>=3,ProbeCount:>=3,TimeoutCount:0,LatencyMs:not null,JitterMs:<=20 })
         {
             healthySince??=now;
@@ -72,7 +82,7 @@ internal sealed class MoonlightQualityPolicy
     internal void Started()
     {
         started=statusSince=clock.GetTimestamp();
-        healthySince=motionSince=lastObservation=null;
+        healthySince=motionSince=stalledSince=lastObservation=null;
         poor=false; // Moonlight considers a newly started stream good until it detects video loss.
     }
 
@@ -80,6 +90,7 @@ internal sealed class MoonlightQualityPolicy
     {
         if (this.poor==poor) return;
         this.poor=poor;
+        stalledSince=null;
         statusSince=clock.GetTimestamp();
     }
 
@@ -88,10 +99,20 @@ internal sealed class MoonlightQualityPolicy
         long now=clock.GetTimestamp();
         if (clock.GetElapsedTime(started,now)<Dwell) return false;
         var held=clock.GetElapsedTime(statusSince,now);
-        if (poor && (tier<levels.Length-1 || Resolution<lastResolution) && held>=PoorFor)
+        bool stalled=stalledSince is { } since && clock.GetElapsedTime(since,now)>=PoorFor &&
+            lastObservation is { } last && clock.GetElapsedTime(last,now)<=TimeSpan.FromSeconds(3);
+        if (stalled || (poor && (tier<levels.Length-1 || Resolution<lastResolution) && held>=PoorFor))
         {
             if (lastChangeRaised) recoverySeconds=Math.Min(recoverySeconds*2,360);
-            if (tier<levels.Length-1) tier++;
+            if (stalled)
+            {
+                // One restart, not a series of 180 -> 165 -> 150 -> 144 restarts.
+                // Only confirmed Moonlight loss may take the stream below 60 or resize it.
+                int next=Array.IndexOf(levels,Current>120 ? 120 : 60);
+                jitterStep=(tier,next);
+                tier=next;
+            }
+            else if (tier<levels.Length-1) tier++;
             else Resolution++;
             bitratePenalty++;
             lastChangeRaised=false;
@@ -99,6 +120,11 @@ internal sealed class MoonlightQualityPolicy
         else if (!poor && (tier>0 || Resolution>0) && held>=TimeSpan.FromSeconds(recoverySeconds) && HasRecoveryEvidence(now))
         {
             if (Resolution>0) Resolution--;
+            else if (jitterStep is { } step && tier==step.To)
+            {
+                tier=step.From;
+                jitterStep=null;
+            }
             else tier--;
             bitratePenalty=Math.Max(0,bitratePenalty-1);
             lastChangeRaised=true;
@@ -108,7 +134,7 @@ internal sealed class MoonlightQualityPolicy
         return true;
     }
 
-    private bool HasRecoveryEvidence(long now) => !automatic ||
+    private bool HasRecoveryEvidence(long now) => (!automatic && jitterStep is null) ||
         (healthySince is { } since && clock.GetElapsedTime(since,now)>=TimeSpan.FromSeconds(recoverySeconds) &&
          lastObservation is { } last && clock.GetElapsedTime(last,now)<=TimeSpan.FromSeconds(3) &&
          (Resolution>0 || Current<60 || motionSince is { } motion && clock.GetElapsedTime(motion,now)>=TimeSpan.FromSeconds(3)));
