@@ -58,17 +58,17 @@ public sealed class KnownDirectSignal : IDisposable
         finally { readers.Release(); }
     }
 
-    public static async Task SendAsync(KnownDirectRoute route,KnownRoutePacket packet,CancellationToken token)
+    public static async Task<bool> SendAsync(KnownDirectRoute route,KnownRoutePacket packet,CancellationToken token)
     {
-        if (!route.IsValid() || !packet.IsValid()) return;
+        if (!route.IsValid() || !packet.IsValid()) return false;
         byte[] body=JsonSerializer.SerializeToUtf8Bytes(packet,KnownDeviceCrypto.Json);
-        if (body.Length>KnownDeviceCrypto.MaxEnvelope) return;
+        if (body.Length>KnownDeviceCrypto.MaxEnvelope) return false;
         byte[] frame=new byte[4+body.Length];
         BinaryPrimitives.WriteInt32BigEndian(frame,body.Length);
         body.CopyTo(frame,4);
         using var limit=CancellationTokenSource.CreateLinkedTokenSource(token);
         limit.CancelAfter(Budget);
-        await Task.WhenAll(route.Addresses.Distinct().Select(async address=>
+        var sent=await Task.WhenAll(route.Addresses.Distinct().Select(async address=>
         {
             var ip=IPAddress.Parse(address);
             using var client=new TcpClient(ip.AddressFamily);
@@ -76,9 +76,11 @@ public sealed class KnownDirectSignal : IDisposable
             {
                 await client.ConnectAsync(ip,route.Port,limit.Token).ConfigureAwait(false);
                 await client.GetStream().WriteAsync(frame,limit.Token).ConfigureAwait(false);
+                return true;
             }
-            catch (Exception ex) when (ex is IOException or SocketException or OperationCanceledException) { }
+            catch (Exception ex) when (ex is IOException or SocketException or OperationCanceledException) { return false; }
         })).ConfigureAwait(false);
+        return sent.Any(success=>success);
     }
 
     public void Dispose()=>listener.Stop();

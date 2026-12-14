@@ -1,6 +1,9 @@
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Net.NetworkInformation;
 using System.Reflection;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -22,7 +25,8 @@ internal static class KnownReconnectProbe
             try
             {
                 using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(100));
-                if (scenario=="--known-signal-guidance") await ExerciseSignalGuidanceAsync(service,preview,timeout.Token);
+                if (scenario=="--group-relay") await ExerciseGroupRelayAsync(service,timeout.Token);
+                else if (scenario=="--known-signal-guidance") await ExerciseSignalGuidanceAsync(service,preview,timeout.Token);
                 else await ExerciseAsync(service,preview,scenario,timeout.Token);
                 Shutdown(0);
             }
@@ -38,6 +42,99 @@ internal static class KnownReconnectProbe
         foreach (string resource in new[] { "Palettes/Light.xaml","Theme.xaml" })
             app.Resources.MergedDictionaries.Add(new ResourceDictionary {Source=new($"pack://application:,,,/CampusLink;component/{resource}")});
         return app.Run();
+    }
+
+    private static async Task ExerciseGroupRelayAsync(Uri loopback,CancellationToken token)
+    {
+        if (!loopback.IsLoopback) throw new ArgumentException("Use an isolated loopback Worker for this fixture.");
+        var root=Directory.CreateTempSubdirectory("campuslink-group-relay-");
+        string address=NetworkInterface.GetAllNetworkInterfaces().Where(n=>n.OperationalStatus==OperationalStatus.Up)
+            .SelectMany(n=>n.GetIPProperties().UnicastAddresses).Select(n=>n.Address).First(KnownDirectRoute.Usable).ToString();
+        using var obsolete=new KnownDirectSignal(0);
+        var oldRoute=new KnownDirectRoute([address],obsolete.Port);
+        var profiles=new[] {"甲","乙"}.Select(name=>new Profile(Path.Combine(root.FullName,name))).ToArray();
+        var stores=profiles.Select(p=>new KnownDevicesStore(p.Root)).ToArray();
+        var ids=stores.Select((s,i)=>s.Advertise("电脑"+i,oldRoute) with { Networks=[] }).ToArray();
+        for (int i=0;i<2;i++)
+        {
+            var other=ids[1-i];
+            stores[i].Remember(other);
+            if (i==0) stores[i].AllowAutomatic(other.Mailbox,true);
+            var settings=profiles[i].Settings;
+            settings.WorkbenchGroups=[new(Guid.NewGuid(),"测试",[new(other.Name,DateTimeOffset.Now,other.Mailbox)],Trusted:i!=0)];
+            settings.FirstRunGuideCompleted=true;
+            settings.ShowWorkspaceInThisPc=false;
+            settings.AutoCheckUpdates=false;
+            profiles[i].Save();
+        }
+
+        // Both old TCP endpoints accept the request but never return a reply.
+        // Only the local Worker can deliver the answer. The two peers start on the same dispatcher tick.
+        using var limit=CancellationTokenSource.CreateLinkedTokenSource(token);
+        limit.CancelAfter(TimeSpan.FromSeconds(32));
+        var packets=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var listen=obsolete.ListenAsync(_=>packets.TrySetResult(),limit.Token);
+        var watch=Stopwatch.StartNew();
+        var windows=profiles.Select(p=>new MainWindow(new RelayState(p),loopback)).ToArray();
+        var peers=windows.Select(w=>Field<BrowserWorkspace>(w,"browser")).ToArray();
+        try
+        {
+            await Until(()=>peers.All(p=>p.FileConnection is not null),limit.Token,"cold relay with stale addresses");
+            watch.Stop();
+            await packets.Task.WaitAsync(limit.Token);
+            await Until(()=>peers.All(p=>Field<KnownDevicesStore>(p,"known").Devices.Single().Device.Direct is { } route &&
+                route.Port!=obsolete.Port),limit.Token,"learn current addresses after the relay restored the link");
+            if (windows.Any(w=>w.HasMultipleRecipients || w.Requests.Count!=0))
+                throw new IOException("Crossed automatic offers duplicated a session or prompted the user.");
+            Console.WriteLine($"PASS simultaneous cold start over the Worker with unresponsive cached endpoints: {watch.ElapsedMilliseconds} ms");
+            // Now both paths are valid. Delivering duplicate offers must not create two links.
+            var links=peers.Select(p=>p.FileConnection).ToArray();
+            var engines=peers.Select(ConnectedEngine).ToArray();
+            foreach (var engine in engines) engine.Disconnect();
+            await Until(()=>peers.All(p=>p.FileConnection is { } link && !links.Contains(link)),
+                limit.Token,"recover after data channel loss with both local and relay signaling");
+            await Task.Delay(500,limit.Token);
+            if (windows.Any(w=>!w.DeviceConnected || w.HasMultipleRecipients || w.Requests.Count!=0))
+                throw new IOException("The two routes did not settle into a single trusted session.");
+            Console.WriteLine("PASS one session after a drop with both signaling paths live");
+            peers[0].Stop();
+            await Until(()=>windows.All(w=>!w.DeviceConnected && w.SavedGroups.Single().Pairings is [{Paused:true}]),
+                limit.Token,"manual disconnect pauses both copies");
+            await Task.Delay(3100,limit.Token);
+            if (peers.Any(p=>p.HasConnectedDevice)) throw new IOException("Automatic relay undid a manual disconnect.");
+        }
+        finally
+        {
+            foreach (var peer in peers) peer.Dispose();
+            limit.Cancel();
+            await listen;
+        }
+
+        // No direct addresses or bridge, and the other mailbox is offline during the first attempt.
+        var local=new Profile(profiles[0].Root);
+        new KnownDevicesStore(local.Root).Remember(ids[1] with { Direct=null });
+        local.Settings.WorkbenchGroups=[new(Guid.NewGuid(),"重试",[new(ids[1].Name,DateTimeOffset.Now,ids[1].Mailbox)])];
+        local.Save();
+        using var retry=CancellationTokenSource.CreateLinkedTokenSource(token);
+        retry.CancelAfter(TimeSpan.FromSeconds(22));
+        var browser=Field<BrowserWorkspace>(new MainWindow(new RelayState(local),loopback),"browser");
+        var retries=Field<Dictionary<string,(long Due,int Delay)>>(browser,"groupRetries");
+        Task inbox=Task.CompletedTask;
+        try
+        {
+            await Until(()=>retries.ContainsKey(ids[1].Mailbox),retry.Token,"offline relay response");
+            if (retries[ids[1].Mailbox].Delay!=2) throw new IOException("First offline retry was not scheduled for two seconds.");
+            var relay=new KnownDeviceRelay(loopback,stores[1].Secret);
+            var delivered=new TaskCompletionSource<KnownEnvelope>(TaskCreationOptions.RunContinuationsAsynchronously);
+            watch.Restart();
+            inbox=relay.ListenAsync(e=>delivered.TrySetResult(e),retry.Token);
+            await relay.WaitAsync(retry.Token);
+            var envelope=await delivered.Task.WaitAsync(retry.Token);
+            if (stores[1].Open(ids[0],envelope) is not {Kind:"offer",Automatic:true} || watch.Elapsed>TimeSpan.FromSeconds(10))
+                throw new IOException("Late peer did not get a fresh automatic offer promptly.");
+            Console.WriteLine($"PASS late mailbox without cached routes: retry delivered in {watch.ElapsedMilliseconds} ms");
+        }
+        finally { browser.Dispose(); retry.Cancel(); await inbox; }
     }
 
     private static async Task ExerciseSignalGuidanceAsync(Uri loopback,string? preview,CancellationToken token)

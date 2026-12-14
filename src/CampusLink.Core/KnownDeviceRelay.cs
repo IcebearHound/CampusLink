@@ -19,6 +19,7 @@ public sealed class KnownDeviceRelay(Uri origin,string secret)
     private volatile TaskCompletionSource ready=Ready();
     private static TaskCompletionSource Ready() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+    internal bool IsReady => ready.Task.IsCompletedSuccessfully;
     public Task WaitAsync(CancellationToken ct) => ready.Task.WaitAsync(TimeSpan.FromSeconds(12),ct);
 
     public async Task SendAsync(string destination,string envelope,CancellationToken ct)

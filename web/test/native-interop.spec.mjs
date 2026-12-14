@@ -1,5 +1,6 @@
 import { test, expect } from "@playwright/test";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { promisify } from "node:util";
 import { createInterface } from "node:readline";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -38,6 +39,14 @@ function nativeProbe(mode) {
   };
 }
 function processEnv(key,fallback) { return process.env[key] || fallback; }
+
+test("Windows trusted peers recover with stale addresses and a late mailbox",async ()=>{
+  const desktop=process.env.CAMPUSLINK_DESKTOP_PROBE_DLL;
+  test.skip(!desktop, "Requires the Windows desktop probe.");
+  const url="http://127.0.0.1:" + processEnv("CAMPUSLINK_TEST_PAIR_PORT","43137");
+  await promisify(execFile)(processEnv("CAMPUSLINK_DOTNET","dotnet"),
+    [resolve(desktop),"--group-relay",url],{windowsHide:true,timeout:65000});
+});
 
 test("Windows native room sends directly to two browsers and receives a reply",async ({browser,baseURL})=>{
   const native=nativeProbe("mesh");

@@ -43,7 +43,7 @@ internal static partial class Program
         if (args.FirstOrDefault()=="--codec-policy") { DesktopVideoProbe.VerifyRatePolicy(); return 0; }
         if (args.FirstOrDefault()=="--office-deltas") { OfficeDeltaProbe.Run(); return 0; }
         if (args is ["--clipboard-formats"]) { ClipboardFormatProbe.Run(); return 0; }
-        if (args.FirstOrDefault() is "--trusted-reconnect" or "--known-signal-guidance" or "--device-request-flow" or "--device-shortcut-flow")
+        if (args.FirstOrDefault() is "--trusted-reconnect" or "--group-relay" or "--known-signal-guidance" or "--device-request-flow" or "--device-shortcut-flow")
             return KnownReconnectProbe.Run(args);
         if (args.FirstOrDefault()=="--nearby-ui") return NearbyUiProbe.Run(args.ElementAtOrDefault(1));
         if (args.FirstOrDefault()=="--nearby-socket") { NearbySocketProbe.RunAsync().GetAwaiter().GetResult(); return 0; }
