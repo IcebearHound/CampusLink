@@ -96,6 +96,8 @@ internal sealed class BundledStreaming(string profileRoot,string? appRoot=null)
         bool changed=Set("sunshineabr","true");
         changed|=Set("screencombinationmode","-1");
         changed|=Set("streamresolutionscale","false");
+        // V+ can substitute a saved host FPS after processing --fps.
+        changed|=Set("remotefps","false");
         // V+ defaults to a native floating menu. The managed window uses DesktopHud instead.
         changed|=Set("overlaymenuplacement","0");
         changed|=Set("connwarnings","false");

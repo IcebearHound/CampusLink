@@ -173,8 +173,8 @@ internal static partial class Program
         clock.Step(89_000);
         Check(!rate.TryChange(allowUpshift:true),"recovery should require 90 seconds");
         clock.Step(1000);
-        Check(!rate.TryChange(),"a recovered manual preset must not close the stream without permission");
-        Check(rate.TryChange(allowUpshift:true) && rate.Current==150 && Kbps()==60_000,"a stable stream should recover one tier and its bitrate");
+        Check(!rate.TryChange(allowUpshift:false),"a manual preset must honor the session opt-out");
+        Check(rate.TryChange() && rate.Current==150 && Kbps()==60_000,"a stable stream should recover one tier and its bitrate");
         rate.ConnectionChanged(true);
         clock.Step(30_000);
         Check(rate.TryChange() && rate.Current==144,"loss after a raise should lower the rate again");
@@ -197,8 +197,8 @@ internal static partial class Program
         foreach (int resolution in new[] { 1,0 })
         {
             clock.Step(90_000);
-            Check(!low.TryChange(),"a resolution increase must not reopen the stream by default");
-            Check(low.TryChange(allowUpshift:true) && low.Current==30 && low.Resolution==resolution,
+            Check(!low.TryChange(allowUpshift:false),"a resolution increase must honor the opt-out");
+            Check(low.TryChange() && low.Current==30 && low.Resolution==resolution,
                 "Recovery should restore the source resolution before raising FPS.");
         }
         var weak=RemoteStreamPreset.SlowStart;
@@ -210,43 +210,59 @@ internal static partial class Program
         }
         Observe(95,good,null);
         Check(adaptive.Current==30 && !adaptive.TryChange(allowUpshift:true),"no upgrade on good control RTT alone");
-        Observe(89,good,30);
+        Observe(29,good,30);
         Observe(1,good with {TimeoutCount=1},30);
-        Observe(89,good,30);
-        Check(!adaptive.TryChange(allowUpshift:true),"a probe timeout should reset the healthy video window");
+        Observe(30,good,30);
+        Check(!adaptive.TryChange(),"a probe timeout should reset the healthy video window");
         clock.Step(20_000);
         adaptive.ObserveLink(good,30);
-        Check(!adaptive.TryChange(allowUpshift:true),"a gap in observations is not sustained recovery");
-        Observe(90,good,30);
-        Check(!adaptive.TryChange(),"a stable 30 FPS session must stay connected");
-        Check(adaptive.TryChange(allowUpshift:true) && adaptive.Current==60 && adaptive.Bitrate(weak,modes)<=12_000,
-            "a weak automatic start should recover to 60 FPS within its conservative bitrate ceiling");
+        Check(!adaptive.TryChange(),"a gap in observations is not sustained recovery");
+        Observe(95,good,10);
+        Check(!adaptive.TryChange(),"idle VRR repeats should not trigger a quality restart");
+        Observe(4,good,30);
+        Check(!adaptive.TryChange(allowUpshift:false),"even a clear link must honor the session opt-out");
+        Check(adaptive.TryChange() && adaptive.Current==165 && adaptive.Bitrate(weak,modes)==12_000,
+            "a temporary slow start should reach native refresh with one restart on a clear link");
+        adaptive=new MoonlightQualityPolicy(180,clock,2,weak.MaxFps,weak.StartMaxFps);
+        Observe(31,good,30);
+        Check(adaptive.TryChange() && adaptive.Current==180,"a clear, busy 30 FPS start should recover after 30 seconds");
+        adaptive=new MoonlightQualityPolicy(165,clock,2,weak.MaxFps,weak.StartMaxFps);
+        var fair=new DesktopLinkQuality(3,70,15,0,8,0,0);
+        Observe(90,fair,30);
+        Check(!adaptive.TryChange(),"moderate conditions must not trigger the fast path");
+        Observe(1,fair,30);
+        Check(adaptive.TryChange() && adaptive.Current==60 && adaptive.Bitrate(weak,modes)<=12_000,
+            "a weak start on a moderate link should still recover in steps");
         adaptive.ConnectionChanged(true);
         clock.Step(30_000);
         Check(adaptive.TryChange() && adaptive.Current==30 && adaptive.Bitrate(weak,modes)<=9_000,
             "video loss after recovery should reduce load again");
         var cautious=RemoteStreamPreset.Recommend(null);
         adaptive=new MoonlightQualityPolicy(180,clock,2,cautious.MaxFps,cautious.StartMaxFps);
-        Observe(95,good,6);
-        Check(adaptive.Current==60 && !adaptive.TryChange(allowUpshift:true),"an idle desktop should not reopen its video for high refresh");
+        Check(cautious.Description(180).Contains("180 FPS") && weak.Description(180).Contains("30 FPS 起步"),
+            "the preflight should distinguish the display ceiling from a temporary slow start");
+        Check(adaptive.Current==180 && adaptive.Bitrate(cautious,modes)==12_000,
+            "shortcut launches must negotiate the high ceiling without raising the bitrate cap");
         for (int second=0;second<600;second++)
         {
-            Observe(1,good,60);
-            Check(!adaptive.TryChange() && adaptive.Current==60,"continuous motion must not interrupt a healthy 60 FPS session");
+            Observe(1,good,(second/30%4) switch { 0=>10,1=>60,2=>120,_=>179 });
+            Check(!adaptive.TryChange() && adaptive.Current==180,"variable FPS within the ceiling must not restart the video");
         }
-        Check(!cautious.Description(180).Contains("180 FPS"),"the default recommendation must not promise an automatic upgrade");
-        Check(adaptive.TryChange(allowUpshift:true) && adaptive.Current==120 && adaptive.Bitrate(cautious,modes)==12_000,"busy stable video should move to 120 FPS without spending more bitrate");
-        Observe(91,good,119);
-        Check(!adaptive.TryChange() && adaptive.Current==120,"disabling upshifts must also prevent a 120 to 180 FPS restart");
-        Check(adaptive.TryChange(allowUpshift:true) && adaptive.Current==180 && adaptive.Bitrate(cautious,modes)==12_000,"shortcut connections should be able to reach 180 FPS");
         adaptive.ConnectionChanged(true);
         clock.Step(30_000);
         Check(adaptive.TryChange() && adaptive.Current==120 && adaptive.Bitrate(cautious,modes)==9_000,"failed high refresh must back off FPS and bitrate together");
         Observe(91,good,119);
-        Check(!adaptive.TryChange(allowUpshift:true),"failed high-refresh trial should not immediately repeat");
+        Check(!adaptive.TryChange(allowUpshift:false) && adaptive.Current==120,"disabling recovery must prevent a 120 to 180 FPS restart");
+        Check(adaptive.TryChange() && adaptive.Current==180 && adaptive.Bitrate(cautious,modes)==12_000,
+            "high refresh should recover automatically after a genuine downgrade");
+        adaptive.ConnectionChanged(true);
+        clock.Step(30_000);
+        Check(adaptive.TryChange() && adaptive.Current==120,"failed high-refresh trial must back off");
+        Observe(91,good,119);
+        Check(!adaptive.TryChange(),"failed high-refresh trial should not immediately repeat");
         Observe(90,good,119);
-        Check(adaptive.TryChange(allowUpshift:true) && adaptive.Current==180,"stable video should recover after the longer wait");
-        Console.WriteLine("PASS stable streams stay open by default, opt-in 180 Hz recovery and loss-driven bitrate backoff");
+        Check(adaptive.TryChange() && adaptive.Current==180,"stable video should recover after the longer wait");
+        Console.WriteLine("PASS no restarts across 10/60/120/179 FPS, fast slow-start recovery, automatic high-refresh restoration and backoff");
 
         // Replay a 2560x1600 Sharp connection: severe jitter with no control probe loss or queue.
         var sharp=RemoteStreamPreset.Sharp;
@@ -276,8 +292,8 @@ internal static partial class Program
         Observe(95,good,5);
         Check(!adaptive.TryChange(allowUpshift:true),"an inactive Sharp stream must not bounce back to full bandwidth");
         Observe(5,good,119);
-        Check(!adaptive.TryChange(),"recovery from a high-refresh stall should not cause a second interruption by default");
-        Check(adaptive.TryChange(allowUpshift:true) && adaptive.Current==180 && Budget()==68_426,
+        Check(!adaptive.TryChange(allowUpshift:false),"a jitter recovery must honor the opt-out");
+        Check(adaptive.TryChange() && adaptive.Current==180 && Budget()==68_426,
             "stable motion should restore the original Sharp target without intermediate restarts");
         Observe(30,jitter,37);
         Check(adaptive.TryChange() && adaptive.Current==120,"a failed recovery must back off again");

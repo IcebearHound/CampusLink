@@ -84,8 +84,8 @@ internal sealed partial class MoonlightViewer : Window
         };
         hud.Menu.Opened+=(_,_)=>shortcuts.IsChecked=getSystemShortcuts();
         hud.Menu.Items.Add(shortcuts);
-        upshift=new MenuItem { Header="自动升档（会短暂重连）",IsCheckable=true,IsChecked=priorView?.AllowUpshift==true,
-            ToolTip="仅本次会话。关闭后仍会自动调节码率，持续卡顿时仍可降档。" };
+        upshift=new MenuItem { Header="自动恢复画质",IsCheckable=true,IsChecked=priorView?.AllowUpshift ?? true,
+            ToolTip="网络恢复后自动提高帧率或分辨率上限，会短暂重连。关闭仅对本次有效，不影响当前上限内的自动提帧。" };
         upshift.SetResourceReference(Control.ForegroundProperty,"Ink");
         hud.Menu.Items.Add(upshift);
         if (openApps is not null) hud.Action("打开远程应用…","window",openApps);

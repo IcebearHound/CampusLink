@@ -9,11 +9,11 @@ internal sealed class MoonlightQualityPolicy
     private readonly int lastResolution;
     private readonly bool automatic;
     private readonly int[] levels;
-    private long? healthySince, motionSince, lastObservation, stalledSince;
+    private long? healthySince, motionSince, lastObservation, stalledSince, clearSince;
     private (int From,int To)? jitterStep;
     private int tier, bitratePenalty;
     private long started, statusSince;
-    private bool poor, lastChangeRaised;
+    private bool poor, lastChangeRaised, limitedStart;
     private int recoverySeconds=90;
 
     internal MoonlightQualityPolicy(uint refreshHz,TimeProvider clock,int lastResolution=0,int maxFps=240,int? startMaxFps=null)
@@ -22,10 +22,10 @@ internal sealed class MoonlightQualityPolicy
         this.lastResolution=lastResolution;
         automatic=startMaxFps.HasValue;
         int target=Initial(refreshHz,maxFps);
-        // Each tier switch reopens the video. Automatic mode needs at most two switches from 60 to native.
+        // These are negotiated ceilings for congestion control, not the live variable frame rate.
         levels=Tiers.Where(fps=>fps<=target && (!automatic || fps==target || fps is 120 or 60 or 30)).ToArray();
         tier=Array.FindIndex(levels,fps=>fps<=(startMaxFps ?? target));
-        // Starting at 60 is not a loss event. Retain the full 12/25 Mbps budget for text and motion.
+        limitedStart=automatic && tier>0;
         bitratePenalty=Current==30 && target>30 ? 1 : 0;
         Started();
     }
@@ -61,7 +61,7 @@ internal sealed class MoonlightQualityPolicy
         if (!poor && (link.TimeoutCount>0 || link.JitterMs>20 || link.Bars is 1 or 2))
             statusSince=now;
         if (lastObservation is not { } last || clock.GetElapsedTime(last,now)>TimeSpan.FromSeconds(3))
-            healthySince=motionSince=stalledSince=null;
+            healthySince=motionSince=stalledSince=clearSince=null;
         lastObservation=now;
         // Jitter is an eight-second rolling statistic. Require longer than a whole window
         // of concurrent slow, non-idle video. Neither an RTT spike nor low FPS alone is loss.
@@ -72,17 +72,19 @@ internal sealed class MoonlightQualityPolicy
         if (!poor && sentFps>0 && link is { Bars:>=3,ProbeCount:>=3,TimeoutCount:0,LatencyMs:not null,JitterMs:<=20 })
         {
             healthySince??=now;
+            if (limitedStart && link is { Bars:4,LatencyMs:<=35,JitterMs:<=8 }) clearSince??=now;
+            else clearSince=null;
             // Don't interrupt a static desktop to offer a refresh rate it isn't using.
             if (sentFps>=Current*.8) motionSince??=now;
             else motionSince=null;
         }
-        else healthySince=motionSince=null;
+        else healthySince=motionSince=clearSince=null;
     }
 
     internal void Started()
     {
         started=statusSince=clock.GetTimestamp();
-        healthySince=motionSince=stalledSince=lastObservation=null;
+        healthySince=motionSince=stalledSince=lastObservation=clearSince=null;
         poor=false; // Moonlight considers a newly started stream good until it detects video loss.
     }
 
@@ -90,13 +92,12 @@ internal sealed class MoonlightQualityPolicy
     {
         if (this.poor==poor) return;
         this.poor=poor;
-        stalledSince=null;
+        healthySince=motionSince=stalledSince=clearSince=null;
+        if (poor) limitedStart=false;
         statusSince=clock.GetTimestamp();
     }
 
-    // Raising the target closes the live SDL window. Only do this if the viewer opted
-    // in for this session; Sunshine can recover bitrate in place without a restart.
-    internal bool TryChange(bool allowUpshift=false)
+    internal bool TryChange(bool allowUpshift=true)
     {
         long now=clock.GetTimestamp();
         if (clock.GetElapsedTime(started,now)<Dwell) return false;
@@ -119,6 +120,14 @@ internal sealed class MoonlightQualityPolicy
             bitratePenalty++;
             lastChangeRaised=false;
         }
+        else if (allowUpshift && limitedStart && clearSince is { } clear && clock.GetElapsedTime(clear,now)>=Dwell &&
+            RecentMotion(now))
+        {
+            // A poor preflight isn't a failed video tier. On a consistently clear link
+            // skip the 30 -> 60 -> 120 -> native sequence of window replacements.
+            tier=bitratePenalty=0;
+            lastChangeRaised=true;
+        }
         else if (allowUpshift && !poor && (tier>0 || Resolution>0) && held>=TimeSpan.FromSeconds(recoverySeconds) && HasRecoveryEvidence(now))
         {
             if (Resolution>0) Resolution--;
@@ -132,14 +141,17 @@ internal sealed class MoonlightQualityPolicy
             lastChangeRaised=true;
         }
         else return false;
+        limitedStart=false;
         Started();
         return true;
     }
 
+    private bool RecentMotion(long now) => lastObservation is { } last && clock.GetElapsedTime(last,now)<=TimeSpan.FromSeconds(3) &&
+        motionSince is { } motion && clock.GetElapsedTime(motion,now)>=TimeSpan.FromSeconds(3);
+
     private bool HasRecoveryEvidence(long now) => (!automatic && jitterStep is null) ||
         (healthySince is { } since && clock.GetElapsedTime(since,now)>=TimeSpan.FromSeconds(recoverySeconds) &&
-         lastObservation is { } last && clock.GetElapsedTime(last,now)<=TimeSpan.FromSeconds(3) &&
-         (Resolution>0 || Current<60 || motionSince is { } motion && clock.GetElapsedTime(motion,now)>=TimeSpan.FromSeconds(3)));
+         (Resolution>0 ? lastObservation is { } last && clock.GetElapsedTime(last,now)<=TimeSpan.FromSeconds(3) : RecentMotion(now)));
 
     // Moonlight V+ logs these transitions from its video frame-loss monitor (CONN_STATUS_*).
     internal static bool? PoorConnection(string line) =>

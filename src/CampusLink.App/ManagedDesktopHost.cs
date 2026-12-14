@@ -133,6 +133,8 @@ internal sealed class ManagedDesktopHost : IDisposable
         string FileIn(string name)=>Path.Combine(folder,name).Replace('\\','/');
         // Foundation manages display modes independently of video encoding and does not
         // recognize dd_configuration_option. Keep the current desktop mode at any stream size.
+        // Only repeat idle frames at 10 FPS. New frames wake the encoder immediately;
+        // Foundation caps the temporary input boost at the negotiated stream FPS.
         return $"""
             address_family = both
             port = 47989
@@ -150,6 +152,11 @@ internal sealed class ManagedDesktopHost : IDisposable
             resolution_change = no_operation
             refresh_rate_change = no_operation
             hdr_prep = no_operation
+            variable_refresh_rate = enabled
+            minimum_fps_target = 10
+            input_activity_boost = enabled
+            input_activity_boost_fps = 240
+            input_activity_boost_window_ms = 150
             file_apps = {FileIn("apps.json")}
             file_state = {FileIn("clients.json")}
             credentials_file = {FileIn("clients.json")}

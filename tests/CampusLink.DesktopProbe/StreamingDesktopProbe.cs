@@ -348,9 +348,9 @@ internal static class StreamingDesktopProbe
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             Check(hud.Menu.IsOpen && shortcuts.IsVisible && shortcuts.IsCheckable && shortcuts.IsChecked,
                 "The collapsed HUD must offer a checked shortcut switch in its settings menu.");
-            var upshift=hud.Menu.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,"自动升档（会短暂重连）"));
-            Check(upshift.IsVisible && upshift.IsCheckable && !viewer.AllowUpshift,
-                "A new session must not have automatic quality restarts enabled for healthy video.");
+            var upshift=hud.Menu.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,"自动恢复画质"));
+            Check(upshift.IsVisible && upshift.IsCheckable && viewer.AllowUpshift,
+                "A new session must automatically recover from a low start or loss-driven fallback.");
             if (preview is not null)
             {
                 var menu=hud.Menu;
@@ -361,8 +361,8 @@ internal static class StreamingDesktopProbe
                 using var file=File.Create(Path.ChangeExtension(preview,"hud.png"));
                 png.Save(file);
             }
-            upshift.IsChecked=true;
-            Check(viewer.AllowUpshift,"The viewer ignored the automatic upshift opt-in.");
+            upshift.IsChecked=false;
+            Check(!viewer.AllowUpshift,"The viewer ignored the automatic upshift opt-out.");
             shortcuts.IsChecked=false;
             Press("转发系统快捷键");
             Check(!forwardShortcuts && !stopped,"The HUD shortcut switch must save off without ending the session.");
@@ -472,7 +472,7 @@ internal static class StreamingDesktopProbe
             try
             {
                 Check(replacementViewer.CaptureView() is { Fullscreen:true, Minimized:true, Hud.Visible:false } restoredView &&
-                    restoredView.Hud==movedState with { Visible=false } && replacementViewer.AllowUpshift,
+                    restoredView.Hud==movedState with { Visible=false } && !replacementViewer.AllowUpshift,
                     "Replacing the video window must retain fullscreen, minimized state, HUD layout and the session upshift option.");
                 replacementViewer.ActivateStream();
                 Check(replacementViewer.CaptureView() is { Fullscreen:true, Minimized:false } &&
@@ -586,6 +586,10 @@ internal static class StreamingDesktopProbe
             !config.Contains("resolution_change = automatic") && !config.Contains("dd_configuration_option = disabled"),
             "The managed Foundation host must leave the physical display mode alone when Moonlight connects.");
         Check(config.Contains("clipboard_sync = disabled"),"Sunshine must leave managed clipboard permissions to CampusLink.");
+        Check(config.Contains("variable_refresh_rate = enabled") && config.Contains("minimum_fps_target = 10") &&
+            config.Contains("input_activity_boost = enabled") && config.Contains("input_activity_boost_fps = 240") &&
+            config.Contains("input_activity_boost_window_ms = 150"),
+            "Managed streams need a low idle floor and immediate input boost within the negotiated ceiling.");
         Check(config.Contains("launch_splash = disabled"),"Sunshine must leave the managed loading UI to CampusLink.");
         Console.WriteLine("PASS Sunshine desktop app catalog, existing pairings, unchanged host display mode and CampusLink clipboard policy");
     }

@@ -61,20 +61,22 @@ internal static class MoonlightProbe
             Check(!File.Exists(snapshot),"An upgraded managed host would restore the old display mode on startup.");
             BundledStreamHost.PrepareDisplayRecovery(host,managed:false);
             Check(File.ReadAllText(snapshot)=="previous display mode","A managed connection lost standalone display recovery.");
-            const string savedPreferences="[General]\nwidth=2560\nheight=1440\nscreencombinationmode=3\nstreamresolutionscale=true\n[hosts]\n1\\hostname=测试电脑\n";
+            const string savedPreferences="[General]\nwidth=2560\nheight=1440\nscreencombinationmode=3\nstreamresolutionscale=true\nremotefps=true\nremotefpsrate=60\n[hosts]\n1\\hostname=测试电脑\n";
             File.WriteAllText(ini,savedPreferences);
             string managed=await bundle.PrepareAsync(BundledStreaming.Client,token,managedClient:true);
             string managedIni=Path.Combine(Path.GetDirectoryName(managed)!,"Moonlight Game Streaming Project","Moonlight.ini");
             var expected=File.ReadAllLines(ini);
             expected[3]="screencombinationmode=-1";
             expected[4]="streamresolutionscale=false";
+            expected[5]="remotefps=false";
             Check(File.ReadAllLines(managedIni).SequenceEqual(expected.Take(1).Append("connwarnings=false").Append("overlaymenuplacement=0").Append("sunshineabr=true").Concat(expected.Skip(1))) && File.ReadAllText(ini)==savedPreferences,
-                "The managed client must override copied scaling and layout without disturbing the standalone preferences.");
+                "The managed client must ignore copied scaling, layout and FPS overrides without disturbing standalone preferences.");
             File.WriteAllText(managedIni,savedPreferences.Replace("screencombinationmode=3","sunshineabr=false\ncustomscreenmode=3",StringComparison.Ordinal));
             await bundle.PrepareAsync(BundledStreaming.Client,token,managedClient:true);
             Check(File.ReadAllLines(managedIni).SequenceEqual(new[] { "[General]", "connwarnings=false", "overlaymenuplacement=0", "screencombinationmode=-1",
-                "width=2560", "height=1440", "sunshineabr=true", "customscreenmode=3", "streamresolutionscale=false", "[hosts]", "1\\hostname=测试电脑" }),
-                "The managed client must also ignore a layout override in an existing profile.");
+                "width=2560", "height=1440", "sunshineabr=true", "customscreenmode=3", "streamresolutionscale=false",
+                "remotefps=false", "remotefpsrate=60", "[hosts]", "1\\hostname=测试电脑" }),
+                "An existing managed profile must not pin the host to its saved 60 FPS override.");
             var window=new MoonlightWindow(null,profile,app).Window;
             var content=(ScrollViewer)window.Content;
             content.Measure(new Size(525,525));
@@ -195,20 +197,23 @@ internal static class MoonlightProbe
             managed.WindowStyle==System.Diagnostics.ProcessWindowStyle.Hidden && managed.RedirectStandardError,
             "The managed launch must use the full 2560x1600, preserve its aspect ratio, and hide external loading.");
         Check(RemoteStreamPreset.Recommend(new(4,21,4,0,5,0,0))==RemoteStreamPreset.HighRefresh &&
-            RemoteStreamPreset.Recommend(new(3,70,15,0,4,0,0))==RemoteStreamPreset.SteadyStart &&
+            RemoteStreamPreset.Recommend(new(3,70,15,0,4,0,0))==RemoteStreamPreset.HighRefresh &&
             RemoteStreamPreset.Recommend(new(2,35,31,0,5,0,0))==RemoteStreamPreset.SlowStart &&
             RemoteStreamPreset.Recommend(new(3,10,2,1,5,0,0),complete:false)==RemoteStreamPreset.SlowStart &&
             RemoteStreamPreset.Recommend(new(3,35,26,0,5,0,0))==RemoteStreamPreset.SlowStart &&
             RemoteStreamPreset.Recommend(new(4,3,1,0,3,0,0),complete:false)==RemoteStreamPreset.Cautious &&
             RemoteStreamPreset.Recommend(null)==RemoteStreamPreset.Cautious,
-            "The suggested preset did not distinguish stable, moderate, poor or unavailable measurements.");
+            "The suggested preset did not distinguish usable, poor or unavailable measurements.");
         foreach (var (preset,hz,expectedFps,expectedKbps) in new[] {
-            (RemoteStreamPreset.Recommend(null),180u,"60","12000"),
+            (RemoteStreamPreset.Recommend(null),180u,"180","12000"),
+            (RemoteStreamPreset.Recommend(null),165u,"165","12000"),
+            (RemoteStreamPreset.Recommend(null),0u,"60","12000"),
+            (RemoteStreamPreset.Recommend(new(4,3,1,0,3,0,0),complete:false),240u,"240","12000"),
             (RemoteStreamPreset.Recommend(new(4,3,1,0,5,0,0)),180u,"180","25000"),
             (RemoteStreamPreset.HighRefresh,179u,"180","25000"),
             (RemoteStreamPreset.HighRefresh,165u,"165","25000"),
             (RemoteStreamPreset.HighRefresh,60u,"60","25000"),
-            (RemoteStreamPreset.Recommend(new(3,70,15,0,4,0,0)),180u,"60","25000"),
+            (RemoteStreamPreset.Recommend(new(3,70,15,0,4,0,0)),180u,"180","25000"),
             (RemoteStreamPreset.Recommend(new(2,35,31,0,5,0,0)),180u,"30","9000"),
             (RemoteStreamPreset.Balanced,180u,"60","25000"),
             (RemoteStreamPreset.Sharp,180u,"180","68426") })
