@@ -20,6 +20,7 @@ internal sealed partial class MoonlightViewer : Window
     private readonly Action<bool> focusChanged;
     private readonly DesktopKeyboardCapture keys;
     private readonly MenuItem full;
+    private readonly MenuItem upshift;
     private readonly Border fullscreenControls;
     private readonly Border desktopCover;
     private readonly Border inputNotice;
@@ -83,6 +84,10 @@ internal sealed partial class MoonlightViewer : Window
         };
         hud.Menu.Opened+=(_,_)=>shortcuts.IsChecked=getSystemShortcuts();
         hud.Menu.Items.Add(shortcuts);
+        upshift=new MenuItem { Header="自动升档（会短暂重连）",IsCheckable=true,IsChecked=priorView?.AllowUpshift==true,
+            ToolTip="仅本次会话。关闭后仍会自动调节码率，持续卡顿时仍可降档。" };
+        upshift.SetResourceReference(Control.ForegroundProperty,"Ink");
+        hud.Menu.Items.Add(upshift);
         if (openApps is not null) hud.Action("打开远程应用…","window",openApps);
         hud.Menu.Items.Add(new Separator());
         hud.Action("结束会话","close",stop);
@@ -199,12 +204,13 @@ internal sealed partial class MoonlightViewer : Window
 
     internal bool CanChangeRate => !closed && focused && !hud.Menu.IsOpen && !hud.Dragging &&
         (IsActive || GetForegroundWindow()==stream);
+    internal bool AllowUpshift => upshift.IsChecked;
 
     internal ViewState CaptureView()
     {
-        if (fullscreen) return new(placement,true,IsIconic(stream),hud.State);
+        if (fullscreen) return new(placement,true,IsIconic(stream),hud.State,AllowUpshift);
         WindowPlacement state=new() { Length=Marshal.SizeOf<WindowPlacement>() };
-        return new(GetWindowPlacement(stream,ref state) ? state : default,false,IsIconic(stream),hud.State);
+        return new(GetWindowPlacement(stream,ref state) ? state : default,false,IsIconic(stream),hud.State,AllowUpshift);
     }
 
     internal bool RequestStreamClose() => PostMessage(stream,0x0010,0,0); // WM_CLOSE
@@ -273,9 +279,9 @@ internal sealed partial class MoonlightViewer : Window
         inputNotice.Visibility=!paused && inputBlocked ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    internal void UpdateMonitor(DesktopLinkQuality quality,StreamPerformance? sample)
+    internal void UpdateMonitor(DesktopLinkQuality quality,StreamPerformance? sample,bool waitingForPeer=false)
     {
-        hud.UpdateLink(quality,"CampusLink 控制通道");
+        hud.UpdateLink(quality,"CampusLink 控制通道",waitingForPeer);
         SetPerformance(sample);
     }
 
@@ -326,7 +332,7 @@ internal sealed partial class MoonlightViewer : Window
         public NativePoint Min,Max;
         public NativeRect Restore;
     }
-    internal readonly record struct ViewState(WindowPlacement Placement,bool Fullscreen,bool Minimized,DesktopHud.ViewState Hud);
+    internal readonly record struct ViewState(WindowPlacement Placement,bool Fullscreen,bool Minimized,DesktopHud.ViewState Hud,bool AllowUpshift);
 
     private delegate bool WindowEnumerator(nint hwnd,nint data);
     [DllImport("user32.dll")] private static extern bool EnumWindows(WindowEnumerator callback,nint data);

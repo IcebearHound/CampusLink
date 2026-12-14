@@ -14,7 +14,7 @@ using CampusLink.Core;
 
 internal static partial class Program
 {
-    private sealed class DesktopTestClock : TimeProvider
+    internal sealed class DesktopTestClock : TimeProvider
     {
         private long ticks;
         public override long TimestampFrequency => TimeSpan.TicksPerSecond;

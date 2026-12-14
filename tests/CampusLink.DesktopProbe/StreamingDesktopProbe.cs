@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Threading;
@@ -74,7 +75,8 @@ internal static class StreamingDesktopProbe
             local.RemoteDescription(await peer.LocalDescriptionAsync(false,token),false);
             await Task.WhenAll(localFiles.AttachAsync(local,token),peerFiles.AttachAsync(peer,token));
             var notice=new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-            using var remote=new RemoteDesktop(main,message=>notice.TrySetResult(message),grants);
+            var clock=new Program.DesktopTestClock();
+            using var remote=new RemoteDesktop(main,message=>notice.TrySetResult(message),grants,clock:clock);
             var tracked=remote.Track(localFiles.Desktop,"流式测试电脑",localFiles.Clipboard)!;
             var clipboardTransitions=new System.Collections.Generic.List<bool>();
             remote.ClipboardSessionChanged+=(_,active)=>clipboardTransitions.Add(active);
@@ -169,12 +171,66 @@ internal static class StreamingDesktopProbe
                 if (DesktopProtocol.TryRead(inbox.Current,out var type,out var current) &&
                     type==DesktopMessage.Presented && current==nativeId) break;
             }
+            clock.Advance(1);
             DesktopProtocol.Send(wire,DesktopMessage.End,nativeId);
             while (remote.LastReport is null) await Task.Delay(10,token);
             Check(remote.LastReport is { Mode:RemoteDesktop.Mode.Screen, Width:32, Height:24, AverageFps:>0 } report &&
                 report.Bytes==image.Length && localFiles.Peer is not null,
                 "A remote stop must report native picture statistics without disconnecting paired devices.");
             Console.WriteLine("PASS streaming availability guidance, scoped trust, request/receipt, cancel and decline without disconnecting files");
+
+            async Task<Guid> StartStream(string phase)
+            {
+                remote.Request(tracked,streaming:true);
+                Guid requestId=await Read(DesktopMessage.StreamRequest);
+                // Stand in only for the handoff to the external media programs. Exercise
+                // the real watchdog, ordered WebRTC channel and end-of-session path.
+                var active=typeof(RemoteDesktop).GetField("session",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(remote)!;
+                var field=active.GetType().GetField("Phase")!;
+                field.SetValue(active,Enum.Parse(field.FieldType,phase));
+                return requestId;
+            }
+
+            async Task<Guid> Read(DesktopMessage expected,Guid? sessionId=null)
+            {
+                while (await inbox.MoveNextAsync())
+                {
+                    if (!DesktopProtocol.TryRead(inbox.Current,out var message,out var found) ||
+                        sessionId.HasValue && sessionId.Value!=found) continue;
+                    if (message==expected) return found;
+                    Check(message!=DesktopMessage.End,"The stream ended while waiting for "+expected);
+                }
+                throw new IOException("The stream channel closed while waiting for "+expected);
+            }
+
+            Guid viewing=await StartStream("Viewing");
+            clock.Advance(8);
+            await Read(DesktopMessage.Pulse,viewing);
+            var metrics=new StreamPerformance(9_000,60,2560,1600).Encode();
+            DesktopProtocol.Send(wire,DesktopMessage.StreamMetrics,viewing,metrics);
+            await Read(DesktopMessage.Probe,viewing); // Received metrics started the monitor.
+            clock.Advance(14);
+            await Read(DesktopMessage.Pulse,viewing);
+            DesktopProtocol.Send(wire,DesktopMessage.Probe,viewing,new byte[8]);
+            await Read(DesktopMessage.ProbeReply,viewing);
+            clock.Advance(12);
+            DesktopProtocol.Send(wire,DesktopMessage.StreamMetrics,Guid.NewGuid(),metrics);
+            DesktopProtocol.Send(wire,DesktopMessage.StreamMetrics,viewing,[1]);
+            DesktopProtocol.Send(wire,DesktopMessage.Probe,viewing,[1]);
+            DesktopProtocol.Send(wire,DesktopMessage.ProbeReply,viewing,new byte[8]);
+            await Read(DesktopMessage.Pulse,viewing);
+            clock.Advance(9);
+            await Read(DesktopMessage.End,viewing);
+            Check(!remote.SessionActive && remote.LastReport?.Outcome.Contains("超过 20 秒")==true && localFiles.Peer is not null,
+                "Local sends, invalid probes and stale session metrics must not keep silent streaming alive.");
+
+            Guid hosting=await StartStream("Hosting");
+            clock.Advance(10);
+            await Read(DesktopMessage.Pulse,hosting);
+            DesktopProtocol.Send(wire,DesktopMessage.End,hosting);
+            while (remote.SessionActive) await Task.Delay(10,token);
+            Check(!wire.Closed.IsCancellationRequested,"An explicit stop during the grace period disconnected files.");
+            Console.WriteLine("PASS streaming control silence, validated peer traffic, bounded timeout and immediate peer stop");
         }
         finally
         {
@@ -255,6 +311,10 @@ internal static class StreamingDesktopProbe
             Check(Elements<TextBlock>(hud).Any(text=>text.Text=="串流不稳 · "+status),
                 "Slow streams must be reported in the CampusLink HUD.");
             viewer.SetStreamHealth(false);
+            viewer.UpdateMonitor(default,null,waitingForPeer:true);
+            Check(VisibleText("正在等待控制通道恢复…") && !stopped,"Brief control silence should be visible without ending the stream.");
+            viewer.UpdateMonitor(new(4,3,1,0,5,0,0),new(24_500,117,1920,1080));
+            Check(VisibleText(status),"Recovered traffic must restore the live HUD.");
             Press("暂停剪贴板同步");
             Check(sync==false,"The stream HUD did not pause the clipboard.");
             Press("恢复剪贴板同步");
@@ -288,6 +348,9 @@ internal static class StreamingDesktopProbe
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             Check(hud.Menu.IsOpen && shortcuts.IsVisible && shortcuts.IsCheckable && shortcuts.IsChecked,
                 "The collapsed HUD must offer a checked shortcut switch in its settings menu.");
+            var upshift=hud.Menu.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,"自动升档（会短暂重连）"));
+            Check(upshift.IsVisible && upshift.IsCheckable && !viewer.AllowUpshift,
+                "A new session must not have automatic quality restarts enabled for healthy video.");
             if (preview is not null)
             {
                 var menu=hud.Menu;
@@ -298,6 +361,8 @@ internal static class StreamingDesktopProbe
                 using var file=File.Create(Path.ChangeExtension(preview,"hud.png"));
                 png.Save(file);
             }
+            upshift.IsChecked=true;
+            Check(viewer.AllowUpshift,"The viewer ignored the automatic upshift opt-in.");
             shortcuts.IsChecked=false;
             Press("转发系统快捷键");
             Check(!forwardShortcuts && !stopped,"The HUD shortcut switch must save off without ending the session.");
@@ -407,8 +472,8 @@ internal static class StreamingDesktopProbe
             try
             {
                 Check(replacementViewer.CaptureView() is { Fullscreen:true, Minimized:true, Hud.Visible:false } restoredView &&
-                    restoredView.Hud==movedState with { Visible=false },
-                    "Replacing the video window must retain fullscreen, minimized state, and HUD mode and location.");
+                    restoredView.Hud==movedState with { Visible=false } && replacementViewer.AllowUpshift,
+                    "Replacing the video window must retain fullscreen, minimized state, HUD layout and the session upshift option.");
                 replacementViewer.ActivateStream();
                 Check(replacementViewer.CaptureView() is { Fullscreen:true, Minimized:false } &&
                     GetWindowRect(replacementHwnd,out var resumedReplacement) && resumedReplacement==full,

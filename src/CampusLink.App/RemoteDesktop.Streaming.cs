@@ -233,6 +233,7 @@ internal sealed partial class RemoteDesktop
         else if (kind==DesktopMessage.StreamMetrics && s.Phase==Phase.Viewing && !s.AwaitingPin &&
             StreamPerformance.Decode(body.Span) is { } sample)
         {
+            Interlocked.Exchange(ref s.LastHeard,clock.GetTimestamp());
             BeginMetrics(s).UpdateStream(sample);
             s.StreamViewer?.SetPerformance(sample);
         }
@@ -422,7 +423,8 @@ internal sealed partial class RemoteDesktop
                 token.ThrowIfCancellationRequested();
                 quality.ObserveLink(s.Link?.Snapshot() ?? default,s.Metrics?.LiveStream is { Kbps:>0 } media ? media.Fps : null);
                 bool shortcutsChanged=forwardSystemShortcuts!=ForwardStreamSystemShortcuts;
-                if (exit.IsCompleted || (!shortcutsChanged && (!viewer.CanChangeRate || !quality.TryChange()))) continue;
+                if (exit.IsCompleted || PeerSilence(s)>SilenceTime) continue;
+                if (!shortcutsChanged && (!viewer.CanChangeRate || !quality.TryChange(viewer.AllowUpshift))) continue;
                 viewState=viewer.CaptureView();
                 if (!viewer.RequestStreamClose()) break;
                 restartFailure=shortcutsChanged ? "未能结束原串流，快捷键设置将在下次连接时生效。" : "未能结束原串流，无法切换画质。";

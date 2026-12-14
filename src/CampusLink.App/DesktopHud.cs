@@ -33,7 +33,7 @@ internal sealed class DesktopHud : Border
     private MenuItem? monitorAction, detailAction, resetAction;
     private FrameworkElement? viewport;
     private string description="";
-    private bool expanded, ready, streamPoor;
+    private bool expanded, ready, streamPoor, waitingForPeer;
     private Point position=new(0,1);
     private const double Edge=10;
     private static readonly Brush[] colors=
@@ -245,8 +245,13 @@ internal sealed class DesktopHud : Border
         RenderSummary();
     }
 
-    internal void UpdateLink(DesktopLinkQuality link,string? channel=null)
+    internal void UpdateLink(DesktopLinkQuality link,string? channel=null,bool waitingForPeer=false)
     {
+        if (this.waitingForPeer!=waitingForPeer)
+        {
+            this.waitingForPeer=waitingForPeer;
+            RenderSummary();
+        }
         int litBars=link.Bars;
         string state=litBars switch { 4=>"稳定",3=>"一般",2=>"不稳",1=>"较差",_=>"暂无数据" };
         string title=$"网络质量：{state}（{litBars} 格）";
@@ -276,7 +281,7 @@ internal sealed class DesktopHud : Border
     {
         string summary=streaming && !expanded && performance is not null
             ? $"{Fps(performance)}  ·  {Bandwidth(performance)}" : description;
-        stats.Text=streamPoor ? "串流不稳 · "+summary : summary;
+        stats.Text=waitingForPeer ? "正在等待控制通道恢复…" : streamPoor ? "串流不稳 · "+summary : summary;
         stats.ToolTip=description;
     }
 

@@ -94,7 +94,9 @@ internal sealed class MoonlightQualityPolicy
         statusSince=clock.GetTimestamp();
     }
 
-    internal bool TryChange()
+    // Raising the target closes the live SDL window. Only do this if the viewer opted
+    // in for this session; Sunshine can recover bitrate in place without a restart.
+    internal bool TryChange(bool allowUpshift=false)
     {
         long now=clock.GetTimestamp();
         if (clock.GetElapsedTime(started,now)<Dwell) return false;
@@ -117,7 +119,7 @@ internal sealed class MoonlightQualityPolicy
             bitratePenalty++;
             lastChangeRaised=false;
         }
-        else if (!poor && (tier>0 || Resolution>0) && held>=TimeSpan.FromSeconds(recoverySeconds) && HasRecoveryEvidence(now))
+        else if (allowUpshift && !poor && (tier>0 || Resolution>0) && held>=TimeSpan.FromSeconds(recoverySeconds) && HasRecoveryEvidence(now))
         {
             if (Resolution>0) Resolution--;
             else if (jitterStep is { } step && tier==step.To)

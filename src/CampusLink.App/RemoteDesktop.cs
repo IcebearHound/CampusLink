@@ -148,6 +148,9 @@ internal sealed partial class RemoteDesktop : IDisposable
     private static readonly TimeSpan DeliveryTime = TimeSpan.FromSeconds(8);
     private static readonly TimeSpan RepairTime = TimeSpan.FromSeconds(12);
     private static readonly TimeSpan SilenceTime = TimeSpan.FromSeconds(6);
+    // Moonlight's video and input can still be live while the ordered desktop lane catches up.
+    // This grace is for silence only; a closed lane or an explicit End always wins.
+    private static readonly TimeSpan StreamSilenceTime = TimeSpan.FromSeconds(20);
     private const int StopHotkey = 0x3a19;
 
     internal RemoteDesktop(Window main,Action<string> notify,DesktopTrustedDevices? trusted=null,Func<KnownDevice,bool>? allowAutomatic=null,TimeProvider? clock=null,
@@ -304,7 +307,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
     }
 
-    private static void UpdateLink(Session s,DesktopLinkMonitor link,int queued,bool canProbe)
+    private void UpdateLink(Session s,DesktopLinkMonitor link,int queued,bool canProbe)
     {
         link.Tick(queued);
         if (canProbe)
@@ -318,9 +321,11 @@ internal sealed partial class RemoteDesktop : IDisposable
         ShowLink(s,quality);
     }
 
-    private static void ShowLink(Session s,DesktopLinkQuality quality)
+    private TimeSpan PeerSilence(Session s) => clock.GetElapsedTime(Interlocked.Read(ref s.LastHeard));
+
+    private void ShowLink(Session s,DesktopLinkQuality quality)
     {
-        if (s.Streaming) s.StreamViewer?.UpdateMonitor(quality,s.Metrics?.LiveStream);
+        if (s.Streaming) s.StreamViewer?.UpdateMonitor(quality,s.Metrics?.LiveStream,PeerSilence(s)>SilenceTime);
         else s.Viewer?.UpdateLink(quality);
     }
 
@@ -347,13 +352,14 @@ internal sealed partial class RemoteDesktop : IDisposable
             if (clock.GetElapsedTime(s.LastHeard).TotalSeconds < (s.Phase==Phase.AppPicking ? 60 : 12)) return false;
             End(s,s.Phase==Phase.AppPicking ? "选择应用超时，请重新发起请求。" : "打开远程应用超时，请重试。");
         }
-        else if (clock.GetElapsedTime(Interlocked.Read(ref s.LastHeard))>SilenceTime)
+        else
         {
+            var limit=s.Streaming && !s.AwaitingPin ? StreamSilenceTime : SilenceTime;
+            if (PeerSilence(s)<=limit) return false;
             // Do not send the next request behind the old stream's queued pixels.
             if (s.Parent is null) s.Peer.NeedsFreshChannel=s.Peer.CanRepair;
-            End(s,"远程桌面连接超时（超过 6 秒未收到对方响应），已结束。");
+            End(s,$"远程桌面连接超时（超过 {limit.TotalSeconds:0} 秒未收到对方响应），已结束。");
         }
-        else return false;
         return true;
     }
 
@@ -650,10 +656,15 @@ internal sealed partial class RemoteDesktop : IDisposable
         {
             Span<byte> reply=stackalloc byte[sizeof(long)+sizeof(int)];
             int size=DesktopLinkMonitor.WriteReply(body.Span,s.Peer.Wire.BufferedBytes,reply);
-            if (size>0) TrySend(s.Peer,s.Id,DesktopMessage.ProbeReply,reply[..size]);
+            if (size==0) return;
+            if (s.Streaming) Interlocked.Exchange(ref s.LastHeard,clock.GetTimestamp());
+            TrySend(s.Peer,s.Id,DesktopMessage.ProbeReply,reply[..size]);
         }
         else if (kind==DesktopMessage.ProbeReply && s.Link is { } link && link.ReceiveReply(body.Span))
+        {
+            if (s.Streaming) Interlocked.Exchange(ref s.LastHeard,clock.GetTimestamp());
             ShowLink(s,link.Snapshot());
+        }
     }
 
     private void Offer(Peer peer,Guid id,string? key,bool app)

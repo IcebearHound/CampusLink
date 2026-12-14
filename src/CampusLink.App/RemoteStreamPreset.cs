@@ -22,10 +22,8 @@ internal sealed record RemoteStreamPreset(string Name,int Width,int Height,int M
 
     internal string Description(uint refreshHz)
     {
-        int target=MoonlightQualityPolicy.Initial(refreshHz,MaxFps);
         int start=MoonlightQualityPolicy.Initial(refreshHz,StartMaxFps ?? MaxFps);
-        string fps=start<target ? $"{start} FPS 起步，稳定后可达 {target} FPS" : $"{target} FPS";
-        return $"源画面最高 {Width} × {Height} · {fps} · 码率上限 {MaxKbps/1000} Mbps";
+        return $"源画面最高 {Width} × {Height} · {start} FPS · 码率上限 {MaxKbps/1000} Mbps";
     }
 
     internal int Bitrate(MoonlightDisplay display,int fps)
