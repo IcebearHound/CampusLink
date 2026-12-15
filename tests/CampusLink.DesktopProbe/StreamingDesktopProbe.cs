@@ -233,7 +233,7 @@ internal static class StreamingDesktopProbe
             Check(!wire.Closed.IsCancellationRequested,"An explicit stop during the grace period disconnected files.");
             Console.WriteLine("PASS streaming control silence, validated peer traffic, bounded timeout and immediate peer stop");
 
-            // Exercise the real media loop against two owned native windows. Only
+            // Exercise the real media loop against owned native windows. Only
             // Moonlight launch and SDL window discovery are replaced by the fixture.
             Guid recovering=await StartStream("Viewing");
             const BindingFlags flags=BindingFlags.NonPublic|BindingFlags.Instance;
@@ -248,7 +248,7 @@ internal static class StreamingDesktopProbe
             ManagedDesktopProcess Launch(ProcessStartInfo command)
             {
                 commands.Add(command.ArgumentList.ToArray());
-                return StartFixture("--managed-stream-window",redirect:true);
+                return StartFixture(commands.Count==4 ? "--managed-stream-mouse-toggle" : "--managed-stream-window",redirect:true);
             }
             static nint Find(int pid)
             {
@@ -269,7 +269,16 @@ internal static class StreamingDesktopProbe
                 await loop;
                 throw new IOException("Stream ended instead of recovering.");
             }
-            var first=await NextViewer(null);
+            var desktopViewer=await NextViewer(null);
+            var mouse=Elements<DesktopHud>(desktopViewer).Single().Menu.Items.OfType<MenuItem>()
+                .Single(item=>Equals(item.Header,"游戏鼠标（相对移动）"));
+            Check(!mouse.IsChecked && commands.Single().Contains("--absolute-mouse"),"New sessions must start in desktop mode.");
+            mouse.IsChecked=true;
+            var first=await NextViewer(desktopViewer);
+            Check(first.GameMouse && commands.Count==2 &&
+                commands[0].Select(arg=>arg=="--absolute-mouse" ? "--no-absolute-mouse" : arg).SequenceEqual(commands[1]) &&
+                Elements<TextBlock>(first).Any(label=>label.IsVisible && label.Text.Contains("Ctrl+Alt+Shift+Z")),
+                "The HUD must switch only mouse mode and explain how to release capture.");
             DesktopProtocol.Send(wire,DesktopMessage.StreamMetrics,recovering,metrics);
             Elements<DesktopHud>(first).Single().Menu.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,"暂停剪贴板同步"))
                 .RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
@@ -290,7 +299,7 @@ internal static class StreamingDesktopProbe
             DesktopProtocol.Send(wire,DesktopMessage.StreamInactive,recovering);
             await Barrier();
             var second=await NextViewer(first);
-            Check(commands.Count==2 && commands[0].SequenceEqual(commands[1]) &&
+            Check(commands.Count==3 && second.GameMouse && commands[1].SequenceEqual(commands[2]) &&
                 clipboardTransitions.SequenceEqual(new[]{true}) && !localFiles.Clipboard.Enabled &&
                 Elements<DesktopHud>(second).Single().Menu.Items.OfType<MenuItem>().Any(item=>Equals(item.Header,"恢复剪贴板同步")),
                 "Recovery must keep the authorized session, paused clipboard and original video settings.");
@@ -300,14 +309,17 @@ internal static class StreamingDesktopProbe
             var child=(ManagedDesktopProcess)sessionType.GetField("StreamProcess")!.GetValue(active)!;
             child.Process.Kill(); // Only the probe's own media fixture.
             var third=await NextViewer(second);
-            Check(commands.Count==3 && commands[0].SequenceEqual(commands[2]) && localFiles.Clipboard.Enabled &&
+            Check(commands.Count==4 && commands[1].SequenceEqual(commands[3]) && localFiles.Clipboard.Enabled &&
                 clipboardTransitions.SequenceEqual(new[]{true}),"Abnormal process exit must preserve active clipboard and quality.");
+            while (third.GameMouse) await Task.Delay(20,token);
+            await Task.Delay(1100,token);
+            Check(commands.Count==4 && !third.StreamClosed,"Native mouse toggle must update the HUD without a restart.");
             Check(third.RequestStreamClose(),"Close the native viewer");
             await loop.WaitAsync(token);
             await Read(DesktopMessage.End,recovering);
-            Check(commands.Count==3 && !remote.SessionActive && clipboardTransitions.SequenceEqual(new[]{true,false}),
+            Check(commands.Count==4 && !remote.SessionActive && clipboardTransitions.SequenceEqual(new[]{true,false}),
                 "An intentional native close must stop once, without reconnecting.");
-            Console.WriteLine("PASS video loss and crash with live control, same-session reconnect, paused/active clipboard and normal close");
+            Console.WriteLine("PASS relative mouse, native toggle, video loss and crash, same-session reconnect, paused/active clipboard and normal close");
 
             // Failed first launch, not a mid-stream loss. A missing profile should
             // produce actionable guidance on the viewer, not an administrator action.
@@ -484,6 +496,9 @@ internal static class StreamingDesktopProbe
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             Check(hud.Menu.IsOpen && shortcuts.IsVisible && shortcuts.IsCheckable && shortcuts.IsChecked,
                 "The collapsed HUD must offer a checked shortcut switch in its settings menu.");
+            var mouse=hud.Menu.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,"游戏鼠标（相对移动）"));
+            Check(mouse.IsVisible && mouse.IsCheckable && !viewer.GameMouse && mouse.InputGestureText=="Ctrl+Alt+Shift+M",
+                "The collapsed HUD must show the native game mouse shortcut.");
             var upshift=hud.Menu.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,"自动恢复画质"));
             Check(upshift.IsVisible && upshift.IsCheckable && viewer.AllowUpshift,
                 "A new session must automatically recover from a low start or loss-driven fallback.");

@@ -408,6 +408,7 @@ internal sealed partial class RemoteDesktop
         var recovery=s.Recovery=new StreamRecovery(clock);
         MoonlightViewer.ViewState? viewState=null;
         bool clipboardEnabled=true;
+        bool gameMouse=false;
         s.AwaitingPin=false;
         TimeSpan? retry=null;
         while (session==s)
@@ -428,7 +429,7 @@ internal sealed partial class RemoteDesktop
             token.ThrowIfCancellationRequested();
             bool forwardSystemShortcuts=ForwardStreamSystemShortcuts;
             var command=MoonlightStream.ManagedCommand(path,endpoint,resolutions[quality.Resolution],quality.Current,
-                quality.Bitrate(preset,resolutions),forwardSystemShortcuts);
+                quality.Bitrate(preset,resolutions),forwardSystemShortcuts,gameMouse);
             using var process=startProcess(command);
             quality.Started();
             recovery.Started();
@@ -440,10 +441,18 @@ internal sealed partial class RemoteDesktop
                 if (e.Data is not { } line) return;
                 var video=MoonlightViewer.VideoDescription(line);
                 var poor=MoonlightQualityPolicy.PoorConnection(line);
-                if (video is null && poor is null) return;
+                // V+ handles Ctrl+Alt+Shift+M itself. Follow its confirmed mode switch, not
+                // Ctrl+Alt+Shift+Z (temporary release), without restarting a live stream.
+                bool mouseToggled=line.EndsWith(" - SDL Info (0): Detected mouse mode toggle combo",StringComparison.Ordinal);
+                if (video is null && poor is null && !mouseToggled) return;
                 _=main.Dispatcher.InvokeAsync(()=>
                 {
                     if (session!=s || s.StreamProcess!=process) return;
+                    if (mouseToggled)
+                    {
+                        gameMouse=!gameMouse;
+                        s.StreamViewer?.SetNativeMouseMode(gameMouse);
+                    }
                     if (poor is { } state)
                     {
                         quality.ConnectionChanged(state);
@@ -484,7 +493,8 @@ internal sealed partial class RemoteDesktop
                 ()=>End(s,"本机显示器已关闭，远程桌面已结束。"),
                 ()=>ForwardStreamSystemShortcuts,TrySetStreamSystemShortcuts,
                 s.Viewer?.WindowState ?? WindowState.Normal,viewState,clipboardEnabled,
-                s.Peer.Wire.SupportsRemoteAppWindows ? ()=>OpenAppPicker(s) : null,openTransfer:TransferAction(s));
+                s.Peer.Wire.SupportsRemoteAppWindows ? ()=>OpenAppPicker(s) : null,openTransfer:TransferAction(s),
+                initialGameMouse:gameMouse);
             if (session!=s) { viewer.Dismiss(); return; }
             s.StreamViewer=viewer;
             viewer.SetDesktopState(s.DesktopPaused,s.StreamInputBlocked);
@@ -517,20 +527,24 @@ internal sealed partial class RemoteDesktop
                 }
                 quality.ObserveLink(s.Link?.Snapshot() ?? default,s.Metrics?.LiveStream is { Kbps:>0 } media ? media.Fps : null);
                 bool shortcutsChanged=forwardSystemShortcuts!=ForwardStreamSystemShortcuts;
+                bool mouseChanged=gameMouse!=viewer.GameMouse;
                 if (exit.IsCompleted || PeerSilence(s)>SilenceTime) continue;
-                if (!shortcutsChanged && (!viewer.CanChangeRate || !quality.TryChange(viewer.AllowUpshift))) continue;
+                if (!mouseChanged && !shortcutsChanged && (!viewer.CanChangeRate || !quality.TryChange(viewer.AllowUpshift))) continue;
                 if (!viewer.RequestStreamClose()) break;
-                restartFailure=shortcutsChanged ? "未能结束原串流，快捷键设置将在下次连接时生效。" : "未能结束原串流，无法切换画质。";
+                restartFailure=mouseChanged ? "未能结束原串流，无法切换鼠标模式。" :
+                    shortcutsChanged ? "未能结束原串流，快捷键设置将在下次连接时生效。" : "未能结束原串流，无法切换画质。";
                 s.StreamViewer=null;
                 viewer.Dismiss();
                 var size=resolutions[quality.Resolution].Size;
-                ShowStreamRequest(s,shortcutsChanged ? "正在应用快捷键设置，重新连接画面…" :
+                ShowStreamRequest(s,mouseChanged ? (viewer.GameMouse ? "正在切换至游戏鼠标…" : "正在切换至桌面鼠标…") :
+                    shortcutsChanged ? "正在应用快捷键设置，重新连接画面…" :
                     size.IsEmpty ? $"正在切换至 {quality.Current} FPS…" :
                     $"正在切换至 {size.Width} × {size.Height} · {quality.Current} FPS…");
                 break;
             }
 
             token.ThrowIfCancellationRequested();
+            gameMouse=viewer.GameMouse;
             if (restartFailure is null && !retry.HasValue)
             {
                 bool normalClose=exit.IsCompleted ? process.Process.ExitCode==0 : !recovery.Disconnected;

@@ -131,7 +131,10 @@ internal static class MoonlightProbe
         string path=Path.Combine(Path.GetTempPath(),"Moonlight Fixture","Moonlight.exe");
         string target=loopback.MoonlightAddress(resolved!);
         var display=new MoonlightDisplay(new(2560,1600),165);
-        var pair=MoonlightStream.Command(path,target,true,MoonlightQuality.Adaptive,true,display);
+        var pair=MoonlightStream.Command(path,target,true,MoonlightQuality.Adaptive,true,display,gameMouse:true);
+        var game=MoonlightStream.Command(path,target,false,MoonlightQuality.Adaptive,true,display,gameMouse:true);
+        Check(game.ArgumentList.Count(arg=>arg=="--no-absolute-mouse")==1 && !game.ArgumentList.Contains("--absolute-mouse"),
+            "Standalone game streams must select only relative mouse input.");
         Check(!pair.UseShellExecute && pair.FileName==path && pair.WorkingDirectory==Path.GetDirectoryName(path) &&
             pair.ArgumentList.SequenceEqual(new[] { "pair",$"[::1]:{ep.Port}" }),"Pair command altered its executable or target");
         foreach (var (preset,resolution,fps,bitrate) in new[]
@@ -242,6 +245,8 @@ internal static class MoonlightProbe
         root.UpdateLayout();
         var mode=Descendants<ComboBox>(root).Single(x=>AutomationProperties.GetName(x)=="串流画质");
         Check(Equals(mode.SelectedValue,MoonlightQuality.Adaptive),"Adaptive mode is not the default.");
+        Check(Descendants<CheckBox>(root).Single(x=>Equals(x.Content,"游戏鼠标（相对移动）")).IsChecked==false,
+            "The standalone game mouse option must be opt-in.");
         var start=Descendants<Button>(root).Single(x=>Equals(x.Content,"开始串流"));
         start.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Check(Descendants<TextBlock>(root).Any(x=>x.Text.StartsWith("请输入可路由",StringComparison.Ordinal)),

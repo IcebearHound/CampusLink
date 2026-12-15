@@ -191,9 +191,9 @@ internal static class MoonlightStream
     }
 
     internal static ProcessStartInfo ManagedCommand(string executable,string address,MoonlightDisplay display,int fps,
-        int bitrateKbps,bool forwardSystemShortcuts=true)
+        int bitrateKbps,bool forwardSystemShortcuts=true,bool gameMouse=false)
     {
-        var command=Command(executable,address,pair:false,MoonlightQuality.Adaptive,statistics:false,display,fps,bitrateKbps);
+        var command=Command(executable,address,pair:false,MoonlightQuality.Adaptive,statistics:false,display,fps,bitrateKbps,gameMouse);
         command.Environment.Remove("MOONLIGHT_CLIPBOARD_HELPER");
         command.ArgumentList.Add("--display-mode");
         command.ArgumentList.Add("windowed");
@@ -207,7 +207,7 @@ internal static class MoonlightStream
     }
 
     internal static ProcessStartInfo Command(string executable,string address,bool pair,MoonlightQuality quality,bool statistics,
-        MoonlightDisplay display=default,int? adaptiveFps=null,int? adaptiveBitrate=null)
+        MoonlightDisplay display=default,int? adaptiveFps=null,int? adaptiveBitrate=null,bool gameMouse=false)
     {
         var start=OpenClient(executable);
         start.ArgumentList.Add(pair ? "pair" : "stream");
@@ -242,7 +242,8 @@ internal static class MoonlightStream
                     start.ArgumentList.Add(bitrate.ToString(CultureInfo.InvariantCulture));
                 }
             }
-            start.ArgumentList.Add("--absolute-mouse");
+            // Shared by V+ and standard Moonlight. Relative motion keeps turning beyond the screen edge.
+            start.ArgumentList.Add(gameMouse ? "--no-absolute-mouse" : "--absolute-mouse");
             start.ArgumentList.Add("--no-quit-after");
             start.ArgumentList.Add(statistics ? "--performance-overlay" : "--no-performance-overlay");
         }

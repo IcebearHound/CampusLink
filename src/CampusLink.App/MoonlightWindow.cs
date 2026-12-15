@@ -33,6 +33,8 @@ internal sealed class MoonlightWindow
         }
     };
     private readonly CheckBox statistics=new() { Content="显示串流统计",Margin=new(0,9,0,0) };
+    private readonly CheckBox gameMouse=new() { Content="游戏鼠标（相对移动）",Margin=new(0,9,0,0),
+        ToolTip="点击画面捕获鼠标。Ctrl+Alt+Shift+Z 释放，Ctrl+Alt+Shift+M 切换鼠标模式。" };
     private readonly TextBlock client,feedback,modeHint;
     private readonly Button openClient;
     private readonly Button useBundled;
@@ -62,6 +64,7 @@ internal sealed class MoonlightWindow
         modeHint.Margin=new(0,4,0,0);
         form.Children.Add(modeHint);
         form.Children.Add(statistics);
+        form.Children.Add(gameMouse);
 
         var setup=new WrapPanel { Margin=new(0,15,0,0) };
         form.Children.Add(setup);
@@ -278,7 +281,8 @@ internal sealed class MoonlightWindow
             await target.CheckControlPortAsync(ip,timeout.Token);
             if (closing.IsCancellationRequested) return;
             var display=!pair && Adaptive ? MoonlightStream.DisplayMode(Window) : default;
-            using var launched=Process.Start(MoonlightStream.Command(path,target.MoonlightAddress(ip),pair,preset,overlay,display));
+            using var launched=Process.Start(MoonlightStream.Command(path,target.MoonlightAddress(ip),pair,preset,overlay,display,
+                gameMouse:gameMouse.IsChecked==true));
             string result=pair ? "请在 Sunshine 管理页输入 Moonlight 显示的 PIN；成功后回来开始串流。" :
                 preset==MoonlightQuality.Adaptive ? "已打开 Moonlight V+。实际分辨率和码率可在串流统计中查看。" :
                 "已打开 Moonlight。连接进度、画质统计和错误将显示在 Moonlight 中。";

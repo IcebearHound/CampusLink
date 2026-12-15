@@ -26,12 +26,18 @@ internal static partial class Program
     private static int Main(string[] args)
     {
         if (args is ["--managed-stream-child"]) { Thread.Sleep(TimeSpan.FromSeconds(30)); return 0; }
-        if (args is ["--managed-stream-window"])
+        if (args is ["--managed-stream-window" or "--managed-stream-mouse-toggle"])
         {
             using var window=new System.Windows.Forms.Form
             {
                 Text="Moonlight test stream",Width=680,Height=420,FormBorderStyle=System.Windows.Forms.FormBorderStyle.None
             };
+            if (args[0]=="--managed-stream-mouse-toggle")
+                window.Shown+=(_,_) =>
+                {
+                    Console.Error.WriteLine("00:00:01 - SDL Info (0): Detected mouse capture toggle combo");
+                    Console.Error.WriteLine("00:00:02 - SDL Info (0): Detected mouse mode toggle combo");
+                };
             System.Windows.Forms.Application.Run(window);
             return 0;
         }

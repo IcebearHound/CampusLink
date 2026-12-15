@@ -20,10 +20,13 @@ internal sealed partial class MoonlightViewer : Window
     private readonly Action<bool> focusChanged;
     private readonly DesktopKeyboardCapture keys;
     private readonly MenuItem full;
+    private readonly MenuItem gameMouse;
     private readonly MenuItem upshift;
     private readonly Border fullscreenControls;
     private readonly Border desktopCover;
     private readonly Border inputNotice;
+    private readonly Border mouseHint;
+    private readonly DispatcherTimer hintTimer=new() { Interval=TimeSpan.FromSeconds(6) };
     private DesktopDisplayPower? power;
     private WindowPlacement placement;
     private int originalStyle;
@@ -32,7 +35,8 @@ internal sealed partial class MoonlightViewer : Window
     internal MoonlightViewer(nint stream,string title,bool clipboard,Action<bool> syncClipboard,
         Action<bool> focusChanged,Action stop,Action displayOff,Func<bool> getSystemShortcuts,Func<bool,bool> setSystemShortcuts,
         WindowState initialState=WindowState.Normal,
-        ViewState? priorView=null,bool clipboardEnabled=true,Action? openApps=null,Action<Window>? openTransfer=null)
+        ViewState? priorView=null,bool clipboardEnabled=true,Action? openApps=null,Action<Window>? openTransfer=null,
+        bool initialGameMouse=false)
     {
         this.stream=stream;
         this.focusChanged=focusChanged;
@@ -70,6 +74,11 @@ internal sealed partial class MoonlightViewer : Window
         full=hud.Action("全屏","maximize",ToggleFullscreen);
         full.InputGestureText="F11";
         hud.Action("最小化","minimize",MinimizeStream);
+        gameMouse=new MenuItem { Header="游戏鼠标（相对移动）",IsCheckable=true,IsChecked=initialGameMouse,
+            InputGestureText="Ctrl+Alt+Shift+M",
+            ToolTip="菜单切换会短暂重连，快捷键可即时切换。按 Ctrl+Alt+Shift+Z 临时释放鼠标。" };
+        gameMouse.SetResourceReference(Control.ForegroundProperty,"Ink");
+        hud.Menu.Items.Add(gameMouse);
         hud.AddMonitorActions("Ctrl+Alt+Shift+S");
         if (priorView is { } saved) hud.State=saved.Hud;
         hud.ShowSignal();
@@ -114,10 +123,21 @@ internal sealed partial class MoonlightViewer : Window
                 Foreground=Brushes.WhiteSmoke,TextWrapping=TextWrapping.Wrap
             }
         };
-        var viewport=new Grid { Children={hud,inputNotice,fullscreenControls,desktopCover} };
+        mouseHint=new Border
+        {
+            Visibility=Visibility.Collapsed,CornerRadius=new(7),Background=hud.Background,Padding=new(12,9,12,9),
+            Margin=new(16,44,16,0),IsHitTestVisible=false,HorizontalAlignment=HorizontalAlignment.Center,
+            VerticalAlignment=VerticalAlignment.Top,Child=new TextBlock
+            {
+                Text="游戏鼠标 · 点击画面捕获，Ctrl+Alt+Shift+Z 释放\nCtrl+Alt+Shift+M 切回桌面鼠标，F11 退出全屏",
+                Foreground=Brushes.WhiteSmoke,TextWrapping=TextWrapping.Wrap
+            }
+        };
+        hintTimer.Tick+=(_,_)=>ShowMouseHint(false);
+        var viewport=new Grid { Children={hud,mouseHint,inputNotice,fullscreenControls,desktopCover} };
         Content=viewport;
         hud.Attach(viewport,()=> { if (IsActive) ActivateStream(); });
-        keys=new(Dispatcher,stream,()=>IsVisible,vk=>vk!=0x7a && (vk!=0x1b || !fullscreen) && !IsHudShortcut(vk),(vk,down)=>
+        keys=new(Dispatcher,stream,()=>IsVisible,vk=>vk!=0x7a && (vk!=0x1b || !fullscreen || GameMouse) && !IsHudShortcut(vk),(vk,down)=>
         {
             if (!down) return;
             if (vk==HudKey) hud.ToggleDetails();
@@ -140,6 +160,7 @@ internal sealed partial class MoonlightViewer : Window
         {
             closed=true;
             tracking.Stop();
+            hintTimer.Stop();
             keys.Dispose();
             power?.Dispose();
             if (focused) focusChanged(false);
@@ -147,6 +168,7 @@ internal sealed partial class MoonlightViewer : Window
             // distinguishes a normal native close from a failed media process.
         };
         Show();
+        if (initialGameMouse) ShowMouseHint(true);
         if (priorView is { Fullscreen:true }) ToggleFullscreen(activate:false);
         if (priorView is { Minimized:true } && !IsIconic(stream)) _=ShowWindow(stream,7); // SW_SHOWMINNOACTIVE
         TrackWindow();
@@ -206,6 +228,21 @@ internal sealed partial class MoonlightViewer : Window
     internal bool CanChangeRate => !closed && focused && !hud.Menu.IsOpen && !hud.Dragging &&
         (IsActive || GetForegroundWindow()==stream);
     internal bool AllowUpshift => upshift.IsChecked;
+    internal bool GameMouse => gameMouse.IsChecked;
+
+    internal void SetNativeMouseMode(bool relative)
+    {
+        gameMouse.IsChecked=relative;
+        ShowMouseHint(relative);
+    }
+
+    private void ShowMouseHint(bool show)
+    {
+        hintTimer.Stop();
+        show=show && !closed && inputNotice.Visibility!=Visibility.Visible && desktopCover.Visibility!=Visibility.Visible;
+        mouseHint.Visibility=show ? Visibility.Visible : Visibility.Collapsed;
+        if (show) hintTimer.Start();
+    }
 
     internal ViewState CaptureView()
     {
@@ -276,6 +313,7 @@ internal sealed partial class MoonlightViewer : Window
 
     internal void SetDesktopState(bool paused,bool inputBlocked)
     {
+        if (paused || inputBlocked) ShowMouseHint(false);
         desktopCover.Visibility=paused ? Visibility.Visible : Visibility.Collapsed;
         inputNotice.Visibility=!paused && inputBlocked ? Visibility.Visible : Visibility.Collapsed;
     }
