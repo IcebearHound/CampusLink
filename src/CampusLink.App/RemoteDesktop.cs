@@ -56,6 +56,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         public ManagedDesktopProcess? StreamProcess;
         public Task<string>? PreparedClient;
         public StreamRecovery? Recovery;
+        public StreamProfiles FirewallIssue;
         public MoonlightViewer? StreamViewer;
         public Task<bool>? StreamPairConfirmation;
         public string? StreamVideo;
@@ -1178,6 +1179,7 @@ internal sealed partial class RemoteDesktop : IDisposable
     {
         disposed=true;
         reportWindow?.Close();
+        firewallWindow?.Close();
         pendingRepair=null;
         SystemEvents.SessionSwitch-=SessionSwitch;
         SystemEvents.DisplaySettingsChanged-=DisplayChanged;

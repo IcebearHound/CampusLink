@@ -23,6 +23,12 @@ public partial class App : Application
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        if (e.Args.FirstOrDefault()==StreamFirewall.RepairSwitch)
+        {
+            // Do not join the desktop instance or start the network stack as administrator.
+            Shutdown(e.Args is [_,var sid] ? StreamFirewall.RepairElevated(sid) : 1);
+            return;
+        }
         if (e.Args.FirstOrDefault() == "--repair-dhcpv6")
         {
             if (e.Args is ["--repair-dhcpv6", var nic] && Guid.TryParseExact(nic, "D", out var adapter))

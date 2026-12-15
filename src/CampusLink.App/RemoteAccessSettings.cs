@@ -39,6 +39,7 @@ internal sealed class RemoteAccessSettings
         };
         AddOverview(body,window);
         AddShortcutSettings(body,window);
+        body.Children.Add(new StreamFirewallPanel(profileRoot));
         if (desktop.LastReport is not null)
         {
             var reports=new WrapPanel { Margin=new(0,10,0,0) };

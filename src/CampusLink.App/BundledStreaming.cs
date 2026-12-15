@@ -20,6 +20,8 @@ internal sealed class BundledStreaming(string profileRoot,string? appRoot=null)
 
     internal bool Available(StreamComponent component) => File.Exists(Path.Combine(packages,component.Archive));
 
+    internal string HostPath => Path.Combine(root,Path.GetFileNameWithoutExtension(Host.Archive),Host.Executable);
+
     internal async Task<string> PrepareAsync(StreamComponent component,CancellationToken token,bool managedClient=false)
     {
         string archive=Path.Combine(packages,component.Archive);

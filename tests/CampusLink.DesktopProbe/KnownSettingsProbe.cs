@@ -47,9 +47,23 @@ internal static class KnownSettingsProbe
             var flow=fixture.Dispatcher.InvokeAsync(()=>new RemoteAccessSettings(fixture,receiver,desktop,restarted.Devices,()=>openedDevices=true).Show());
             Window dialog;
             while (Application.Current.Windows.Cast<Window>().SingleOrDefault(w=>w.Title=="远程访问 · CampusLink" && w.IsVisible) is not { } open)
+            {
+                if (flow.Task.IsCompleted) { await flow.Task; throw new IOException("Remote settings closed before display."); }
                 await Task.Delay(15,ct);
+            }
             dialog=Application.Current.Windows.Cast<Window>().Single(w=>w.Title=="远程访问 · CampusLink" && w.IsVisible);
             var advanced=Find<Expander>(dialog).Single();
+            var firewall=Find<StreamFirewallPanel>(dialog).Single();
+            while (!Find<Button>(firewall).Single().IsEnabled) await Task.Delay(15,ct);
+            if (!firewall.IsVisible || !Find<TextBlock>(firewall).Any(t=>t.Text=="串流防火墙"))
+                throw new IOException("The host firewall check must be accessible without expanding manual settings.");
+            var prompt=new StreamFirewallPanel(Profile.DefaultRoot,hideWhenReady:true);
+            prompt.ShowState(new StreamFirewallState(StreamProfiles.Private,StreamProfiles.Private,0));
+            if (!Equals(Find<Button>(prompt).Single().Content,"一键修复") ||
+                !Find<TextBlock>(prompt).Any(t=>t.Text.Contains("专用网络缺少串流规则") && t.Text.Contains("来源地址不限")))
+                throw new IOException("An incomplete default profile needs a local repair action and a scope notice.");
+            prompt.ShowState(default(StreamFirewallState));
+            if (prompt.Visibility!=Visibility.Collapsed) throw new IOException("Healthy hosts should not prompt for repair.");
             if (advanced.IsExpanded || Find<TextBox>(dialog).Any(t=>t.IsVisible) ||
                 Find<Button>(dialog).Any(p=>p.IsVisible && p.Content is ("连接" or "唤醒" or "唤醒并登录" or "IPv6 串流…")) ||
                 !Find<TextBlock>(dialog).Any(t=>t.IsVisible && t.Text=="已配对 1 台  ·  已获取 1 台的唤醒资料"))

@@ -92,6 +92,7 @@ internal sealed partial class RemoteDesktop
         var actions=Buttons(panel);
         ActionButton(actions,"拒绝",()=>End(s,decline:true));
         ActionButton(actions,"允许控制",()=>_ = StartStreamHost(s,grant is not null || remember.IsChecked==true,clipboard.IsChecked==true),primary:true);
+        panel.Children.Add(new StreamFirewallPanel(WorkspaceOwner.LocalProfilePath,hideWhenReady:true));
         prompt.Closed+=(_,_)=> { if (session==s && s.Window==prompt) End(s,decline:true,close:false); };
         requests.Show(prompt);
     }
@@ -113,6 +114,7 @@ internal sealed partial class RemoteDesktop
         var token=s.Life.Token;
         try
         {
+            var firewall=StreamFirewall.InspectAsync(workspace.LocalProfilePath);
             string executable=await new BundledStreaming(workspace.LocalProfilePath).PrepareAsync(BundledStreaming.Host,token);
             var host=await ManagedDesktopHost.StartAsync(workspace.LocalProfilePath,executable,key,token);
             if (session!=s) {host.Dispose(); return;}
@@ -126,6 +128,11 @@ internal sealed partial class RemoteDesktop
             s.Phase=Phase.Hosting;
             s.SharedArea=System.Windows.Forms.Screen.PrimaryScreen?.Bounds;
             s.Peer.LastRequest=0;
+            // A diagnostic only. Never hold an unattended trusted connection for a local prompt.
+            if (await Task.WhenAny(firewall,Task.Delay(250,token))==firewall && await firewall is { } state)
+                s.FirewallIssue=state.Missing;
+            if (session!=s || token.IsCancellationRequested) return;
+            if (s.FirewallIssue!=0) TrySend(s.Peer,s.Id,DesktopMessage.StreamFirewall,[(byte)s.FirewallIssue]);
             Interlocked.Exchange(ref s.LastHeard,clock.GetTimestamp());
             if (s.AwaitingPin)
             {
@@ -205,6 +212,17 @@ internal sealed partial class RemoteDesktop
             if (WorkspaceOwner is { } workspace)
                 s.PreparedClient=PrepareClient(workspace,s.Life.Token);
         }
+        // The host sends only a profile mask. The viewer can report a failed launch,
+        // but only a local user action can start the administrator helper.
+        else if (kind==DesktopMessage.StreamFirewall && s.Phase==Phase.Requesting && s.StreamPeerApproved &&
+            body.Length==1 && (StreamProfiles)body.Span[0] is StreamProfiles.Private or StreamProfiles.Public or StreamProfiles.Both)
+            s.FirewallIssue=(StreamProfiles)body.Span[0];
+        else if (kind==DesktopMessage.StreamFirewall && s.Phase==Phase.Hosting && s.FirewallIssue!=0 &&
+            body.IsEmpty && s.Metrics is null && WorkspaceOwner is { } owner)
+        {
+            s.FirewallIssue=0;
+            ShowFirewallRepair(owner.LocalProfilePath);
+        }
         else if (kind==DesktopMessage.Features && (s.Phase==Phase.Requesting || s.Phase==Phase.Viewing && s.AwaitingPin) &&
             s.StreamPeerApproved && body.Length==1 && !s.FeaturesReceived)
         {
@@ -263,6 +281,27 @@ internal sealed partial class RemoteDesktop
             End(s,"对方已结束远程桌面。",send:false);
     }
 
+    private PopupWindow? firewallWindow;
+
+    private void ShowFirewallRepair(string root)
+    {
+        if (firewallWindow is not null || disposed) return;
+        var window=firewallWindow=requests.Create("远程画面未连接",out var panel);
+        Caption(panel,"请检查本机串流规则，完成后让对方重新连接。备用远程桌面不受影响。");
+        panel.Children.Add(new StreamFirewallPanel(root));
+        ActionButton(Buttons(panel),"关闭",window.Close);
+        window.Closed+=(_,_)=>firewallWindow=null;
+        requests.Show(window);
+    }
+
+    private static string StreamStartError(Session s,string fallback)
+    {
+        if (s.FirewallIssue==0) return fallback;
+        TrySend(s.Peer,s.Id,DesktopMessage.StreamFirewall);
+        return "串流未连接。被控端的"+StreamFirewallState.Label(s.FirewallIssue)+
+            "防火墙规则可能不完整，请在被控端打开「远程访问 → 串流防火墙」检查。也可使用备用远程桌面。";
+    }
+
     private void UpdateStreamDesktopState(Session s)
     {
         bool paused=!DesktopInputTarget.IsInteractiveDesktop();
@@ -286,7 +325,11 @@ internal sealed partial class RemoteDesktop
         try
         {
             if (s.StreamHost is { } host && await host.ConfirmPinAsync(pin,s.Peer.Name,token)) return true;
-            if (session==s) End(s,"未能确认唯一的 Moonlight 配对请求，请重试。");
+            if (session==s)
+            {
+                if (s.FirewallIssue!=0 && WorkspaceOwner is { } owner) ShowFirewallRepair(owner.LocalProfilePath);
+                End(s,"未能确认唯一的 Moonlight 配对请求，请重试。");
+            }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex) when (StreamFailure(ex))
@@ -348,7 +391,7 @@ internal sealed partial class RemoteDesktop
             s.StreamProcess=null;
             s.LaunchingStream=false;
             if (process.Process.ExitCode==0) Send(s,DesktopMessage.StreamPaired);
-            else End(s,"首次 Moonlight 配对未完成，请重试。");
+            else End(s,StreamStartError(s,"首次 Moonlight 配对未完成，请重试。"));
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex) when (StreamFailure(ex))
@@ -426,7 +469,8 @@ internal sealed partial class RemoteDesktop
             }
             if (stream==0)
             {
-                if (viewState is null) throw new IOException("Moonlight 未能打开串流画面。请检查目标显示器和网络后重试。");
+                if (viewState is null) throw new IOException(StreamStartError(s,
+                    "Moonlight 未能打开串流画面。请检查被控端的显示器、网络和「远程访问 → 串流防火墙」。"));
                 s.StreamProcess=null;
                 retry=recovery.NextRetry();
                 continue;

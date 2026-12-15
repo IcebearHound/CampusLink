@@ -308,6 +308,24 @@ internal static class StreamingDesktopProbe
             Check(commands.Count==3 && !remote.SessionActive && clipboardTransitions.SequenceEqual(new[]{true,false}),
                 "An intentional native close must stop once, without reconnecting.");
             Console.WriteLine("PASS video loss and crash with live control, same-session reconnect, paused/active clipboard and normal close");
+
+            // Failed first launch, not a mid-stream loss. A missing profile should
+            // produce actionable guidance on the viewer, not an administrator action.
+            var failedLaunch=await StartStream("Requesting");
+            var waiting=typeof(RemoteDesktop).GetField("session",flags)!.GetValue(remote)!;
+            DesktopProtocol.Send(wire,DesktopMessage.RequestReceived,failedLaunch,[1]);
+            DesktopProtocol.Send(wire,DesktopMessage.StreamFirewall,failedLaunch,[(byte)StreamProfiles.Private]);
+            DesktopProtocol.Send(wire,DesktopMessage.StreamFirewall,failedLaunch,[255]);
+            DesktopProtocol.Send(wire,DesktopMessage.StreamFirewall,Guid.NewGuid(),[(byte)StreamProfiles.Public]);
+            DesktopProtocol.Send(wire,DesktopMessage.Features,failedLaunch,[0]);
+            while (!(bool)sessionType.GetField("FeaturesReceived")!.GetValue(waiting)!) await Task.Delay(15,token);
+            var hint=(string)typeof(RemoteDesktop).GetMethod("StreamStartError",BindingFlags.Static|BindingFlags.NonPublic)!
+                .Invoke(null,[waiting,"fallback"])!;
+            Check(hint.Contains("专用网络") && hint.Contains("串流防火墙"),"Use only a valid, authorized, session-specific profile.");
+            await Read(DesktopMessage.StreamFirewall,failedLaunch);
+            DesktopProtocol.Send(wire,DesktopMessage.End,failedLaunch);
+            while (remote.SessionActive) await Task.Delay(10,token);
+            Console.WriteLine("PASS scoped firewall feedback and failed launch notification over the desktop channel");
         }
         finally
         {

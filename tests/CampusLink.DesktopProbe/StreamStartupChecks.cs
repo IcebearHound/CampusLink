@@ -11,6 +11,9 @@ internal static class StreamStartupChecks
 {
     internal static async Task RunAsync(CancellationToken token)
     {
+        CheckFirewallRules();
+        var actual=await StreamFirewall.InspectAsync(Profile.DefaultRoot);
+        Console.WriteLine("Local read-only firewall check: "+(actual?.ToString() ?? "unavailable"));
         var root=Directory.CreateTempSubdirectory("campuslink-startup-");
         try
         {
@@ -61,6 +64,28 @@ internal static class StreamStartupChecks
             Console.WriteLine($"PASS managed stream startup: prior encoder, guarded fallback, capture readiness, free port check {timer.Elapsed.TotalMilliseconds:F1} ms");
         }
         finally { root.Delete(true); }
+    }
+
+    private static void CheckFirewallRules()
+    {
+        const StreamProfiles both=StreamProfiles.Both, home=StreamProfiles.Private;
+        var absent=StreamFirewall.Evaluate([]);
+        Check(absent==new StreamFirewallState(both,both,0),"both profiles on first use");
+        var previous=StreamFirewall.Evaluate([new(6,4,"*",true,false),new(17,4,"*",true,false)]);
+        Check(previous==new StreamFirewallState(home,home,0),"private network after public-only authorization");
+        var repaired=StreamFirewall.Evaluate([new(6,4,"*",true,false),new(17,4,"*",true,false),
+            new(6,2,"48010,47989,47984",true,false),new(17,2,"47998,47999,48000",true,false)]);
+        Check(repaired.Missing==0 && !repaired.CanRepair,"do not elevate again after repair");
+        Check(StreamFirewall.TcpPorts=="47984,47989,48010" && StreamFirewall.UdpPorts=="47998,47999,48000",
+            "only streaming ports, never management");
+        var limited=StreamFirewall.Evaluate([new(6,2,"*",false,false),new(17,4,"*",true,true)]);
+        Check(!limited.CanRepair && limited.Restricted==both,"respect explicit blocks and scoped rules");
+        var partial=StreamFirewall.Evaluate([new(6,6,"47984,47989",true,false),new(17,6,"*",true,false)]);
+        Check(partial.Tcp==both && partial.Udp==0,"detect a missing RTSP port");
+        var split=StreamFirewall.Evaluate([new(6,6,"47984,47989",true,false),new(6,6,"48010",true,false),
+            new(17,6,"47998-48000",true,false)]);
+        Check(split.Missing==0,"recognize existing split rules and ranges");
+        Check(StreamFirewall.RepairElevated("invalid")==2,"never repair a different account's profile");
     }
 
     private static void Check(bool ok,string step)
