@@ -18,7 +18,8 @@ internal sealed partial class BrowserWorkspace
         }
         string name = paths.Length == 1 ? BrowserTransfers.SafeName(Path.GetFileName(paths[0])) : $"{paths.Length} 个文件";
         return QueueClipboardAsync(BrowserTransfers.ClipboardFilesKind,name,consent,
-            (path,token) => Task.Run(() => ClipboardFileBatch.Pack(path,paths,token),token));
+            (path,token) => Task.Run(() => ClipboardFileBatch.Pack(path,paths,token),token),
+            () => main.RecordClipboardFiles(paths,"本机"));
     }
 
     private void TrackClipboardFileOffer(BrowserIncoming row)
@@ -42,7 +43,7 @@ internal sealed partial class BrowserWorkspace
             bool CanApply() => !closed && row.Status == "done" && ClipboardBridge.Sequence == sequence &&
                 (approval is not { } grant || ClipboardBinding == grant.Live && grant.Live.CaptureConsent() == grant.Consent);
 
-            if (main.CacheCleaning || !CanApply())
+            if (main.CacheCleaning)
             {
                 if (!closed) main.ToastMessage("到传输记录点「复制文件」，再到目标文件夹粘贴。");
                 return;
@@ -50,9 +51,12 @@ internal sealed partial class BrowserWorkspace
             if (!clipboardFileCopies.TryGetValue(row,out var paths) || !paths.All(File.Exists))
             {
                 var root = cache.Root(true);
+                string sender = roomOffers.TryGetValue(row,out var source) ? source.Name : peerName;
                 paths = await Task.Run(() => ClipboardFileBatch.Unpack(row.Path,root));
-                if (closed) return;
+                if (closed || row.Status != "done") return;
                 clipboardFileCopies[row] = paths;
+                // A newer copy blocks automatic paste, not the history of this accepted transfer.
+                main.RecordClipboardFiles(paths,"对方 · " + sender);
             }
             var content = ClipboardBridge.FileCopy(paths);
             for (int attempt=0; CanApply(); attempt++)
@@ -65,7 +69,7 @@ internal sealed partial class BrowserWorkspace
                 }
                 catch (ExternalException) when (attempt < 4) { await Task.Delay(40 * (attempt+1)); }
             }
-            if (!closed) main.ToastMessage("剪贴板已变化。到传输记录点「复制文件」可重新复制。");
+            if (!closed) main.ToastMessage("剪贴板已变化。可在剪贴板记录中点「复制文件」。");
         }
         catch (Exception ex) when (Expected(ex))
         { if (!closed) main.ToastMessage("无法复制收到的文件：" + Message(ex)); }

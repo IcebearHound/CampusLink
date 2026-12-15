@@ -158,6 +158,9 @@ public partial class MainWindow
         ChangeHistory(() => History.Add(kind,bytes,source));
     }
 
+    internal void RecordClipboardFiles(string[] paths, string source) =>
+        ChangeHistory(() => History.AddFiles(paths,source));
+
     private void ChangeHistory(Action change)
     {
         try { change(); PaintClipboardHistory(); }
@@ -186,15 +189,16 @@ public partial class MainWindow
             row.Child = layout;
             var actions = new WrapPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new(12,0,0,0) };
             DockPanel.SetDock(actions,Dock.Right); layout.Children.Add(actions);
-            SettingsAction(actions,"复制","copy",() => RestoreClipboard(item));
-            if (item.Kind == "text") SettingsAction(actions,"查看","scan",() => ShowClipboardText(item));
-            else SettingsAction(actions,"保存 PNG","download",() => SaveClipboardImage(item));
+            bool files = item.Kind == BrowserTransfers.ClipboardFilesKind;
+            SettingsAction(actions,files ? "复制文件" : "复制","copy",() => RestoreClipboard(item));
+            if (item.Kind == "image") SettingsAction(actions,"保存 PNG","download",() => SaveClipboardImage(item));
+            else SettingsAction(actions,"查看","scan",() => ShowClipboardText(item));
             SettingsAction(actions,"删除","trash",() => ChangeHistory(() => History.Remove(item)), warning: true);
             var info = new StackPanel(); layout.Children.Add(info);
             Label(info,$"{item.Source}  ·  {item.At.ToLocalTime():yyyy-MM-dd HH:mm:ss}",0);
-            if (item.Kind == "text")
+            if (item.Kind == "text" || files)
             {
-                var content = Encoding.UTF8.GetString(item.Bytes);
+                var content = files ? FileSummary(item.FilePaths) : Encoding.UTF8.GetString(item.Bytes);
                 info.Children.Add(new TextBlock { Text = content.Length > 240 ? content[..240] + "…" : content, FontSize = 14,
                     TextWrapping = TextWrapping.Wrap, TextTrimming = TextTrimming.CharacterEllipsis, MaxHeight = 42 });
             }
@@ -213,17 +217,28 @@ public partial class MainWindow
         }
     }
 
+    private static string FileSummary(string[] paths) =>
+        (paths.Length == 1 ? "文件" : $"{paths.Length} 个文件") + " · " + string.Join("、",paths.Select(Path.GetFileName));
+
     private void RestoreClipboard(ClipboardRecord item)
     {
         try
         {
+            if (item.Kind == BrowserTransfers.ClipboardFilesKind)
+            {
+                if (CacheCleaning) { ToastMessage("正在清理缓存，请稍后再复制。"); return; }
+                Clipboard.SetDataObject(item.FileCopy(),true);
+                ToastMessage("文件已复制。请到目标文件夹按 Ctrl+V。");
+                return;
+            }
             var content = new DataObject();
             if (item.Kind == "text") content.SetText(Encoding.UTF8.GetString(item.Bytes));
             else ClipboardBridge.SetImage(content,item.Bytes);
             WriteBoundData(content);
             state.Say("已复制到本机剪贴板。");
         }
-        catch (Exception ex) when (ex is ExternalException or IOException or ArgumentException or NotSupportedException or FormatException)
+        catch (FileNotFoundException) { ToastMessage("文件已移动、删除或缓存已清理，无法复制这条记录。"); }
+        catch (Exception ex) when (ex is ExternalException or IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or FormatException)
         { state.Say("无法复制这条记录，请重试。"); }
     }
 
@@ -244,10 +259,12 @@ public partial class MainWindow
 
     private void ShowClipboardText(ClipboardRecord item)
     {
-        var text = new TextBox { Margin = new(20,8,20,20), Text = Encoding.UTF8.GetString(item.Bytes), IsReadOnly = true, TextWrapping = TextWrapping.Wrap,
+        bool files = item.Kind == BrowserTransfers.ClipboardFilesKind;
+        string value = files ? string.Join(Environment.NewLine,item.FilePaths.Select(Path.GetFileName)) : Encoding.UTF8.GetString(item.Bytes);
+        var text = new TextBox { Margin = new(20,8,20,20), Text = value, IsReadOnly = true, TextWrapping = TextWrapping.Wrap,
             AcceptsReturn = true, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-        AutomationProperties.SetName(text,"完整剪贴板文本");
-        var window = new PopupWindow("剪贴板内容", 610, this) { Height = 420, SizeToContent = SizeToContent.Manual, Content = text };
+        AutomationProperties.SetName(text,files ? "剪贴板文件列表" : "完整剪贴板文本");
+        var window = new PopupWindow(files ? "剪贴板文件" : "剪贴板内容", 610, this) { Height = 420, SizeToContent = SizeToContent.Manual, Content = text };
         window.ShowDialog();
     }
 }

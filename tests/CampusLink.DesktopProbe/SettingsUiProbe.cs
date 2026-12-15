@@ -71,6 +71,27 @@ internal static partial class Program
                 "A group card needs its own device management and workspace actions.");
             Navigate("Clipboard");
             await Capture("clipboard");
+            var paths = new[] { Path.Combine(sandbox.FullName,"报告.txt"), Path.Combine(sandbox.FullName,"图像.png") };
+            foreach (string path in paths) File.WriteAllBytes(path,[]);
+            window.RecordClipboardFiles(paths,"对方 · 实验室电脑");
+            window.RecordClipboardFiles(paths,"对方 · 实验室电脑");
+            Layout();
+            Require(Elements<TextBlock>(window).Any(t => t.IsVisible && t.Text == "2 个文件 · 报告.txt、图像.png") &&
+                HasButtonIcon("复制文件") && HasButtonIcon("查看") && FindButton(window,"保存 PNG") is null,
+                "A file batch needs a single history row with names and file actions, not an image preview.");
+            await Capture("clipboard-files");
+            var cache = new CacheLocations(state);
+            var record = new ClipboardHistory(cache).Items.Single();
+            var copy = record.FileCopy();
+            Require(record.Source == "对方 · 实验室电脑" && ClipboardBridge.ReadFileCopy(copy) is { } restored &&
+                restored.SequenceEqual(paths) && copy.GetDataPresent("ExcludeClipboardContentFromMonitorProcessing",false),
+                "Reloaded file history must restore the entire private Windows file list.");
+            File.Delete(paths[1]);
+            try { record.FileCopy(); throw new IOException("A missing file allowed a partial clipboard restore."); }
+            catch (FileNotFoundException) { }
+            Press(window,"删除");
+            Require(File.Exists(paths[0]) && new ClipboardHistory(cache).Items.Count == 0,
+                "Deleting a clipboard record must remove only its metadata.");
             Press(window, "前往设备");
             Require(state.Page == "Connect", "Unconnected clipboard should take the user to Devices.");
 

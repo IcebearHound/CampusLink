@@ -740,7 +740,8 @@ internal sealed partial class BrowserWorkspace : IDisposable
         QueueClipboardAsync("clipboard-"+kind,kind == "text" ? "剪贴板文本.txt" : "剪贴板图片.png",consent,
             (path,token) => File.WriteAllBytesAsync(path,bytes,token));
 
-    private async Task QueueClipboardAsync(string kind,string name,int consent,Func<string,CancellationToken,Task> stage)
+    private async Task QueueClipboardAsync(string kind,string name,int consent,Func<string,CancellationToken,Task> stage,
+        Action? onReady = null)
     {
         string label = kind == BrowserTransfers.ClipboardFilesKind ? "剪贴板文件" : "大剪贴板";
         var target = ClipboardRoomPeer;
@@ -764,17 +765,15 @@ internal sealed partial class BrowserWorkspace : IDisposable
             }
             if (closed || engine != ClipboardEngine || engine.Clipboard?.CaptureConsent() != consent || !engine.CanSendClipboard(binding))
             { File.Delete(path); return; }
-            var job = new SendJob(peer,name,token => engine.PrepareAsync(path,kind,name,token,binding:binding),Binding:binding);
-            if (target is not null)
+            if (target?.Upload is not null)
             {
-                if (target.Upload is null) await StartRoomUpload(target,[job]);
-                else
-                {
-                    File.Delete(path);
-                    main.ToastMessage($"请先处理发给此设备的传输，再重新复制{label}。");
-                }
+                File.Delete(path);
+                main.ToastMessage($"请先处理发给此设备的传输，再重新复制{label}。");
                 return;
             }
+            var job = new SendJob(peer,name,token => engine.PrepareAsync(path,kind,name,token,binding:binding),Binding:binding);
+            onReady?.Invoke();
+            if (target is not null) { await StartRoomUpload(target,[job]); return; }
             sendQueue.Add(job);
             main.ToastMessage($"{label}已加入传输队列，等待对方接收。");
             if (outgoing is null) _ = RunSending();

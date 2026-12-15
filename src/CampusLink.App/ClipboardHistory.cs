@@ -3,7 +3,21 @@ using System.Text;
 
 namespace CampusLink.App;
 
-internal sealed record ClipboardRecord(Guid Id, DateTimeOffset At, string Source, string Kind, byte[] Bytes, string Path);
+internal sealed record ClipboardRecord(Guid Id, DateTimeOffset At, string Source, string Kind, byte[] Bytes, string Path)
+{
+    public string[] FilePaths => Encoding.UTF8.GetString(Bytes).Split('\0');
+
+    public DataObject FileCopy()
+    {
+        var paths = FilePaths;
+        foreach (string path in paths)
+        {
+            ReceivePaths.CheckChain(path);
+            if (!File.Exists(path)) throw new FileNotFoundException();
+        }
+        return ClipboardBridge.FileCopy(paths);
+    }
+}
 
 internal sealed class ClipboardHistory
 {
@@ -29,7 +43,7 @@ internal sealed class ClipboardHistory
                     using var reader = new BinaryReader(new MemoryStream(raw));
                     var at = new DateTimeOffset(reader.ReadInt64(),TimeSpan.Zero);
                     string source = reader.ReadString();
-                    string kind = reader.ReadByte() switch { 1 => "text", 2 => "image", _ => "" };
+                    string kind = reader.ReadByte() switch { 1 => "text", 2 => "image", 3 => BrowserTransfers.ClipboardFilesKind, _ => "" };
                     int count = (int)(raw.Length-reader.BaseStream.Position);
                     if (count > 0 && count <= BrowserTransfers.Limit(kind) && source.Length is > 0 and <= 100)
                         items.Add(new(id,at,source,kind,reader.ReadBytes(count),path));
@@ -41,6 +55,10 @@ internal sealed class ClipboardHistory
         }
         items.Sort((a,b) => b.At.CompareTo(a.At));
     }
+
+    // Store only local references, never another copy of the transfer. Windows paths cannot contain NUL.
+    public void AddFiles(string[] paths, string source) =>
+        Add(BrowserTransfers.ClipboardFilesKind, Encoding.UTF8.GetBytes(string.Join('\0',paths)), source);
 
     public void Add(string kind, byte[] bytes, string source)
     {
@@ -64,7 +82,11 @@ internal sealed class ClipboardHistory
             using var writer = new BinaryWriter(plain,Encoding.UTF8,true);
             writer.Write(item.At.UtcTicks);
             writer.Write(source);
-            writer.Write(kind == "text" ? (byte)1 : (byte)2);
+            writer.Write(kind switch
+            {
+                "text" => (byte)1, "image" => (byte)2, BrowserTransfers.ClipboardFilesKind => (byte)3,
+                _ => throw new ArgumentException("未知的剪贴板记录类型。",nameof(kind))
+            });
             writer.Write(bytes);
             byte[] secret = plain.ToArray();
             try { File.WriteAllBytes(stage,ProtectedData.Protect(secret,Entropy,DataProtectionScope.CurrentUser)); }
