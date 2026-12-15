@@ -110,10 +110,20 @@ internal static class MoonlightProbe
         Check(SunshineTarget.TryParse("Home.Example.:48100",out var dns) &&
             dns.Host=="home.example." && dns.Port==48100,"DDNS normalization/custom port");
 
+        Check(SunshineTarget.TryParse("[::1]:65514",out var upper) && upper.Port==65514,
+            "Highest Sunshine base port must leave room for offset ports.");
         using var listener=new TcpListener(IPAddress.IPv6Loopback,0);
-        listener.Start();
-        var ep=(IPEndPoint)listener.LocalEndpoint;
-        Check(SunshineTarget.TryParse($"[::1]:{ep.Port}",out var loopback),"Bracketed IPv6 with custom port");
+        // Windows can assign ephemeral ports all the way to 65535, outside Sunshine's base port range.
+        IPEndPoint ep;
+        while (true)
+        {
+            token.ThrowIfCancellationRequested();
+            listener.Start();
+            ep=(IPEndPoint)listener.LocalEndpoint;
+            if (ep.Port is >=1029 and <=65514) break;
+            listener.Stop();
+        }
+        Check(SunshineTarget.TryParse($"[::1]:{ep.Port}",out var loopback),$"Bracketed IPv6 with custom port {ep.Port}");
         var resolved=await loopback.ResolveAsync(token);
         Check(IPAddress.IPv6Loopback.Equals(resolved),"IPv6 resolved to a different address");
         await loopback.CheckControlPortAsync(resolved!,token);
