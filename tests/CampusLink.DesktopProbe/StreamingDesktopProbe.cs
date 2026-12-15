@@ -24,6 +24,7 @@ internal static class StreamingDesktopProbe
     internal static async Task RunAsync(string? preview,CancellationToken token)
     {
         CheckKeyboardCapture();
+        CheckRecovery();
         Check(DesktopInputTarget.IsProcessElevated((uint)Environment.ProcessId)==!DesktopInputTarget.CanControl &&
             !DesktopInputTarget.IsProcessElevated(0),"Reading the Windows token must distinguish elevation from an unreadable process.");
         Check(RemoteDesktop.StreamAddress(IPAddress.Parse("2001:db8::10"))=="[2001:db8::10]:47989","IPv6 endpoint formatting");
@@ -231,6 +232,82 @@ internal static class StreamingDesktopProbe
             while (remote.SessionActive) await Task.Delay(10,token);
             Check(!wire.Closed.IsCancellationRequested,"An explicit stop during the grace period disconnected files.");
             Console.WriteLine("PASS streaming control silence, validated peer traffic, bounded timeout and immediate peer stop");
+
+            // Exercise the real media loop against two owned native windows. Only
+            // Moonlight launch and SDL window discovery are replaced by the fixture.
+            Guid recovering=await StartStream("Viewing");
+            const BindingFlags flags=BindingFlags.NonPublic|BindingFlags.Instance;
+            var active=typeof(RemoteDesktop).GetField("session",flags)!.GetValue(remote)!;
+            var sessionType=active.GetType();
+            sessionType.GetField("Clipboard")!.SetValue(active,true);
+            sessionType.GetField("PeerSupportsClipboardPause")!.SetValue(active,true);
+            clipboardTransitions.Clear();
+            typeof(RemoteDesktop).GetMethod("SetClipboardSession",flags)!.Invoke(remote,[active,true]);
+            var life=(CancellationTokenSource)sessionType.GetField("Life")!.GetValue(active)!;
+            var commands=new System.Collections.Generic.List<string[]>();
+            ManagedDesktopProcess Launch(ProcessStartInfo command)
+            {
+                commands.Add(command.ArgumentList.ToArray());
+                return StartFixture("--managed-stream-window",redirect:true);
+            }
+            static nint Find(int pid)
+            {
+                using var process=Process.GetProcessById(pid);
+                return process.MainWindowHandle;
+            }
+            var loop=(Task)typeof(RemoteDesktop).GetMethod("RunManagedStream",flags)!.Invoke(remote,
+                [active,"Moonlight.exe","192.168.4.6:47989",life.Token,
+                 (Func<ProcessStartInfo,ManagedDesktopProcess>)Launch,(Func<int,nint>)Find])!;
+            async Task<MoonlightViewer> NextViewer(MoonlightViewer? previous)
+            {
+                while (!loop.IsCompleted)
+                {
+                    if (sessionType.GetField("StreamViewer")!.GetValue(active) is MoonlightViewer current &&
+                        current!=previous) return current;
+                    await Task.Delay(20,token);
+                }
+                await loop;
+                throw new IOException("Stream ended instead of recovering.");
+            }
+            var first=await NextViewer(null);
+            DesktopProtocol.Send(wire,DesktopMessage.StreamMetrics,recovering,metrics);
+            Elements<DesktopHud>(first).Single().Menu.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,"暂停剪贴板同步"))
+                .RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Check(!localFiles.Clipboard!.Enabled,"Pause must take effect before the video drops.");
+            async Task Barrier()
+            {
+                DesktopProtocol.Send(wire,DesktopMessage.Probe,recovering,new byte[8]);
+                await Read(DesktopMessage.ProbeReply,recovering);
+                clock.Advance(1);
+            }
+            DesktopProtocol.Send(wire,DesktopMessage.StreamInactive,Guid.NewGuid());
+            DesktopProtocol.Send(wire,DesktopMessage.StreamInactive,recovering,[1]);
+            await Barrier();
+            DesktopProtocol.Send(wire,DesktopMessage.StreamInactive,recovering);
+            await Barrier();
+            var recovery=(StreamRecovery)sessionType.GetField("Recovery")!.GetValue(active)!;
+            Check(!recovery.Disconnected,"Stale or malformed reports must not trigger recovery.");
+            DesktopProtocol.Send(wire,DesktopMessage.StreamInactive,recovering);
+            await Barrier();
+            var second=await NextViewer(first);
+            Check(commands.Count==2 && commands[0].SequenceEqual(commands[1]) &&
+                clipboardTransitions.SequenceEqual(new[]{true}) && !localFiles.Clipboard.Enabled &&
+                Elements<DesktopHud>(second).Single().Menu.Items.OfType<MenuItem>().Any(item=>Equals(item.Header,"恢复剪贴板同步")),
+                "Recovery must keep the authorized session, paused clipboard and original video settings.");
+            Elements<DesktopHud>(second).Single().Menu.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,"恢复剪贴板同步"))
+                .RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Check(localFiles.Clipboard.Enabled,"Resume after a drop must use the original clipboard binding.");
+            var child=(ManagedDesktopProcess)sessionType.GetField("StreamProcess")!.GetValue(active)!;
+            child.Process.Kill(); // Only the probe's own media fixture.
+            var third=await NextViewer(second);
+            Check(commands.Count==3 && commands[0].SequenceEqual(commands[2]) && localFiles.Clipboard.Enabled &&
+                clipboardTransitions.SequenceEqual(new[]{true}),"Abnormal process exit must preserve active clipboard and quality.");
+            Check(third.RequestStreamClose(),"Close the native viewer");
+            await loop.WaitAsync(token);
+            await Read(DesktopMessage.End,recovering);
+            Check(commands.Count==3 && !remote.SessionActive && clipboardTransitions.SequenceEqual(new[]{true,false}),
+                "An intentional native close must stop once, without reconnecting.");
+            Console.WriteLine("PASS video loss and crash with live control, same-session reconnect, paused/active clipboard and normal close");
         }
         finally
         {
@@ -240,9 +317,50 @@ internal static class StreamingDesktopProbe
         }
     }
 
-    private static ManagedDesktopProcess StartFixture(string argument)
+    private static void CheckRecovery()
     {
-        var command=new ProcessStartInfo(Environment.ProcessPath!) {UseShellExecute=false,CreateNoWindow=true};
+        static bool Inactive(string json)
+        {
+            using var doc=JsonDocument.Parse(json);
+            return StreamPerformance.NoVideoSession(doc.RootElement);
+        }
+        Check(Inactive("""{"sessions":[]}""") && Inactive("""{"sessions":[{"active":false},{"active":true,"control_only":true}]}""") &&
+            !Inactive("{}") && !Inactive("""{"sessions":[{}]}""") &&
+            !Inactive("""{"sessions":[{"active":true,"control_only":false,"measured_bitrate_kbps":0}]}"""),
+            "Missing counters or malformed data must not be interpreted as a disconnected client.");
+        var clock=new Program.DesktopTestClock();
+        var recovery=new StreamRecovery(clock);
+        recovery.Active();
+        clock.Advance(90);
+        Check(!recovery.Disconnected,"Missing stats alone must not kill healthy high refresh.");
+        recovery.Inactive();
+        clock.Advance(4);
+        recovery.Inactive();
+        Check(!recovery.Disconnected,"Require consecutive inactive samples.");
+        clock.Advance(1);
+        recovery.Inactive();
+        Check(recovery.Disconnected,"A confirmed video drop must be recoverable.");
+        recovery.Active();
+        Check(!recovery.Disconnected,"A recovered stream must cancel pending loss.");
+        for (int i=1;i<=3;i++)
+        {
+            recovery.NextRetry();
+            recovery.Started();
+            recovery.Inactive();
+            clock.Advance(1);
+            recovery.Inactive();
+            Check(!recovery.Disconnected && recovery.Attempts==i,"Ignore stale reports during restart without renewing retries.");
+        }
+        bool exhausted=false;
+        try { recovery.NextRetry(); } catch (IOException) { exhausted=true; }
+        Check(exhausted,"Recovery must be bounded.");
+        for (int i=0;i<=30;i++) { recovery.Active(); clock.Advance(1); }
+        Check(recovery.Attempts==0,"Stable video must replenish the next incident's budget.");
+    }
+
+    private static ManagedDesktopProcess StartFixture(string argument,bool redirect=false)
+    {
+        var command=new ProcessStartInfo(Environment.ProcessPath!) {UseShellExecute=false,CreateNoWindow=true,RedirectStandardError=redirect};
         if (Path.GetFileNameWithoutExtension(command.FileName).Equals("dotnet",StringComparison.OrdinalIgnoreCase))
             command.ArgumentList.Add(typeof(StreamingDesktopProbe).Assembly.Location);
         command.ArgumentList.Add(argument);

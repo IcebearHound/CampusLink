@@ -27,7 +27,7 @@ internal sealed partial class MoonlightViewer : Window
     private DesktopDisplayPower? power;
     private WindowPlacement placement;
     private int originalStyle;
-    private bool fullscreen, focused, streamForeground, closed, dismissed;
+    private bool fullscreen, focused, streamForeground, closed;
 
     internal MoonlightViewer(nint stream,string title,bool clipboard,Action<bool> syncClipboard,
         Action<bool> focusChanged,Action stop,Action displayOff,Func<bool> getSystemShortcuts,Func<bool,bool> setSystemShortcuts,
@@ -143,7 +143,8 @@ internal sealed partial class MoonlightViewer : Window
             keys.Dispose();
             power?.Dispose();
             if (focused) focusChanged(false);
-            if (!dismissed) _=Dispatcher.InvokeAsync(stop);
+            // The owner may disappear on transport failure. The managed loop
+            // distinguishes a normal native close from a failed media process.
         };
         Show();
         if (priorView is { Fullscreen:true }) ToggleFullscreen(activate:false);
@@ -198,10 +199,10 @@ internal sealed partial class MoonlightViewer : Window
     internal void Dismiss()
     {
         if (closed) return;
-        dismissed=true;
         Close();
     }
 
+    internal bool StreamClosed => closed || !IsWindow(stream);
     internal bool CanChangeRate => !closed && focused && !hud.Menu.IsOpen && !hud.Dragging &&
         (IsActive || GetForegroundWindow()==stream);
     internal bool AllowUpshift => upshift.IsChecked;

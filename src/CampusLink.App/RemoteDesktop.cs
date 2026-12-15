@@ -54,6 +54,8 @@ internal sealed partial class RemoteDesktop : IDisposable
         public bool AppGroup => App && Parent is null && Peer.Wire.SupportsRemoteAppWindows;
         public ManagedDesktopHost? StreamHost;
         public ManagedDesktopProcess? StreamProcess;
+        public Task<string>? PreparedClient;
+        public StreamRecovery? Recovery;
         public MoonlightViewer? StreamViewer;
         public Task<bool>? StreamPairConfirmation;
         public string? StreamVideo;

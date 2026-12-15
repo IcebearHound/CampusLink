@@ -10,6 +10,20 @@ internal readonly record struct StreamPerformance(int Kbps, double? Fps, int Wid
     private const int MaxKbps = 10_000_000, MaxDimension = 16_384, MaxFps = 1000;
     private const int Size = sizeof(int) + 3 * sizeof(ushort);
 
+    // An unreadable snapshot or an active stream without counters isn't a disconnect.
+    internal static bool NoVideoSession(JsonElement response)
+    {
+        if (Property(response,"sessions") is not { ValueKind:JsonValueKind.Array } sessions) return false;
+        foreach (var session in sessions.EnumerateArray())
+        {
+            var active=Property(session,"active").ValueKind;
+            if (active==JsonValueKind.False) continue;
+            if (active!=JsonValueKind.True || Property(session,"control_only").ValueKind!=JsonValueKind.True)
+                return false;
+        }
+        return true;
+    }
+
     internal static StreamPerformance? FromSunshine(JsonElement response)
     {
         if (Property(response, "sessions") is not { ValueKind: JsonValueKind.Array } sessions) return null;

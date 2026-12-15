@@ -40,7 +40,8 @@ internal sealed partial class RemoteDesktop
 
     private void ShowStreamRequest(Session s,string? status=null)
     {
-        var window=new DesktopViewer(s.Peer.Name,_=>{},_=>false,()=>End(s),_=>{},_=>{},_=>{},streaming:true,shortcut:s.Peer.Shortcut)
+        var window=new DesktopViewer(s.Peer.Name,_=>{},_=>false,()=>End(s),_=>{},_=>{},_=>{},streaming:true,
+            shortcut:s.Peer.Shortcut,reconnecting:status is not null)
         { ShowActivated=status is null };
         window.UseNativeFrame();
         if (status is not null) window.SetPending(status);
@@ -116,8 +117,7 @@ internal sealed partial class RemoteDesktop
             var host=await ManagedDesktopHost.StartAsync(workspace.LocalProfilePath,executable,key,token);
             if (session!=s) {host.Dispose(); return;}
             s.StreamHost=host;
-            int count=await host.ClientCountAsync(token);
-            if (session!=s) return;
+            int count=host.InitialClientCount;
             if (count>1) throw new IOException("此设备的串流配置有多个客户端，请改用备用远程桌面。");
             if (remember)
                 try { Trusted?.TrustStream(new(key,s.Peer.Name,supportsClipboard ? clipboard : null)); }
@@ -160,8 +160,9 @@ internal sealed partial class RemoteDesktop
             {
                 try
                 {
-                    var sample=await host.PerformanceAsync(token);
+                    var (sample,inactive)=await host.PerformanceAsync(token);
                     if (session!=s) return;
+                    if (inactive) TrySend(s.Peer,s.Id,DesktopMessage.StreamInactive);
                     if (sample is not { } active) continue;
                     BeginMetrics(s).UpdateStream(active);
                     TrySend(s.Peer,s.Id,DesktopMessage.StreamMetrics,active.Encode());
@@ -199,7 +200,10 @@ internal sealed partial class RemoteDesktop
         {
             s.RequestReceived=s.StreamPeerApproved=true;
             Interlocked.Exchange(ref s.LastHeard,clock.GetTimestamp());
-            s.Viewer?.SetPending("对方已允许控制，正在准备串流…");
+            s.Viewer?.SetPending("对方已允许控制，正在准备两端的串流组件…");
+            // Prepare the local client while the peer starts Sunshine. Launch only after StreamReady.
+            if (WorkspaceOwner is { } workspace)
+                s.PreparedClient=PrepareClient(workspace,s.Life.Token);
         }
         else if (kind==DesktopMessage.Features && (s.Phase==Phase.Requesting || s.Phase==Phase.Viewing && s.AwaitingPin) &&
             s.StreamPeerApproved && body.Length==1 && !s.FeaturesReceived)
@@ -230,9 +234,12 @@ internal sealed partial class RemoteDesktop
         else if (kind==DesktopMessage.StreamPaired && s.Phase==Phase.Hosting && s.AwaitingPin &&
             s.StreamPairConfirmation is not null && body.IsEmpty)
             _=CompleteStreamPairing(s);
+        else if (kind==DesktopMessage.StreamInactive && s.Phase==Phase.Viewing && !s.AwaitingPin && body.IsEmpty)
+            s.Recovery?.Inactive();
         else if (kind==DesktopMessage.StreamMetrics && s.Phase==Phase.Viewing && !s.AwaitingPin &&
             StreamPerformance.Decode(body.Span) is { } sample)
         {
+            s.Recovery?.Active();
             Interlocked.Exchange(ref s.LastHeard,clock.GetTimestamp());
             BeginMetrics(s).UpdateStream(sample);
             s.StreamViewer?.SetPerformance(sample);
@@ -306,6 +313,9 @@ internal sealed partial class RemoteDesktop
         { if (session==s) End(s,"未能确认首次串流配对，请重新发起。"); }
     }
 
+    private static Task<string> PrepareClient(MainWindow workspace,CancellationToken token) =>
+        new BundledStreaming(workspace.LocalProfilePath).PrepareAsync(BundledStreaming.Client,token,managedClient:true);
+
     private async Task LaunchStreamClient(Session s,bool firstPair)
     {
         s.LaunchingStream=true;
@@ -315,11 +325,12 @@ internal sealed partial class RemoteDesktop
             if (WorkspaceOwner is not { } workspace || StreamAddress(s.Peer.Wire.SelectedAddresses().Remote) is not { } endpoint)
                 throw new IOException("当前路由不适合远程桌面串流。请使用 IPv6 或局域网直连。");
             s.Viewer?.SetPending(firstPair ? "首次配对：请在 Moonlight 中确认…" : "正在打开串流…");
-            string path=await new BundledStreaming(workspace.LocalProfilePath).PrepareAsync(BundledStreaming.Client,token,managedClient:true);
+            string path=await (s.PreparedClient ?? PrepareClient(workspace,token));
+            s.PreparedClient=null; // The pairing CLI may rewrite its profile before the first stream.
             token.ThrowIfCancellationRequested();
             if (!firstPair)
             {
-                await RunManagedStream(s,workspace,path,endpoint,token);
+                await RunManagedStream(s,path,endpoint,token,ManagedDesktopProcess.Start,MoonlightViewer.FindStreamWindow);
                 return;
             }
 
@@ -344,23 +355,40 @@ internal sealed partial class RemoteDesktop
         { if (session==s) End(s,ex is IOException ? ex.Message : "无法启动内置 Moonlight。"); }
     }
 
-    private async Task RunManagedStream(Session s,MainWindow workspace,string path,string endpoint,CancellationToken token)
+    private async Task RunManagedStream(Session s,string path,string endpoint,CancellationToken token,
+        Func<System.Diagnostics.ProcessStartInfo,ManagedDesktopProcess> startProcess,Func<int,nint> findWindow)
     {
         var display=MoonlightStream.DisplayMode(s.Window);
         var preset=s.StreamPreset ?? RemoteStreamPreset.Recommend(null); // Shortcuts skip the preflight dialog.
         var resolutions=MoonlightStream.ManagedResolutions(display,s.StreamSource,preset);
         var quality=new MoonlightQualityPolicy(display.RefreshHz,clock,resolutions.Length-1,preset.MaxFps,preset.StartMaxFps);
+        var recovery=s.Recovery=new StreamRecovery(clock);
         MoonlightViewer.ViewState? viewState=null;
         bool clipboardEnabled=true;
         s.AwaitingPin=false;
+        TimeSpan? retry=null;
         while (session==s)
         {
+            if (retry is { } delay)
+            {
+                string status=$"画面已断开，正在重连（{recovery.Attempts}/{StreamRecovery.Limit}）…";
+                s.Viewer?.SetPending(status);
+                await Task.Delay(delay,token);
+                while (PeerSilence(s)>SilenceTime || s.DesktopPaused)
+                {
+                    s.Viewer?.SetPending(s.DesktopPaused ? "正在等待对方桌面恢复…" : "正在等待控制通道恢复…");
+                    await Task.Delay(250,token);
+                }
+                if (session!=s || EndIfExpired(s)) return;
+                s.Viewer?.SetPending(status);
+            }
             token.ThrowIfCancellationRequested();
             bool forwardSystemShortcuts=ForwardStreamSystemShortcuts;
             var command=MoonlightStream.ManagedCommand(path,endpoint,resolutions[quality.Resolution],quality.Current,
                 quality.Bitrate(preset,resolutions),forwardSystemShortcuts);
-            using var process=ManagedDesktopProcess.Start(command);
+            using var process=startProcess(command);
             quality.Started();
+            recovery.Started();
             s.StreamVideo=null;
             bool streamPoor=false;
             s.StreamProcess=process;
@@ -389,18 +417,26 @@ internal sealed partial class RemoteDesktop
             process.Process.BeginErrorReadLine();
             var start=System.Diagnostics.Stopwatch.GetTimestamp();
             nint stream=0;
-            while (!process.Process.HasExited && System.Diagnostics.Stopwatch.GetElapsedTime(start)<TimeSpan.FromSeconds(30))
+            var timeout=TimeSpan.FromSeconds(retry.HasValue ? 10 : 30);
+            while (!process.Process.HasExited && System.Diagnostics.Stopwatch.GetElapsedTime(start)<timeout)
             {
-                stream=MoonlightViewer.FindStreamWindow(process.Process.Id);
+                stream=findWindow(process.Process.Id);
                 if (stream!=0) break;
                 await Task.Delay(60,token);
             }
-            if (stream==0) throw new IOException("Moonlight 未能打开串流画面。请检查目标显示器和网络后重试。");
+            if (stream==0)
+            {
+                if (viewState is null) throw new IOException("Moonlight 未能打开串流画面。请检查目标显示器和网络后重试。");
+                s.StreamProcess=null;
+                retry=recovery.NextRetry();
+                continue;
+            }
+            retry=null;
             var viewer=new MoonlightViewer(stream,"远程桌面 · "+s.Peer.Name,s.Clipboard,enabled=>
             {
                 clipboardEnabled=enabled;
                 SetClipboard(s,enabled);
-            }, focused=>workspace.SetRemoteViewFocus(focused),()=>End(s),
+            }, focused=>WorkspaceOwner?.SetRemoteViewFocus(focused),()=>End(s),
                 ()=>End(s,"本机显示器已关闭，远程桌面已结束。"),
                 ()=>ForwardStreamSystemShortcuts,TrySetStreamSystemShortcuts,
                 s.Viewer?.WindowState ?? WindowState.Normal,viewState,clipboardEnabled,
@@ -416,16 +452,29 @@ internal sealed partial class RemoteDesktop
             s.Window=s.Viewer=null;
             request?.Close();
             var exit=process.Process.WaitForExitAsync(token);
+            viewState=viewer.CaptureView();
             using var timer=new PeriodicTimer(TimeSpan.FromSeconds(1));
             string? restartFailure=null;
             while (await Task.WhenAny(exit,timer.WaitForNextTickAsync(token).AsTask())!=exit)
             {
                 token.ThrowIfCancellationRequested();
+                if (viewer.StreamClosed)
+                {
+                    // Let the native caption close finish. A zero exit is a user stop.
+                    await Task.WhenAny(exit,Task.Delay(2500,token));
+                    break;
+                }
+                viewState=viewer.CaptureView();
+                if (recovery.Disconnected && !s.DesktopPaused && PeerSilence(s)<=SilenceTime)
+                {
+                    retry=recovery.NextRetry();
+                    viewer.RequestStreamClose();
+                    break;
+                }
                 quality.ObserveLink(s.Link?.Snapshot() ?? default,s.Metrics?.LiveStream is { Kbps:>0 } media ? media.Fps : null);
                 bool shortcutsChanged=forwardSystemShortcuts!=ForwardStreamSystemShortcuts;
                 if (exit.IsCompleted || PeerSilence(s)>SilenceTime) continue;
                 if (!shortcutsChanged && (!viewer.CanChangeRate || !quality.TryChange(viewer.AllowUpshift))) continue;
-                viewState=viewer.CaptureView();
                 if (!viewer.RequestStreamClose()) break;
                 restartFailure=shortcutsChanged ? "未能结束原串流，快捷键设置将在下次连接时生效。" : "未能结束原串流，无法切换画质。";
                 s.StreamViewer=null;
@@ -437,14 +486,30 @@ internal sealed partial class RemoteDesktop
                 break;
             }
 
-            if (restartFailure is null)
+            token.ThrowIfCancellationRequested();
+            if (restartFailure is null && !retry.HasValue)
             {
-                End(s);
-                return;
+                bool normalClose=exit.IsCompleted ? process.Process.ExitCode==0 : !recovery.Disconnected;
+                if (normalClose)
+                {
+                    End(s);
+                    return;
+                }
+                retry=recovery.NextRetry();
             }
             // Release input and restart only the media connection; keep the approved CampusLink session.
-            try { await exit.WaitAsync(TimeSpan.FromSeconds(8),token); }
-            catch (TimeoutException) { throw new IOException(restartFailure); }
+            if (retry.HasValue)
+            {
+                s.StreamViewer=null;
+                viewer.Dismiss();
+                ShowStreamRequest(s,"画面已断开，正在恢复连接…");
+            }
+            try { await exit.WaitAsync(TimeSpan.FromSeconds(retry.HasValue ? 1 : 8),token); }
+            catch (TimeoutException)
+            {
+                if (restartFailure is not null) throw new IOException(restartFailure);
+                // Dispose closes only our job, including a hung Moonlight child.
+            }
             s.StreamProcess=null;
         }
     }

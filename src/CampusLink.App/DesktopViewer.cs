@@ -73,7 +73,8 @@ internal sealed class DesktopViewer : Window
     internal DesktopViewer(string device, Action<DesktopInput> send, Func<string,bool> sendText, Action stop,
         Action<string> listFiles,Action<string> getFile,Action<bool> syncClipboard,
         (string Title,string Id,ImageSource Icon)? app=null,bool streaming=false,Action? openApps=null,Action? focusApp=null,
-        RemoteDeviceShortcut? shortcut=null,Action<Window>? openTransfer=null,RemoteAppTaskbar? taskbar=null)
+        RemoteDeviceShortcut? shortcut=null,Action<Window>? openTransfer=null,RemoteAppTaskbar? taskbar=null,
+        bool reconnecting=false)
     {
         this.send = send;
         this.focusApp=focusApp;
@@ -83,7 +84,7 @@ internal sealed class DesktopViewer : Window
         isApp=app is not null;
         Title = app is { } remote ? remote.Title+" · 远程应用" :
             (streaming ? "远程桌面 · " : "备用远程桌面 · ")+device;
-        Width = 360;
+        Width = streaming ? 416 : 360;
         SizeToContent = SizeToContent.Height;
         ResizeMode = ResizeMode.CanMinimize;
         ShowInTaskbar = true;
@@ -123,7 +124,7 @@ internal sealed class DesktopViewer : Window
         hud.AddMonitorActions();
         if (openApps is not null) appAction=hud.Action("打开远程应用…","window",openApps,initiallyVisible:false);
         hud.Menu.Items.Add(new Separator());
-        close=hud.Action("取消请求","close",stop);
+        close=hud.Action(reconnecting ? "结束会话" : "取消请求","close",stop);
 
         arrow = new System.Windows.Shapes.Path { Data = CursorShape, Stroke = Brushes.Black, Fill = Brushes.White,
             StrokeThickness = 1.25, Visibility = Visibility.Collapsed };
@@ -203,10 +204,15 @@ internal sealed class DesktopViewer : Window
         var viewport=new Grid();
         if (streaming)
         {
-            var progress=new ProgressBar { IsIndeterminate=true,Height=4,Margin=new(0,12,0,0) };
+            var progress=new ProgressBar { IsIndeterminate=true,Height=4,Margin=new(0,14,0,0) };
             progress.SetResourceReference(ForegroundProperty,"Accent");
-            var waiting=new StackPanel { Margin=new(18,14,18,53),Children={
-                MainWindow.CardHeading("正在连接远程桌面","monitor"),progress } };
+            var cancel=new Button { Content=reconnecting ? "结束会话" : "取消",MinWidth=70,Padding=new(10,4,10,4) };
+            cancel.Click+=(_,_)=>stop();
+            DockPanel.SetDock(cancel,Dock.Right);
+            var header=new DockPanel { Children={cancel,
+                MainWindow.CardHeading(reconnecting ? "正在恢复远程桌面" : "正在连接远程桌面","monitor")} };
+            var waiting=new StackPanel { Margin=new(18,16,18,61),Children={header,progress} };
+            hud.Margin=new(18,0,18,14);
             viewport.Children.Add(waiting);
         }
         viewport.Children.Add(stage);

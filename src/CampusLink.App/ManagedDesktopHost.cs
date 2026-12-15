@@ -15,10 +15,13 @@ internal sealed class ManagedDesktopHost : IDisposable
 {
     private readonly ManagedDesktopProcess process;
     private readonly HttpClient http;
-    private ManagedDesktopHost(ManagedDesktopProcess process,HttpClient http)
-    { this.process=process; this.http=http; }
+    private readonly StreamStartupProbe probe;
+    private ManagedDesktopHost(ManagedDesktopProcess process,HttpClient http,StreamStartupProbe probe)
+    { this.process=process; this.http=http; this.probe=probe; }
 
     internal bool Running => !process.Process.HasExited;
+    private bool hasStreamed;
+    internal int InitialClientCount { get; private set; }
     internal StreamSourceSize? SourceSize { get; private set; }
 
     internal static async Task<ManagedDesktopHost> StartAsync(string root,string executable,string verifiedKey,CancellationToken token)
@@ -61,7 +64,10 @@ internal sealed class ManagedDesktopHost : IDisposable
             startup.CancelAfter(TimeSpan.FromSeconds(12));
             while (!process.Process.HasExited)
             {
-                if (File.Exists(cert) && File.Exists(auth))
+                // Credentials from the previous run may still be on disk. Don't spend a
+                // Windows loopback connect timeout on a listener that hasn't started yet.
+                if (File.Exists(cert) && File.Exists(auth) &&
+                    await PortsOccupiedAsync(null,BundledStreamHost.ManagementPort,startup.Token))
                 {
                     byte[] publicCert;
                     using (var x509=X509Certificate2.CreateFromPem(await File.ReadAllTextAsync(cert,startup.Token)))
@@ -80,10 +86,10 @@ internal sealed class ManagedDesktopHost : IDisposable
                             MaxResponseContentBufferSize=384*1024
                         };
                         http.DefaultRequestHeaders.Add("X-Sunshine-Local-Token",localToken);
-                        var host=new ManagedDesktopHost(process,http);
+                        var host=new ManagedDesktopHost(process,http,capture);
                         try
                         {
-                            _=await host.ClientCountAsync(startup.Token);
+                            host.InitialClientCount=await host.ClientCountAsync(startup.Token);
                             // The management listener can answer before the probe has measured the display.
                             try { host.SourceSize=await capture.Result.WaitAsync(TimeSpan.FromSeconds(4),token); }
                             catch (TimeoutException) { capture.TimedOut(); }
@@ -94,7 +100,7 @@ internal sealed class ManagedDesktopHost : IDisposable
                         catch { http.Dispose(); throw; }
                     }
                 }
-                await Task.Delay(250,startup.Token);
+                await Task.Delay(100,startup.Token);
             }
             throw new IOException("内置 Sunshine 已退出。请检查显示器和显卡，再试一次。");
         }
@@ -103,7 +109,7 @@ internal sealed class ManagedDesktopHost : IDisposable
         catch { process.Dispose(); throw; }
     }
 
-    internal static async Task<bool> PortsOccupiedAsync(int control,int management,CancellationToken token)
+    internal static async Task<bool> PortsOccupiedAsync(int? control,int management,CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         try
@@ -114,7 +120,7 @@ internal sealed class ManagedDesktopHost : IDisposable
         }
         catch (System.Net.NetworkInformation.NetworkInformationException)
         {
-            return await BundledStreamHost.ListeningAsync(control,token) ||
+            return control is { } port && await BundledStreamHost.ListeningAsync(port,token) ||
                 await BundledStreamHost.ListeningAsync(management,token);
         }
     }
@@ -174,8 +180,14 @@ internal sealed class ManagedDesktopHost : IDisposable
         return clients.GetArrayLength();
     }
 
-    internal async Task<StreamPerformance?> PerformanceAsync(CancellationToken token) =>
-        StreamPerformance.FromSunshine(await ReadAsync("api/perf/current",token).ConfigureAwait(false));
+    internal async Task<(StreamPerformance? Sample,bool Inactive)> PerformanceAsync(CancellationToken token)
+    {
+        if (probe.ClientDisconnected) return (null,true);
+        var snapshot=await ReadAsync("api/perf/current",token).ConfigureAwait(false);
+        var sample=StreamPerformance.FromSunshine(snapshot);
+        if (sample is not null) hasStreamed=true;
+        return (sample,hasStreamed && sample is null && StreamPerformance.NoVideoSession(snapshot));
+    }
 
     internal static string? DecodePin(ReadOnlySpan<byte> bytes) =>
         bytes.Length==4 && bytes.IndexOfAnyExceptInRange((byte)'0',(byte)'9')<0 ? System.Text.Encoding.ASCII.GetString(bytes) : null;

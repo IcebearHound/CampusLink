@@ -40,10 +40,16 @@ internal sealed class StreamStartupProbe(StreamSourceSize? onlyScreen)
     private readonly TaskCompletionSource<StreamSourceSize?> capture=new(TaskCreationOptions.RunContinuationsAsynchronously);
     private StreamSourceSize? measured;
     private bool ambiguous;
+    private volatile bool disconnected;
+    internal bool ClientDisconnected=>disconnected;
     internal Task<StreamSourceSize?> Result=>capture.Task;
 
     internal void Observe(string? line)
     {
+        // Only this process's stdout is authoritative; the previous session's file
+        // can contain an old disconnect. Keep observing after display detection.
+        if (line?.EndsWith("]: Info: CLIENT DISCONNECTED",StringComparison.Ordinal)==true) disconnected=true;
+        else if (line?.EndsWith("]: Info: CLIENT CONNECTED",StringComparison.Ordinal)==true) disconnected=false;
         if (capture.Task.IsCompleted) return;
         if (line is null || line.Contains("]: Info: [startup] encoder probe ",StringComparison.Ordinal))
             capture.TrySetResult(ambiguous ? null : measured);

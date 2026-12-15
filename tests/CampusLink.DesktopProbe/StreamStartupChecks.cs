@@ -45,6 +45,10 @@ internal static class StreamStartupChecks
             multi.Observe(done);
             otherSize.Observe(done);
             Check(await multi.Result is null && await otherSize.Result==size,"ambiguous vs. consistent probe results");
+            single.Observe(prefix+"CLIENT DISCONNECTED");
+            Check(single.ClientDisconnected,"observe a live disconnect after startup");
+            single.Observe(prefix+"CLIENT CONNECTED");
+            Check(!single.ClientDisconnected,"a replacement client clears the disconnect");
 
             using var listener=new TcpListener(IPAddress.Loopback,0);
             listener.Start();
