@@ -118,14 +118,24 @@ internal sealed class DesktopCapture : IDisposable
         Span<DesktopRegion> updates=stackalloc DesktopRegion[DesktopDamage.MaxRegions];
         updates[0]=region;
         int count=!motion && !first && !refine ? damage.Split(updates) : 1;
-        var leading=EncodeRegion(current,updates[0],motion,refine,preview,motionQuality,highRefresh);
-        for (int i=1;i<count;i++)
-            pending.Enqueue(EncodeRegion(current,updates[i],false,false,false,motionQuality,highRefresh));
+        DesktopFrame? leading=null;
+        for (int i=0;i<count;i++)
+        {
+            var frame=EncodeRegion(current,updates[i],motion,refine,preview,motionQuality,highRefresh);
+            if (frame is null)
+            {
+                // No part of this snapshot has been sent. Discard its references and retry a full image.
+                Refresh();
+                return null;
+            }
+            if (i==0) leading=frame;
+            else pending.Enqueue(frame);
+        }
         first=false;
         return leading;
     }
 
-    private DesktopFrame EncodeRegion(ReadOnlySpan<byte> current,DesktopRegion region,bool motion,bool refine,bool preview,int motionQuality,bool highRefresh)
+    private DesktopFrame? EncodeRegion(ReadOnlySpan<byte> current,DesktopRegion region,bool motion,bool refine,bool preview,int motionQuality,bool highRefresh)
     {
         DesktopPixels format=DesktopPixels.Jpeg;
         if (!motion && CompressDesktop(current,region,highRefresh))
@@ -137,10 +147,17 @@ internal sealed class DesktopCapture : IDisposable
             using var crop = region.Full ? null : bitmap.Clone(
                 new Drawing.Rectangle(region.X,region.Y,region.RegionWidth,region.RegionHeight),PixelFormat.Format32bppRgb);
             var image = crop ?? bitmap;
-            Encode(image,preview ? Math.Min(motionQuality,68) : motion && !refine ? motionQuality : first ? 85 : 92);
-            if (encoded.Length>DesktopProtocol.MaxImage) Encode(image,74);
-            if (encoded.Length>DesktopProtocol.MaxImage) Encode(image,52);
-            if (encoded.Length > DesktopProtocol.MaxImage) throw new IOException("画面细节过多，无法按当前画质发送。");
+            int quality=preview ? Math.Min(motionQuality,68) : motion && !refine ? motionQuality : first ? 85 : 92;
+            Encode(image,quality);
+            if (encoded.Length>DesktopProtocol.MaxImage)
+            {
+                // Estimate a lower quality from this frame's size. Leave headroom for JPEG's nonlinear rate.
+                int retry=(int)(quality*.9*DesktopProtocol.MaxImage/encoded.Length);
+                Encode(image,retry);
+                if (encoded.Length>DesktopProtocol.MaxImage) Encode(image,retry/2);
+                if (encoded.Length>DesktopProtocol.MaxImage) Encode(image,1);
+                if (encoded.Length>DesktopProtocol.MaxImage) return null;
+            }
         }
         var frame=new DesktopFrame(0,region,encoded.ToArray(),format);
         UpdateReference(current,region,format==DesktopPixels.LosslessBgr32);

@@ -529,7 +529,8 @@ internal sealed partial class RemoteDesktop
                 bool shortcutsChanged=forwardSystemShortcuts!=ForwardStreamSystemShortcuts;
                 bool mouseChanged=gameMouse!=viewer.GameMouse;
                 if (exit.IsCompleted || PeerSilence(s)>SilenceTime) continue;
-                if (!mouseChanged && !shortcutsChanged && (!viewer.CanChangeRate || !quality.TryChange(viewer.AllowUpshift))) continue;
+                if (!mouseChanged && !shortcutsChanged &&
+                    (!viewer.CanChangeRate || !quality.TryChange(viewer.AllowUpshift,viewer.AllowDownshift))) continue;
                 if (!viewer.RequestStreamClose()) break;
                 restartFailure=mouseChanged ? "未能结束原串流，无法切换鼠标模式。" :
                     shortcutsChanged ? "未能结束原串流，快捷键设置将在下次连接时生效。" : "未能结束原串流，无法切换画质。";
@@ -558,6 +559,9 @@ internal sealed partial class RemoteDesktop
             // Release input and restart only the media connection; keep the approved CampusLink session.
             if (retry.HasValue)
             {
+                // The video is already down. Use sustained loss evidence to lighten
+                // this retry, but never raise the rate or restart just to change it.
+                quality.TryChange(allowUpshift:false,allowDownshift:true);
                 s.StreamViewer=null;
                 viewer.Dismiss();
                 ShowStreamRequest(s,"画面已断开，正在恢复连接…");

@@ -54,6 +54,7 @@ internal static class OfficeDeltaProbe
         capture.Pixels.Fill(0x48);
         if (Capture(out var motion) is not { Region.Full:true } || !motion.Motion || capture.HasPending)
             throw new IOException("Large screen motion was unexpectedly split into office patches.");
+        VerifyDetailedMotion();
         Console.WriteLine($"PASS office deltas: distant edits used {Area(first)+Area(second):N0} of {width*height:N0} pixels and {first.Image.Length+second.Image.Length:N0} encoded bytes; lossless reconstruction, idle and motion paths");
 
         DesktopFrame? Capture(out DesktopCapture.FrameCost cost) =>
@@ -81,5 +82,28 @@ internal static class OfficeDeltaProbe
             for (int row=0;row<r.RegionHeight;row++)
                 pixels.AsSpan(row*stride,stride).CopyTo(reconstructed.AsSpan(((r.Y+row)*width+r.X)*4,stride));
         }
+    }
+
+    private static void VerifyDetailedMotion()
+    {
+        const int width=DesktopProtocol.MaxWidth,height=DesktopProtocol.MaxHeight;
+        using var capture=new DesktopCapture(new(0,0,width,height),width);
+        var random=new Random(31);
+        // At 2560 x 1600 even quality 52 overflows the frame budget on this input.
+        for (int i=0;i<3;i++)
+        {
+            random.NextBytes(capture.Pixels);
+            var frame=capture.EncodeCaptured(Stopwatch.GetTimestamp(),i==2 ? 56 : 77,false,out var cost);
+            if (frame is not { Format:DesktopPixels.Jpeg,Region.Full:true } || frame.Image.Length>DesktopProtocol.MaxImage ||
+                !DesktopProtocol.IsBaselineJpeg(frame.Image,width,height) || capture.HasPending ||
+                cost.Initial!=(i==0) || cost.Motion!=(i!=0))
+                throw new IOException("A detailed screen change failed to produce a bounded full-size JPEG.");
+        }
+        if (capture.EncodeCaptured(Stopwatch.GetTimestamp(),77,false,out _) is not null)
+            throw new IOException("A compressed motion frame was not used as the next capture reference.");
+        capture.Pixels[0]^=0xff;
+        if (capture.EncodeCaptured(Stopwatch.GetTimestamp(),77,false,out _) is not { Region.RegionWidth:64,Region.RegionHeight:64 })
+            throw new IOException("Small edits stopped working after a burst of detailed motion.");
+        Console.WriteLine("PASS full-detail desktop: bounded startup, consecutive motion frames and subsequent small edits");
     }
 }

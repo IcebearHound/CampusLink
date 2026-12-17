@@ -97,7 +97,7 @@ internal sealed class MoonlightQualityPolicy
         statusSince=clock.GetTimestamp();
     }
 
-    internal bool TryChange(bool allowUpshift=true)
+    internal bool TryChange(bool allowUpshift=true,bool allowDownshift=true)
     {
         long now=clock.GetTimestamp();
         if (clock.GetElapsedTime(started,now)<Dwell) return false;
@@ -106,6 +106,9 @@ internal sealed class MoonlightQualityPolicy
             lastObservation is { } last && clock.GetElapsedTime(last,now)<=TimeSpan.FromSeconds(3);
         if (stalled || (poor && (tier<levels.Length-1 || Resolution<lastResolution) && held>=PoorFor))
         {
+            // ABR and variable refresh are already active. A new negotiated ceiling
+            // costs a full window replacement, even when the stream is still alive.
+            if (!allowDownshift) return false;
             if (lastChangeRaised) recoverySeconds=Math.Min(recoverySeconds*2,360);
             if (stalled)
             {

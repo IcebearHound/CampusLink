@@ -149,6 +149,22 @@ internal static partial class Program
         Check(MoonlightQualityPolicy.PoorConnection("00:00:12 - SDL Info (0): Connection status update: 1")==true &&
             MoonlightQualityPolicy.PoorConnection("00:00:22 - SDL Info (0): Connection status update: 0")==false &&
             MoonlightQualityPolicy.PoorConnection("Stream discussion: Connection status update: 1") is null,"unexpected loss status");
+        var automatic=RemoteStreamPreset.HighRefresh;
+        var live=new MoonlightQualityPolicy(180,clock,2,automatic.MaxFps,automatic.StartMaxFps);
+        var source=MoonlightStream.ManagedResolutions(new(new(2560,1600),180),null,automatic);
+        live.ConnectionChanged(true);
+        for (int second=0;second<600;second++)
+        {
+            clock.Step(1000);
+            live.ObserveLink(new(3,40,9,0,8,0,0),second%2==0 ? 10 : 179);
+            Check(!live.TryChange(allowUpshift:false,allowDownshift:false) && live.Current==180 &&
+                live.Resolution==0 && live.Bitrate(automatic,source)==25_000,
+                "Motion and sustained loss must not walk a live 180 FPS stream down through 120, 60 and 30 FPS.");
+        }
+        Check(!live.TryChange(allowUpshift:true,allowDownshift:false),"Allowing recovery must not force a live downgrade.");
+        Check(live.TryChange(allowUpshift:false,allowDownshift:true) && live.Current==120 &&
+            live.Bitrate(automatic,source)==18_750,"A real reconnect can use sustained loss evidence to lighten the retry.");
+        Console.WriteLine("PASS 600 seconds of motion and loss: no forced tier restart; reduced retry budget on confirmed disconnect");
         var modes=MoonlightStream.ManagedResolutions(new(new(3840,2160),165),null,RemoteStreamPreset.Sharp);
         int Kbps()=>rate.Bitrate(RemoteStreamPreset.Sharp,modes);
         Check(Kbps()==80_000,"manual sharp mode must retain its initial cap");
@@ -285,6 +301,8 @@ internal static partial class Program
         Observe(10,jitter,37);
         Check(!adaptive.TryChange() && Budget()==68_426,"a gap must restart the ten-second timer");
         Observe(1,jitter,37);
+        Check(!adaptive.TryChange(allowUpshift:false,allowDownshift:false) && adaptive.Current==180 && Budget()==68_426,
+            "A high-refresh stall must not reopen live video by default.");
         Check(adaptive.TryChange() && adaptive.Current==120 && Budget()==25_000 && adaptive.Resolution==0,
             "sustained 37/180 FPS with 114 ms jitter should keep native pixels and cut the burst budget in one step");
         Observe(45,jitter,37);

@@ -26,12 +26,14 @@ internal static partial class Program
     private static int Main(string[] args)
     {
         if (args is ["--managed-stream-child"]) { Thread.Sleep(TimeSpan.FromSeconds(30)); return 0; }
-        if (args is ["--managed-stream-window" or "--managed-stream-mouse-toggle"])
+        if (args is ["--managed-stream-window" or "--managed-stream-mouse-toggle" or "--managed-stream-loss"])
         {
             using var window=new System.Windows.Forms.Form
             {
                 Text="Moonlight test stream",Width=680,Height=420,FormBorderStyle=System.Windows.Forms.FormBorderStyle.None
             };
+            if (args[0]=="--managed-stream-loss")
+                window.Shown+=(_,_)=>Console.Error.WriteLine("00:00:01 - SDL Info (0): Connection status update: 1");
             if (args[0]=="--managed-stream-mouse-toggle")
                 window.Shown+=(_,_) =>
                 {

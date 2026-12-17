@@ -23,7 +23,7 @@ internal sealed record RemoteStreamPreset(string Name,int Width,int Height,int M
     {
         int target=MoonlightQualityPolicy.Initial(refreshHz,MaxFps);
         int start=MoonlightQualityPolicy.Initial(refreshHz,StartMaxFps ?? MaxFps);
-        string fps=start<target ? $"{start} FPS 起步，自动升至最高 {target} FPS" : $"最高 {target} FPS";
+        string fps=start<target ? $"{start} FPS 起步，可在 HUD 开启自动升档" : $"最高 {target} FPS";
         return $"源画面最高 {Width} × {Height} · {fps} · 码率上限 {MaxKbps/1000} Mbps";
     }
 

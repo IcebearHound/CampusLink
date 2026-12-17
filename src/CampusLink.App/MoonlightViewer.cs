@@ -21,6 +21,7 @@ internal sealed partial class MoonlightViewer : Window
     private readonly DesktopKeyboardCapture keys;
     private readonly MenuItem full;
     private readonly MenuItem gameMouse;
+    private readonly MenuItem downshift;
     private readonly MenuItem upshift;
     private readonly Border fullscreenControls;
     private readonly Border desktopCover;
@@ -93,8 +94,12 @@ internal sealed partial class MoonlightViewer : Window
         };
         hud.Menu.Opened+=(_,_)=>shortcuts.IsChecked=getSystemShortcuts();
         hud.Menu.Items.Add(shortcuts);
-        upshift=new MenuItem { Header="自动恢复画质",IsCheckable=true,IsChecked=priorView?.AllowUpshift ?? true,
-            ToolTip="网络恢复后自动提高帧率或分辨率上限，会短暂重连。关闭仅对本次有效，不影响当前上限内的自动提帧。" };
+        downshift=new MenuItem { Header="自动降档（会重连）",IsCheckable=true,IsChecked=priorView?.AllowDownshift ?? false,
+            ToolTip="持续丢帧或卡顿时，重连画面以降低帧率或分辨率上限。关闭时仍会自动调节码率。" };
+        downshift.SetResourceReference(Control.ForegroundProperty,"Ink");
+        hud.Menu.Items.Add(downshift);
+        upshift=new MenuItem { Header="自动升档（会重连）",IsCheckable=true,IsChecked=priorView?.AllowUpshift ?? false,
+            ToolTip="网络恢复后，重连画面以提高帧率或分辨率上限。关闭时仍会在当前上限内自动提帧。" };
         upshift.SetResourceReference(Control.ForegroundProperty,"Ink");
         hud.Menu.Items.Add(upshift);
         if (openApps is not null) hud.Action("打开远程应用…","window",openApps);
@@ -227,6 +232,7 @@ internal sealed partial class MoonlightViewer : Window
     internal bool StreamClosed => closed || !IsWindow(stream);
     internal bool CanChangeRate => !closed && focused && !hud.Menu.IsOpen && !hud.Dragging &&
         (IsActive || GetForegroundWindow()==stream);
+    internal bool AllowDownshift => downshift.IsChecked;
     internal bool AllowUpshift => upshift.IsChecked;
     internal bool GameMouse => gameMouse.IsChecked;
 
@@ -246,9 +252,9 @@ internal sealed partial class MoonlightViewer : Window
 
     internal ViewState CaptureView()
     {
-        if (fullscreen) return new(placement,true,IsIconic(stream),hud.State,AllowUpshift);
+        if (fullscreen) return new(placement,true,IsIconic(stream),hud.State,AllowUpshift,AllowDownshift);
         WindowPlacement state=new() { Length=Marshal.SizeOf<WindowPlacement>() };
-        return new(GetWindowPlacement(stream,ref state) ? state : default,false,IsIconic(stream),hud.State,AllowUpshift);
+        return new(GetWindowPlacement(stream,ref state) ? state : default,false,IsIconic(stream),hud.State,AllowUpshift,AllowDownshift);
     }
 
     internal bool RequestStreamClose() => PostMessage(stream,0x0010,0,0); // WM_CLOSE
@@ -371,7 +377,8 @@ internal sealed partial class MoonlightViewer : Window
         public NativePoint Min,Max;
         public NativeRect Restore;
     }
-    internal readonly record struct ViewState(WindowPlacement Placement,bool Fullscreen,bool Minimized,DesktopHud.ViewState Hud,bool AllowUpshift);
+    internal readonly record struct ViewState(WindowPlacement Placement,bool Fullscreen,bool Minimized,DesktopHud.ViewState Hud,
+        bool AllowUpshift,bool AllowDownshift);
 
     private delegate bool WindowEnumerator(nint hwnd,nint data);
     [DllImport("user32.dll")] private static extern bool EnumWindows(WindowEnumerator callback,nint data);

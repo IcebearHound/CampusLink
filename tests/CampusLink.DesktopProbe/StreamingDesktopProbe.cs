@@ -248,7 +248,10 @@ internal static class StreamingDesktopProbe
             ManagedDesktopProcess Launch(ProcessStartInfo command)
             {
                 commands.Add(command.ArgumentList.ToArray());
-                return StartFixture(commands.Count==4 ? "--managed-stream-mouse-toggle" : "--managed-stream-window",redirect:true);
+                return StartFixture(commands.Count switch
+                {
+                    1=>"--managed-stream-loss", 4=>"--managed-stream-mouse-toggle", _=>"--managed-stream-window"
+                },redirect:true);
             }
             static nint Find(int pid)
             {
@@ -270,6 +273,21 @@ internal static class StreamingDesktopProbe
                 throw new IOException("Stream ended instead of recovering.");
             }
             var desktopViewer=await NextViewer(null);
+            // Replay a busy but still connected desktop past both the loss and dwell
+            // thresholds. ABR can react, but a quality change must not close the window.
+            while (!Elements<TextBlock>(desktopViewer).Any(text=>text.Text.StartsWith("串流不稳")))
+                await Task.Delay(20,token);
+            foreach (int fps in new[] { 10, 179, 60, 178 })
+            {
+                clock.Advance(9);
+                DesktopProtocol.Send(wire,DesktopMessage.StreamMetrics,recovering,new StreamPerformance(24_500,fps,2560,1600).Encode());
+                DesktopProtocol.Send(wire,DesktopMessage.Probe,recovering,new byte[8]);
+                await Read(DesktopMessage.ProbeReply,recovering);
+            }
+            await Task.Delay(1200,token);
+            Check(commands.Count==1 && !desktopViewer.StreamClosed && remote.SessionActive,
+                "Sustained loss during rapid motion must not replace the live video or end the desktop session.");
+            Console.WriteLine("PASS sustained loss across rapid motion kept the same media process and window");
             var mouse=Elements<DesktopHud>(desktopViewer).Single().Menu.Items.OfType<MenuItem>()
                 .Single(item=>Equals(item.Header,"游戏鼠标（相对移动）"));
             Check(!mouse.IsChecked && commands.Single().Contains("--absolute-mouse"),"New sessions must start in desktop mode.");
@@ -499,9 +517,10 @@ internal static class StreamingDesktopProbe
             var mouse=hud.Menu.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,"游戏鼠标（相对移动）"));
             Check(mouse.IsVisible && mouse.IsCheckable && !viewer.GameMouse && mouse.InputGestureText=="Ctrl+Alt+Shift+M",
                 "The collapsed HUD must show the native game mouse shortcut.");
-            var upshift=hud.Menu.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,"自动恢复画质"));
-            Check(upshift.IsVisible && upshift.IsCheckable && viewer.AllowUpshift,
-                "A new session must automatically recover from a low start or loss-driven fallback.");
+            var downshift=hud.Menu.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,"自动降档（会重连）"));
+            var upshift=hud.Menu.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,"自动升档（会重连）"));
+            Check(downshift.IsVisible && downshift.IsCheckable && upshift.IsVisible && upshift.IsCheckable &&
+                !viewer.AllowDownshift && !viewer.AllowUpshift,"A new session must not reopen live video to switch tiers.");
             if (preview is not null)
             {
                 var menu=hud.Menu;
@@ -512,8 +531,11 @@ internal static class StreamingDesktopProbe
                 using var file=File.Create(Path.ChangeExtension(preview,"hud.png"));
                 png.Save(file);
             }
+            upshift.IsChecked=true;
+            Check(viewer.AllowUpshift && !viewer.AllowDownshift,"Enabling upgrades must not authorize automatic downgrades.");
             upshift.IsChecked=false;
-            Check(!viewer.AllowUpshift,"The viewer ignored the automatic upshift opt-out.");
+            downshift.IsChecked=true;
+            Check(viewer.AllowDownshift && !viewer.AllowUpshift,"The viewer must also support downgrade-only sessions.");
             shortcuts.IsChecked=false;
             Press("转发系统快捷键");
             Check(!forwardShortcuts && !stopped,"The HUD shortcut switch must save off without ending the session.");
@@ -623,8 +645,8 @@ internal static class StreamingDesktopProbe
             try
             {
                 Check(replacementViewer.CaptureView() is { Fullscreen:true, Minimized:true, Hud.Visible:false } restoredView &&
-                    restoredView.Hud==movedState with { Visible=false } && !replacementViewer.AllowUpshift,
-                    "Replacing the video window must retain fullscreen, minimized state, HUD layout and the session upshift option.");
+                    restoredView.Hud==movedState with { Visible=false } && !replacementViewer.AllowUpshift && replacementViewer.AllowDownshift,
+                    "Replacing the video window must retain fullscreen, minimized state, HUD layout and the session switching options.");
                 replacementViewer.ActivateStream();
                 Check(replacementViewer.CaptureView() is { Fullscreen:true, Minimized:false } &&
                     GetWindowRect(replacementHwnd,out var resumedReplacement) && resumedReplacement==full,
