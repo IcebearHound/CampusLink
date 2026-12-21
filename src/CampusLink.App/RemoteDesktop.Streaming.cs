@@ -104,6 +104,8 @@ internal sealed partial class RemoteDesktop
         if (session!=s || s.LaunchingStream || WorkspaceOwner is not { } workspace || s.VerifiedKey is not { } key) return;
         if (!DesktopInputTarget.IsInteractiveDesktop() || !DesktopInputTarget.CanControl)
         { End(s,"当前 Windows 桌面不可控制。",decline:true); return; }
+        // Throttle unanswered prompts, not an approved cold start that may need another attempt.
+        s.Peer.LastRequest=0;
         s.LaunchingStream=true;
         s.RequestReceived=true;
         Interlocked.Exchange(ref s.LastHeard,clock.GetTimestamp());
@@ -127,7 +129,6 @@ internal sealed partial class RemoteDesktop
             s.AwaitingPin=count==0;
             s.Phase=Phase.Hosting;
             s.SharedArea=System.Windows.Forms.Screen.PrimaryScreen?.Bounds;
-            s.Peer.LastRequest=0;
             // A diagnostic only. Never hold an unattended trusted connection for a local prompt.
             if (await Task.WhenAny(firewall,Task.Delay(250,token))==firewall && await firewall is { } state)
                 s.FirewallIssue=state.Missing;
@@ -344,7 +345,8 @@ internal sealed partial class RemoteDesktop
         try
         {
             if (s.StreamPairConfirmation is not { } confirmation || !await confirmation || session!=s) return;
-            int clients=await host.ClientCountAsync(token);
+            // Moonlight may exit successfully just before Sunshine publishes the new client.
+            int clients=await WaitForPairedClient(host.ClientCountAsync,token);
             if (session!=s || !s.AwaitingPin) return;
             if (clients!=1)
             { End(s,"Sunshine 未完成此设备的配对，请重新发起。"); return; }
@@ -354,6 +356,17 @@ internal sealed partial class RemoteDesktop
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex) when (StreamFailure(ex))
         { if (session==s) End(s,"未能确认首次串流配对，请重新发起。"); }
+    }
+
+    internal static async Task<int> WaitForPairedClient(Func<CancellationToken,Task<int>> count,CancellationToken token)
+    {
+        int clients=await count(token);
+        for (int i=0;clients==0 && i<8;i++)
+        {
+            await Task.Delay(150,token);
+            clients=await count(token);
+        }
+        return clients;
     }
 
     private static Task<string> PrepareClient(MainWindow workspace,CancellationToken token) =>

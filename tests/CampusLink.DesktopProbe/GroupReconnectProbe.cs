@@ -72,7 +72,10 @@ internal static partial class Program
         // No Worker is listening. A and C have no cached route to each other:
         // only their already trusted middle peer can forward their SDPs.
         var deadService=new Uri("http://127.0.0.1:1/");
-        var windows=profiles.Select(p=>Create(p)).ToArray();
+        // Check the offline row before bringing up the other two listeners. On a local
+        // network both links can now finish while the last window is still being shown.
+        var windows=new MainWindow[3];
+        windows[0]=Create(profiles[0]);
         try
         {
             var host=windows[0];
@@ -90,7 +93,11 @@ internal static partial class Program
                 popup.Close();
                 await SaveWindow(host,Path.ChangeExtension(preview,".group.png"));
             }
+            long start=Environment.TickCount64;
+            windows[1]=Create(profiles[1]);
+            windows[2]=Create(profiles[2]);
             await Until(()=>windows.All(w=>w.HasMultipleRecipients),"all three peers restore two links with Cloudflare unavailable");
+            Console.WriteLine($"PASS three-peer cold start in {Environment.TickCount64-start} ms");
             if (windows.Any(w=>w.Requests.Count!=0)) throw new IOException("信任组的恢复过程不应请求授权。");
             if (new KnownDevicesStore(profiles[0].Root).Devices.Any(d=>d.AutoConnect || d.AutoDesktop))
                 throw new IOException("组信任覆盖了逐台设备或远程权限。");
@@ -98,6 +105,11 @@ internal static partial class Program
             var live=browser.GetType().GetMethod("LiveSaved",BindingFlags.Instance|BindingFlags.NonPublic)!;
             var cLink=live.Invoke(browser,[identities[2].Mailbox])!;
             var engine=(BrowserTransfers)cLink.GetType().GetField("Engine")!.GetValue(cLink)!;
+            var desktop=(RemoteDesktop.Peer)cLink.GetType().GetField("Desktop")!.GetValue(cLink)!;
+            desktop.WakeChanged!.Invoke(true);
+            if (new KnownDevicesStore(profiles[0].Root).Devices.Single(d=>d.WakeLogin).Device.Mailbox!=identities[2].Mailbox)
+                throw new IOException("Windows login grant was not assigned to the requesting group member.");
+            desktop.WakeChanged(false);
             await engine.DisconnectByChoiceAsync();
             await Until(()=>!host.HasMultipleRecipients && !windows[2].HasMultipleRecipients &&
                 Saved(0,2).Paused && Saved(2,0).Paused,"intentional disconnect survives the auto-reconnect loop");
@@ -109,7 +121,7 @@ internal static partial class Program
                 throw new IOException("已手动断开的设备在重启后不应被自动连接。");
             Console.WriteLine("PASS local saved-device startup, three-peer encrypted group bridge without Cloudflare, group vs device trust, and intentional disconnect after restart");
         }
-        finally { foreach (var window in windows) Dispose(window); }
+        finally { foreach (var window in windows) if (window is not null) Dispose(window); }
 
         MainWindow Create(Profile profile)
         {

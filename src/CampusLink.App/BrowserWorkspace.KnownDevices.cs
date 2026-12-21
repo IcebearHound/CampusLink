@@ -342,10 +342,10 @@ internal sealed partial class BrowserWorkspace
             RefreshPeerPermission(peer);
             groupRetries.Remove(profile.Mailbox);
             StartKnownRelay();
+            if (peer.Desktop?.WakeOffered is { } wake) SaveWakeGrant(profile.Mailbox,wake);
             if (engine==transfers)
             {
                 rememberedLink=(profile,connection,peer);
-                if (desktopPeer?.WakeOffered is { } wake) known.SetWakeLogin(profile.Mailbox,wake);
                 PaintKnownDevices();
             }
         }
@@ -358,7 +358,12 @@ internal sealed partial class BrowserWorkspace
     private void ReceiveWakeGrant(bool allow)
     {
         if (rememberedLink is not { } peer || !ReferenceEquals(peer.Link,transfers.Connection)) return;
-        try { known.SetWakeLogin(peer.Peer.Mailbox,allow); PaintKnownDevices(); }
+        SaveWakeGrant(peer.Peer.Mailbox,allow);
+    }
+
+    private void SaveWakeGrant(string mailbox,bool allow)
+    {
+        try { known.SetWakeLogin(mailbox,allow); PaintKnownDevices(); }
         catch (IOException ex) { main.ToastMessage(ex.Message); }
     }
 
@@ -440,14 +445,25 @@ internal sealed partial class BrowserWorkspace
         // An explicit request to the same device should not interrupt an in-flight recovery.
         if (attempt is { KnownAutomatic:true,SavedDevice:{ } active } && active.Mailbox==selected.Device.Mailbox)
             return;
-        if (groupDials.TryGetValue(selected.Device.Mailbox,out var pending))
+        string mailbox=selected.Device.Mailbox;
+        // Crossed offers replace the losing dial. A shortcut must follow the winner through attach.
+        while (!closed && groupDials.TryGetValue(mailbox,out var pending))
+        {
             await pending.Finished.Task;
-        if (closed || LiveSaved(selected.Device.Mailbox) is not null) return;
+            if (!pending.Offer.Automatic && !groupDials.ContainsKey(mailbox)) return;
+        }
+        if (closed || LiveSaved(mailbox) is not null || known.Find(mailbox) is not { } latest ||
+            latest.Device.PublicKey!=selected.Device.PublicKey || group is not null && !rooms.Contains(group)) return;
+        selected=latest;
         CancelRecovery();
         group ??= GroupFor(selected.Device.Mailbox);
         if (group is not null)
         {
             var result=await DialGroup(group,selected,automatic:false);
+            while (!closed && groupDials.TryGetValue(mailbox,out var winner))
+                await winner.Finished.Task;
+            if (closed) return;
+            if (LiveSaved(mailbox) is not null) result=DialResult.Connected;
             if (result!=DialResult.Unavailable)
             {
                 if (result==DialResult.Connected) KnownStatus($"已与「{selected.Device.Name}」恢复直连。");
@@ -557,7 +573,7 @@ internal sealed partial class BrowserWorkspace
             // Group recovery shares one request across the direct, bridge and mailbox transports.
             // Explicit cloud requests keep the existing consent, receipt and wake flow below.
             var pending=groupDials.GetValueOrDefault(envelope.From);
-            if (msg.Kind=="offer" ? msg.Automatic && GroupFor(envelope.From) is not null : pending?.Matches(msg)==true)
+            if (msg.Kind=="offer" ? (msg.Automatic || msg.GroupRoute) && GroupFor(envelope.From) is not null : pending?.Matches(msg)==true)
             {
                 await ReceiveGroupSignal(peer,msg,null,viaRelay:true);
                 return;

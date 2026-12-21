@@ -40,11 +40,12 @@ public sealed class DesktopTransport
     internal bool SupportsRemoteAppTaskbar { get; set; }
     internal bool SupportsRemoteAppTrust { get; set; }
     public bool SupportsRequestReceipt { get; internal set; }
+    internal bool SupportsLockWait { get; set; }
     public bool SupportsLinkCheck { get; internal set; }
     internal int Generation { get; }
     internal DesktopTransport Next(int generation) => new(buffered,send,generation,LocalChallenge,route)
     {
-        LocalVideo=LocalVideo,RemoteVideo=RemoteVideo,SupportsTextInput=SupportsTextInput,
+        LocalVideo=LocalVideo,RemoteVideo=RemoteVideo,SupportsTextInput=SupportsTextInput,SupportsLockWait=SupportsLockWait,
         LocalScroll=LocalScroll,RemoteScroll=RemoteScroll,
         LocalStreaming=LocalStreaming,RemoteStreaming=RemoteStreaming,SupportsStreamingClipboard=SupportsStreamingClipboard,
         SupportsRequestReceipt=SupportsRequestReceipt,SupportsRemoteApp=SupportsRemoteApp,SupportsRemoteAppWindows=SupportsRemoteAppWindows,

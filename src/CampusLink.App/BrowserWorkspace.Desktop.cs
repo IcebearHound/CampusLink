@@ -35,9 +35,14 @@ internal sealed partial class BrowserWorkspace
     {
         var link=peer.Engine.Connection;
         peer.Desktop=desktop.Track(peer.Engine.Desktop,peer.Member.Name,peer.Engine.Clipboard,peer.Authenticated,
+            wakeChanged:allow=>
+            {
+                if (Listed(peer) && FileLinkLive(peer.Engine,link) && peer.Desktop?.ShortcutMailbox is { } id)
+                    SaveWakeGrant(id,allow);
+            },
             offerFile:path=>SendToPeer([main.SharedFiles.BrowseFile(path)],peer),repair:peer.Engine.RepairDesktop,
             files:new(()=>peer.Group.Files,()=>!peer.Ended && FileLinkLive(peer.Engine,link),items=>SendToPeer(items,peer)));
-        if (peer.Desktop is { } remote) remote.ShortcutMailbox=peer.Pairing?.Mailbox;
+        if (peer.Desktop is { } remote) remote.ShortcutMailbox=peer.Pairing?.Mailbox ?? peer.Authenticated?.Mailbox;
     }
 
     private static bool FileLinkLive(BrowserTransfers engine,object? link) =>

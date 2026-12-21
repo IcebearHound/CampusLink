@@ -56,7 +56,7 @@ internal sealed class KnownDevicesStore(string root)
     {
         using var key=Key();
         return new(BrowserInvitation.NameFor(name),KnownDevice.NormalizeComputer(Environment.MachineName),Mailbox,
-            Convert.ToBase64String(key.ExportSubjectPublicKeyInfo()),RdpPort(),ReadNetworks(),ReconnectReceipt:true,Direct:direct);
+            Convert.ToBase64String(key.ExportSubjectPublicKeyInfo()),RdpPort(),ReadNetworks(),ReconnectReceipt:true,Direct:direct,ParallelReconnect:true);
     }
 
     private static DeviceNetwork[] ReadNetworks()
@@ -168,7 +168,7 @@ internal sealed class KnownDevicesStore(string root)
         finally { CryptographicOperations.ZeroMemory(raw); }
     }
 
-    private static int RdpPort()
+    internal static int RdpPort()
     {
         try
         {

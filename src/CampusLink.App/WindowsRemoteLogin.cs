@@ -7,6 +7,13 @@ namespace CampusLink.App;
 
 internal static class WindowsRemoteLogin
 {
+    internal static string? LiveTarget(IPAddress? remote,int port)
+    {
+        if (port is <=0 or >65535 || remote is null || !KnownDirectRoute.Usable(remote) ||
+            RemoteDesktop.StreamAddress(remote) is null) return null;
+        return new IPEndPoint(remote,port).ToString();
+    }
+
     internal static bool TryAddress(string input,out string address)
     {
         address="";

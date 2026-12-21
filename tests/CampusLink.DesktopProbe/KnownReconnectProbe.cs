@@ -102,10 +102,41 @@ internal static class KnownReconnectProbe
                 limit.Token,"manual disconnect pauses both copies");
             await Task.Delay(3100,limit.Token);
             if (peers.Any(p=>p.HasConnectedDevice)) throw new IOException("Automatic relay undid a manual disconnect.");
+
+            // A manual reconnect cannot wait for the stale local endpoint before sending to the Worker.
+            // An explicit denial must end both copies of the request.
+            for (int i=0;i<2;i++) Field<KnownDevicesStore>(peers[i],"known").Remember(ids[1-i]);
+            using var manual=CancellationTokenSource.CreateLinkedTokenSource(token);
+            manual.CancelAfter(TimeSpan.FromSeconds(9));
+            var dial=peers[0].OpenQuickDevice(ids[1].Mailbox);
+            var consent=await Dialog(windows[1],"允许连接",manual.Token);
+            if (windows[1].Requests.Count!=1) throw new IOException("Manual request was duplicated.");
+            Click(consent,"拒绝");
+            await dial.WaitAsync(manual.Token);
+            if (peers.Any(p=>p.HasConnectedDevice) || !peers[0].Detail.Contains("未允许"))
+                throw new IOException("Declined manual request was retried.");
+            Console.WriteLine("PASS manual reconnect over relay with a stale route, single consent and terminal denial");
+
+            // Both callers must stay attached to the winning offer until the file link is ready.
+            await Until(()=>peers.All(p=>Field<System.Collections.IDictionary>(p,"groupDials").Count==0),
+                manual.Token,"previous refusal settled");
+            int receiver=string.CompareOrdinal(ids[0].Mailbox,ids[1].Mailbox)>0 ? 0 : 1;
+            var crossed=peers.Select((p,i)=>p.OpenQuickDevice(ids[1-i].Mailbox)).ToArray();
+            using var crossing=CancellationTokenSource.CreateLinkedTokenSource(token);
+            crossing.CancelAfter(TimeSpan.FromSeconds(18));
+            var prompt=await Dialog(windows[receiver],"允许连接",crossing.Token);
+            await Task.Delay(100,crossing.Token);
+            if (crossed.Any(t=>t.IsCompleted)) throw new IOException("Lost the pending request during crossed offers.");
+            Click(prompt,"允许连接");
+            await Task.WhenAll(crossed).WaitAsync(crossing.Token);
+            if (peers.Any(p=>p.FileConnection is null || !p.DesktopAvailable) || windows.Any(w=>w.HasMultipleRecipients))
+                throw new IOException("Manual callers returned before the winning desktop link was ready.");
+            Console.WriteLine("PASS simultaneous manual callers follow one approved desktop link");
         }
         finally
         {
             foreach (var peer in peers) peer.Dispose();
+            foreach (var window in windows) window.Hide();
             limit.Cancel();
             await listen;
         }

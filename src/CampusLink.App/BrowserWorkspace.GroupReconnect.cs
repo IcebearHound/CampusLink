@@ -104,7 +104,9 @@ internal sealed partial class BrowserWorkspace
     private async Task RestoreGroupPeer(Room scope,RememberedDevice item,int previousDelay)
     {
         string mailbox=item.Device.Mailbox;
-        var result=await DialGroup(scope,item,automatic:true);
+        // On the first pass, LAN and IPv6 peers can use host candidates immediately.
+        // After any miss, collect the full STUN description for NAT traversal.
+        var result=await DialGroup(scope,item,automatic:true,fastLocal:previousDelay==0 && HasDirectCandidate(item.Device));
         if (closed || result is DialResult.Connected or DialResult.Canceled ||
             !GroupAllows(scope,item) || LiveSaved(mailbox) is not null) return;
         // A refusal isn't a transient network failure. Never hammer a peer that declined.
@@ -168,6 +170,29 @@ internal sealed partial class BrowserWorkspace
     private static KnownDirectRoute? RouteFor(KnownDevice device) => device.Direct ??
         (device.Networks.Length>0 ? new(device.Networks.Select(n=>n.Address).Distinct().ToArray(),DefaultDirectPort) : null);
 
+    private static bool HasDirectCandidate(KnownDevice device)
+    {
+        if (RouteFor(device) is not { } route) return false;
+        var addresses=route.Addresses.Select(System.Net.IPAddress.Parse).ToArray();
+        try
+        {
+            foreach (var local in NetworkInterface.GetAllNetworkInterfaces().Where(n=>n.OperationalStatus==OperationalStatus.Up)
+                .SelectMany(n=>n.GetIPProperties().UnicastAddresses))
+            {
+                if (!KnownDirectRoute.Usable(local.Address)) continue;
+                if (local.Address.AddressFamily==AddressFamily.InterNetworkV6)
+                {
+                    if (addresses.Any(ip=>ip.AddressFamily==AddressFamily.InterNetworkV6 &&
+                        ip.IsIPv6UniqueLocal==local.Address.IsIPv6UniqueLocal)) return true;
+                }
+                else if (local.PrefixLength>0 && addresses.Any(ip=>ip.AddressFamily==AddressFamily.InterNetwork &&
+                    LocalWake.Broadcast(ip,local.IPv4Mask).Equals(LocalWake.Broadcast(local.Address,local.IPv4Mask)))) return true;
+            }
+        }
+        catch (NetworkInformationException) { }
+        return false;
+    }
+
     private async Task<bool> SendRelayOffer(GroupDial dial,KnownDevice peer,KnownSignal offer,CancellationToken token)
     {
         if (knownRelay is not { } relay) return false;
@@ -194,7 +219,7 @@ internal sealed partial class BrowserWorkspace
     {
         // Both routes carry the same authenticated request and RTC description, not competing sessions.
         var local=SendLocal(dial.Group,peer,offer,token);
-        var relay=offer.Automatic ? SendRelayOffer(dial,peer,offer,token) : Task.FromResult(false);
+        var relay=offer.Automatic || offer.GroupRoute ? SendRelayOffer(dial,peer,offer,token) : Task.FromResult(false);
         if (!await local && !await relay) dial.Reached.TrySetResult(false);
     }
 
@@ -265,39 +290,51 @@ internal sealed partial class BrowserWorkspace
         groupDials[mailbox]=dial;
         try
         {
-            if (!GroupAllows(scope,saved))
+            bool needsConsent=!GroupAllows(scope,saved);
+            if (needsConsent)
             {
-                _=SendLocal(scope,saved.Device,msg with {Kind="received",Sdp=null},timeout.Token);
+                _=Respond("received");
                 if (!await AskConnection(saved.Device.Name,timeout.Token))
-                { await SendLocal(scope,saved.Device,msg with {Kind="deny",Sdp=null},timeout.Token); return; }
+                { await Respond("deny"); return; }
             }
-            var rtc=GroupRtc(false);
+            var rtc=GroupRtc(false,msg.Automatic && msg.FastLocal);
             bool attached=false;
             try
             {
                 rtc.RemoteDescription(msg.Sdp!,true);
                 var answer=await rtc.LocalDescriptionAsync(false,timeout.Token);
-                if (known.Find(mailbox) is not { } active || msg.Automatic && !GroupAllows(scope,active)) return;
+                if (known.Find(mailbox) is not { } active || !needsConsent && !GroupAllows(scope,active)) return;
                 var reply=msg with { Kind="answer",Sdp=answer };
                 _=SendLocal(scope,saved.Device,reply,timeout.Token);
-                if (msg.Automatic) _=TrySendKnown(saved.Device,reply,timeout.Token);
+                if (msg.Automatic || msg.GroupRoute) _=TrySendKnown(saved.Device,reply,timeout.Token);
                 // Ownership is transferred only after a successful, workspace-level attach.
-                await AttachSavedPeer(scope,saved.Device,rtc,timeout.Token);
+                await AttachSavedPeer(scope,saved.Device,rtc,timeout.Token,msg.Automatic && msg.FastLocal);
                 attached=true;
             }
-            finally { if (!attached) rtc.Dispose(); }
+            finally
+            {
+                if (!attached)
+                {
+                    rtc.Dispose();
+                    if (msg.Automatic && msg.FastLocal && !closed && groupDials.GetValueOrDefault(mailbox)==dial)
+                        groupRetries[mailbox]=(Environment.TickCount64+2000,2);
+                }
+            }
         }
         finally { EndGroupDial(mailbox,dial); }
 
         async Task Respond(string kind)
         {
             var reply=msg with {Kind=kind,Sdp=null};
-            if (viaRelay) await TrySendKnown(saved.Device,reply);
+            if (msg.GroupRoute)
+                await Task.WhenAll(TrySendKnown(saved.Device,reply),SendLocal(scope,saved.Device,reply,knownLifetime.Token));
+            else if (viaRelay) await TrySendKnown(saved.Device,reply);
             else await SendLocal(scope,saved.Device,reply,knownLifetime.Token);
         }
     }
 
-    private async Task<DialResult> DialGroup(Room scope,RememberedDevice saved,bool automatic,CancellationToken parent=default)
+    private async Task<DialResult> DialGroup(Room scope,RememberedDevice saved,bool automatic,CancellationToken parent=default,
+        bool fastLocal=false)
     {
         string mailbox=saved.Device.Mailbox;
         if (LiveSaved(mailbox) is not null) return DialResult.Connected;
@@ -306,26 +343,27 @@ internal sealed partial class BrowserWorkspace
         using var stop=CancellationTokenSource.CreateLinkedTokenSource(knownLifetime.Token,scope.Lifetime.Token,parent);
         stop.CancelAfter(TimeSpan.FromSeconds(automatic ? 26 : 55));
         var offer=new KnownSignal(Guid.NewGuid(),"offer",DateTimeOffset.UtcNow.AddSeconds(automatic ? 26 : 55).ToUnixTimeMilliseconds(),
-            Automatic:automatic);
+            Automatic:automatic,GroupRoute:!automatic && saved.Device.ParallelReconnect,FastLocal:fastLocal);
         var dial=new GroupDial(scope,offer,false,stop);
         groupDials[mailbox]=dial;
         bool offered=false, connected=false;
         BrowserRtc? rtc=null;
         try
         {
-            if (!automatic) KnownStatus($"正在通过本地地址或设备组联系「{saved.Device.Name}」…");
-            rtc=GroupRtc(true);
+            if (!automatic) KnownStatus($"正在联系「{saved.Device.Name}」…");
+            rtc=GroupRtc(true,fastLocal);
             var sdp=await rtc.LocalDescriptionAsync(true,stop.Token);
             _=SendGroupOffer(dial,saved.Device,offer with {Sdp=sdp},stop.Token);
             offered=true;
             RefreshKnownControls();
-            offered=await dial.Reached.Task.WaitAsync(TimeSpan.FromSeconds(automatic ? 8 : 10),stop.Token);
+            int receiptSeconds=fastLocal && saved.Device.ParallelReconnect ? 3 : automatic ? 8 : 10;
+            offered=await dial.Reached.Task.WaitAsync(TimeSpan.FromSeconds(receiptSeconds),stop.Token);
             if (!offered) return DialResult.Unavailable;
             var reply=await dial.Reply.Task.WaitAsync(stop.Token);
             if (reply.Kind=="deny") return DialResult.Declined;
             if (reply.Kind!="answer" || reply.Sdp is null) return DialResult.Unavailable;
             rtc.RemoteDescription(reply.Sdp,false);
-            await AttachSavedPeer(scope,saved.Device,rtc,stop.Token);
+            await AttachSavedPeer(scope,saved.Device,rtc,stop.Token,fastLocal);
             connected=true;
             return DialResult.Connected;
         }
@@ -353,17 +391,17 @@ internal sealed partial class BrowserWorkspace
         if (!closed) RefreshKnownControls();
     }
 
-    private static BrowserRtc GroupRtc(bool host) => new(host,desktopEnabled:true,desktopVideo:DesktopVideoCodec.ReceiveFormats,
+    private static BrowserRtc GroupRtc(bool host,bool fastLocal) => new(host,useStun:!fastLocal,desktopEnabled:true,desktopVideo:DesktopVideoCodec.ReceiveFormats,
         desktopScroll:true,desktopStreaming:BundledStreaming.Present);
 
-    private async Task AttachSavedPeer(Room group,KnownDevice saved,BrowserRtc rtc,CancellationToken token)
+    private async Task AttachSavedPeer(Room group,KnownDevice saved,BrowserRtc rtc,CancellationToken token,bool fastLocal=false)
     {
         if (!rooms.Contains(group) || LiveSaved(saved.Mailbox) is not null)
             throw new OperationCanceledException();
         var peer=MakeRoomPeer(group,new(Guid.NewGuid().ToString("N"),saved.Name),cloud:false);
         try
         {
-            await peer.Engine.AttachAsync(rtc,token,TimeSpan.FromSeconds(15));
+            await peer.Engine.AttachAsync(rtc,token,TimeSpan.FromSeconds(fastLocal ? 3 : 15));
             token.ThrowIfCancellationRequested();
             if (!rooms.Contains(group) || LiveSaved(saved.Mailbox) is not null)
                 throw new OperationCanceledException();

@@ -40,7 +40,7 @@ internal sealed partial class RemoteDesktop : IDisposable
     }
 
     internal enum Mode { Screen, Streaming, App }
-    private enum Phase { Requesting, Approval, AppPicking, AppOpening, Viewing, Hosting }
+    private enum Phase { Requesting, WaitingUnlock, Approval, AppPicking, AppOpening, Viewing, Hosting }
     private sealed class Session(Peer peer, Guid id, Phase phase, long started,Mode mode=Mode.Screen,Session? parent=null)
     {
         public readonly Peer Peer = peer;
@@ -88,7 +88,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         public readonly DesktopFrameReader Frames = new();
         public readonly DesktopVideoDecoder Video = new();
         public readonly DesktopVideoBounds VideoBounds = new();
-        public bool RequestSent, RequestReceived, Retried;
+        public bool RequestSent, RequestReceived, Retried, TargetLocked;
         public long RequestSentAt;
         public int UndrawnVideo;
         public DesktopRegion LastVideoRegion;
@@ -289,6 +289,11 @@ internal sealed partial class RemoteDesktop : IDisposable
             while (await timer.WaitForNextTickAsync(ct))
             {
                 if (!IsCurrent(s) || EndIfExpired(s)) return;
+                if (s.Phase==Phase.WaitingUnlock)
+                {
+                    ResumeUnlockedRequest(s);
+                    continue;
+                }
                 if (s.AppPicker is not null && s.Phase==Phase.Viewing && clock.GetElapsedTime(s.AppPickerStarted)>TimeSpan.FromMinutes(1))
                 { CloseAppPicker(s); notify("选择远程应用已超时。"); }
                 if (s.AppTaskbar is { } bar && s.AppEntries is not null && clock.GetElapsedTime(s.AppPickerStarted)>TimeSpan.FromSeconds(12))
@@ -339,6 +344,11 @@ internal sealed partial class RemoteDesktop : IDisposable
         {
             if (s.Phase==Phase.Requesting) RequestFailed(s,"远程桌面通道已断开。");
             else End(s,"远程桌面通道已断开，已结束共享。",send:false);
+        }
+        else if (s.Phase==Phase.WaitingUnlock || s.TargetLocked)
+        {
+            if (clock.GetElapsedTime(s.LastHeard)<TimeSpan.FromMinutes(1)) return false;
+            End(s,s.TargetLocked ? "等待解锁已超时。目标电脑解锁后，可直接再次连接。" : null);
         }
         else if (s.Phase==Phase.Requesting && s.RequestSent && s.Peer.Wire.SupportsRequestReceipt && !s.RequestReceived)
         {
@@ -422,6 +432,7 @@ internal sealed partial class RemoteDesktop : IDisposable
                         {
                             try
                             {
+                                if (!app && key is not null && WaitForUnlock(peer,id,key,streaming)) return;
                                 if (streaming && key is not null) OfferStream(peer,id,key);
                                 else if (!streaming && (body.IsEmpty || key is not null)) Offer(peer,id,key,app);
                                 else if (peer.Wire.SupportsRequestReceipt) TrySend(peer,id,DesktopMessage.Decline,[1]);
@@ -448,6 +459,9 @@ internal sealed partial class RemoteDesktop : IDisposable
                     }
                     else if (kind is DesktopMessage.Probe or DesktopMessage.ProbeReply)
                         await main.Dispatcher.InvokeAsync(()=>ProbeSignal(s,kind,body),DispatcherPriority.Input);
+                    else if (kind==DesktopMessage.RequestReceived && !s.App && s.Peer.Wire.SupportsLockWait)
+                        await main.Dispatcher.InvokeAsync(()=>RequestReceipt(s,body),DispatcherPriority.Input);
+                    else if (s.TargetLocked && kind is not (DesktopMessage.End or DesktopMessage.Decline)) continue;
                     else if (s.Streaming)
                         await main.Dispatcher.InvokeAsync(()=>StreamSignal(s,kind,body),DispatcherPriority.Input);
                     else if (kind==DesktopMessage.Presented && body.Length==4 && s.Phase==Phase.Hosting)

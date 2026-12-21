@@ -12,6 +12,11 @@ internal static class StreamStartupChecks
     internal static async Task RunAsync(CancellationToken token)
     {
         CheckFirewallRules();
+        int reads=0;
+        Check(await RemoteDesktop.WaitForPairedClient(_=>Task.FromResult(++reads<3 ? 0 : 1),token)==1 && reads==3,
+            "do not require another PIN while Sunshine publishes the first pairing");
+        Check(await RemoteDesktop.WaitForPairedClient(_=>Task.FromResult(2),token)==2,
+            "never retry past ambiguous client registrations");
         var actual=await StreamFirewall.InspectAsync(Profile.DefaultRoot);
         Console.WriteLine("Local read-only firewall check: "+(actual?.ToString() ?? "unavailable"));
         var root=Directory.CreateTempSubdirectory("campuslink-startup-");

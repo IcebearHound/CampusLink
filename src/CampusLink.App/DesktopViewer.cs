@@ -22,6 +22,7 @@ internal sealed class DesktopViewer : Window
     private readonly MenuItem? transferAction;
     private readonly MenuItem? appAction;
     private readonly DesktopHud hud=new();
+    private readonly StackPanel lockPanel=new() { Margin=new(18,12,18,4),Visibility=Visibility.Collapsed };
     private readonly TextBlock? appStatus;
     private readonly Border? appCover;
     private readonly Button? showDesktop,restoreApp;
@@ -211,9 +212,15 @@ internal sealed class DesktopViewer : Window
             DockPanel.SetDock(cancel,Dock.Right);
             var header=new DockPanel { Children={cancel,
                 MainWindow.CardHeading(reconnecting ? "正在恢复远程桌面" : "正在连接远程桌面","monitor")} };
-            var waiting=new StackPanel { Margin=new(18,16,18,61),Children={header,progress} };
+            lockPanel.Margin=new(0,12,0,0);
+            var waiting=new StackPanel { Margin=new(18,16,18,61),Children={header,lockPanel,progress} };
             hud.Margin=new(18,0,18,14);
             viewport.Children.Add(waiting);
+        }
+        else
+        {
+            DockPanel.SetDock(lockPanel,Dock.Top);
+            root.Children.Add(lockPanel);
         }
         viewport.Children.Add(stage);
         viewport.Children.Add(textPanel);
@@ -347,8 +354,27 @@ internal sealed class DesktopViewer : Window
 
     internal void SetPending(string status)
     {
+        lockPanel.Visibility=Visibility.Collapsed;
         pending=status;
         RenderHud();
+    }
+
+    internal void WaitingForUnlock(int port,string? target,Action login)
+    {
+        SetPending("目标电脑已锁屏 · 等待解锁…");
+        lockPanel.Children.Clear();
+        var text=new TextBlock { TextWrapping=TextWrapping.Wrap,Text="对方在 1 分钟内解锁后，连接请求会自动继续。\n"+
+            (target is not null ? $"Windows 登录地址：{target}" :
+                port==0 ? "目标电脑未启用 Windows 远程桌面。" : "当前网络地址不支持 Windows 登录。") };
+        lockPanel.Children.Add(text);
+        if (target is not null)
+        {
+            var button=new Button { Content="使用 Windows 登录",HorizontalAlignment=HorizontalAlignment.Left,Margin=new(0,10,0,0) };
+            button.SetResourceReference(StyleProperty,"Primary");
+            button.Click+=(_,_)=>login();
+            lockPanel.Children.Add(button);
+        }
+        lockPanel.Visibility=Visibility.Visible;
     }
 
     internal void UseNativeFrame()
@@ -360,6 +386,7 @@ internal sealed class DesktopViewer : Window
 
     internal void Accepted(bool canControl,bool textSupported)
     {
+        lockPanel.Visibility=Visibility.Collapsed;
         control = canControl;
         canSendText = canControl && textSupported;
         pending="正在接收画面…";

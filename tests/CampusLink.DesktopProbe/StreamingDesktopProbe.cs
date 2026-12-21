@@ -54,6 +54,7 @@ internal static class StreamingDesktopProbe
             await CheckAppCatalogAsync(root.FullName,token);
             await StreamStartupChecks.RunAsync(token);
             var grants=new DesktopTrustedDevices(root.FullName);
+            await CheckLockedHostAsync(main,grants,root.FullName,preview,token);
             grants.Trust(new("device","设备","screen",false));
             Check(grants.StreamGrants.Count==0,"Native view-only trust automatically granted streaming control");
             grants.TrustStream(new("device","设备"));
@@ -711,6 +712,70 @@ internal static class StreamingDesktopProbe
     [DllImport("user32.dll")] private static extern bool ShowWindow(nint hwnd,int command);
     [DllImport("user32.dll",EntryPoint="GetWindowLongW")] private static extern int GetWindowLong(nint hwnd,int index);
     [DllImport("user32.dll")] private static extern bool SetWindowPos(nint hwnd,nint after,int x,int y,int width,int height,uint flags);
+
+    private static async Task CheckLockedHostAsync(Window main,DesktopTrustedDevices grants,string root,string? preview,CancellationToken token)
+    {
+        Check(WindowsRemoteLogin.LiveTarget(IPAddress.Parse("fd00::13"),3391)=="[fd00::13]:3391" &&
+            WindowsRemoteLogin.LiveTarget(IPAddress.Parse("192.168.5.4"),3389)=="192.168.5.4:3389" &&
+            WindowsRemoteLogin.LiveTarget(IPAddress.Loopback,3389) is null &&
+            WindowsRemoteLogin.LiveTarget(IPAddress.Parse("192.168.5.4"),0) is null,"lock-screen RDP endpoint");
+        using var a=new BrowserRtc(true,useStun:false,desktopEnabled:true,desktopStreaming:true);
+        using var b=new BrowserRtc(false,useStun:false,desktopEnabled:true,desktopStreaming:true);
+        using var left=new BrowserTransfers(root);
+        using var right=new BrowserTransfers(root);
+        b.RemoteDescription(await a.LocalDescriptionAsync(true,token),true);
+        a.RemoteDescription(await b.LocalDescriptionAsync(false,token),false);
+        await Task.WhenAll(left.AttachAsync(a,token),right.AttachAsync(b,token));
+        bool locked=true;
+        int port=3391;
+        using var viewer=new RemoteDesktop(main,Console.WriteLine,grants);
+        using var host=new RemoteDesktop(main,Console.WriteLine) { SessionLocked=()=>locked,LoginPort=()=>port };
+        var target=viewer.Track(left.Desktop,"测试电脑")!;
+        host.Track(right.Desktop,"控制端");
+        var original=left.Connection;
+        Check(target.Wire.SupportsLockWait && target.Wire.Next(1).SupportsLockWait,"lock wait capability after repair");
+        viewer.Request(target,streaming:true);
+        var dialog=viewer.Viewer!;
+        await Until(()=>Elements<TextBlock>(dialog).Any(t=>t.Text.Contains("目标电脑已锁屏")));
+        bool routable=WindowsRemoteLogin.LiveTarget(target.Wire.SelectedAddresses().Remote,port) is not null;
+        Check(host.SessionActive && Elements<Button>(dialog).Any(b=>Equals(b.Content,"使用 Windows 登录"))==routable &&
+            left.Clipboard?.Active!=true && right.Clipboard?.Active!=true,"locked host must not share before authorization");
+        if (preview is not null)
+        {
+            dialog.UpdateLayout();
+            var image=new RenderTargetBitmap((int)Math.Ceiling(dialog.ActualWidth),(int)Math.Ceiling(dialog.ActualHeight),
+                96,96,PixelFormats.Pbgra32);
+            image.Render(dialog);
+            var png=new PngBitmapEncoder();
+            png.Frames.Add(BitmapFrame.Create(image));
+            using var file=File.Create(Path.ChangeExtension(preview,"locked.png"));
+            png.Save(file);
+        }
+        Elements<Button>(dialog).Single(b=>Equals(b.Content,"取消")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await Until(()=>!viewer.SessionActive && !host.SessionActive);
+        port=0;
+        viewer.Request(target);
+        var backup=viewer.Viewer!;
+        await Until(()=>Elements<TextBlock>(backup).Any(t=>t.Text.Contains("未启用 Windows 远程桌面")));
+        Check(!Elements<Button>(backup).Any(b=>Equals(b.Content,"使用 Windows 登录")),"disabled RDP must not launch");
+        if (DesktopInputTarget.IsInteractiveDesktop())
+        {
+            locked=false;
+            await Until(()=>Application.Current.Windows.OfType<Window>().Any(w=>w.IsVisible &&
+                Elements<Button>(w).Any(b=>Equals(b.Content,"开始共享"))));
+            var consent=Application.Current.Windows.OfType<Window>().Single(w=>w.IsVisible &&
+                Elements<Button>(w).Any(b=>Equals(b.Content,"开始共享")));
+            Elements<Button>(consent).Single(b=>Equals(b.Content,"拒绝")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await Until(()=>!viewer.SessionActive && !host.SessionActive);
+            Console.WriteLine("PASS unlocking re-enters ordinary consent without auto-sharing");
+        }
+        Check(ReferenceEquals(original,left.Connection),"waiting for unlock disconnected the paired link");
+        Console.WriteLine($"PASS locked host over native WebRTC, RDP action visible={routable}, cancellation and disabled RDP");
+        async Task Until(Func<bool> done)
+        {
+            while (!done()) await Task.Delay(30,token);
+        }
+    }
 
     private static void CheckBlocker(bool local,bool remote,bool trust,string address,string expected,bool closed=false)
     {

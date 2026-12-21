@@ -8,7 +8,7 @@ using System.Text.Json;
 namespace CampusLink.Core;
 
 public sealed record DeviceNetwork(string Address,string Mac);
-public sealed record KnownDevice(string Name,string Computer,string Mailbox,string PublicKey,int RdpPort,DeviceNetwork[] Networks,bool ReconnectReceipt=false,KnownDirectRoute? Direct=null)
+public sealed record KnownDevice(string Name,string Computer,string Mailbox,string PublicKey,int RdpPort,DeviceNetwork[] Networks,bool ReconnectReceipt=false,KnownDirectRoute? Direct=null,bool ParallelReconnect=false)
 {
     public bool IsValid() => Name is {Length:>0 and <=48} && Name==BrowserInvitation.NameFor(Name) &&
         Computer is {Length:<=253} && (Computer.Length==0 || string.Equals(Computer,NormalizeComputer(Computer),StringComparison.OrdinalIgnoreCase)) &&
@@ -51,7 +51,8 @@ public sealed record KnownRoutePacket(Guid PacketId,string To,KnownEnvelope Enve
         KnownDeviceCrypto.IsAddress(Envelope.From) && To!=Envelope.From;
 }
 
-public sealed record KnownSignal(Guid Id,string Kind,long Expires,string? Sdp=null,bool Automatic=false,bool Receipt=false)
+public sealed record KnownSignal(Guid Id,string Kind,long Expires,string? Sdp=null,bool Automatic=false,bool Receipt=false,
+    bool GroupRoute=false,bool FastLocal=false)
 {
     public bool IsValid(long now) =>
         Id!=Guid.Empty && Expires>=now && Expires<=now+120_000 &&

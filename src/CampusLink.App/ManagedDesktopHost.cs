@@ -90,8 +90,15 @@ internal sealed class ManagedDesktopHost : IDisposable
                         try
                         {
                             host.InitialClientCount=await host.ClientCountAsync(startup.Token);
+                            // Management can be ready while the GameStream control listener is still starting.
+                            // Do not spend the first PIN (or launch Moonlight) before it can receive a request.
+                            while (!await PortsOccupiedAsync(null,SunshineTarget.DefaultPort,startup.Token))
+                            {
+                                if (process.Process.HasExited) throw new IOException("内置 Sunshine 启动时已退出。");
+                                await Task.Delay(100,startup.Token);
+                            }
                             // The management listener can answer before the probe has measured the display.
-                            try { host.SourceSize=await capture.Result.WaitAsync(TimeSpan.FromSeconds(4),token); }
+                            try { host.SourceSize=await capture.Result.WaitAsync(TimeSpan.FromSeconds(4),startup.Token); }
                             catch (TimeoutException) { capture.TimedOut(); }
                             return host;
                         }

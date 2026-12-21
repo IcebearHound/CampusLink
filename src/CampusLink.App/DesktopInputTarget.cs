@@ -134,6 +134,24 @@ internal sealed class DesktopInputTarget(Drawing.Rectangle monitor)
         finally { CloseDesktop(handle); }
     }
 
+    // OpenInputDesktop can also fail on a UAC prompt. Only WTS can confirm a locked session.
+    internal static bool IsSessionLocked()
+    {
+        const int currentSession=-1, sessionInfoEx=25;
+        if (!WTSQuerySessionInformationW(0,currentSession,sessionInfoEx,out var data,out int size)) return false;
+        try
+        {
+            // WTSINFOEXW level 1: the union is 8-byte aligned, then SessionId, State, Flags.
+            return size>=20 && Marshal.ReadInt32(data)==1 && Marshal.ReadInt32(data,16)==0;
+        }
+        finally { WTSFreeMemory(data); }
+    }
+
+    [DllImport("wtsapi32.dll")]
+    private static extern bool WTSQuerySessionInformationW(nint server,int session,int info,out nint buffer,out int bytes);
+    [DllImport("wtsapi32.dll")]
+    private static extern void WTSFreeMemory(nint buffer);
+
     internal static bool ForegroundIsElevated()
     {
         var window=GetForegroundWindow();
