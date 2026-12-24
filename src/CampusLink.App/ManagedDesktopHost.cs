@@ -52,6 +52,7 @@ internal sealed class ManagedDesktopHost : IDisposable
             command.ArgumentList.Add("encoder="+encoder); // Foundation validates it, then tries the others on failure.
         token.ThrowIfCancellationRequested();
         var process=ManagedDesktopProcess.Start(command);
+        string pending="启动管理服务（TCP 47990）";
         try
         {
             // Use only this owned process's startup probe, never a size left behind in a log from a prior connection.
@@ -61,7 +62,7 @@ internal sealed class ManagedDesktopHost : IDisposable
             process.Process.OutputDataReceived+=(_,e)=>capture.Observe(e.Data);
             process.Process.BeginOutputReadLine();
             using var startup=CancellationTokenSource.CreateLinkedTokenSource(token);
-            startup.CancelAfter(TimeSpan.FromSeconds(12));
+            startup.CancelAfter(BundledStreamHost.StartupTimeout);
             while (!process.Process.HasExited)
             {
                 // Credentials from the previous run may still be on disk. Don't spend a
@@ -69,6 +70,7 @@ internal sealed class ManagedDesktopHost : IDisposable
                 if (File.Exists(cert) && File.Exists(auth) &&
                     await PortsOccupiedAsync(null,BundledStreamHost.ManagementPort,startup.Token))
                 {
+                    pending="验证本机管理接口";
                     byte[] publicCert;
                     using (var x509=X509Certificate2.CreateFromPem(await File.ReadAllTextAsync(cert,startup.Token)))
                         publicCert=x509.RawData;
@@ -90,6 +92,7 @@ internal sealed class ManagedDesktopHost : IDisposable
                         try
                         {
                             host.InitialClientCount=await host.ClientCountAsync(startup.Token);
+                            pending="启动串流控制端口（TCP 47989）";
                             // Management can be ready while the GameStream control listener is still starting.
                             // Do not spend the first PIN (or launch Moonlight) before it can receive a request.
                             while (!await PortsOccupiedAsync(null,SunshineTarget.DefaultPort,startup.Token))
@@ -97,9 +100,9 @@ internal sealed class ManagedDesktopHost : IDisposable
                                 if (process.Process.HasExited) throw new IOException("内置 Sunshine 启动时已退出。");
                                 await Task.Delay(100,startup.Token);
                             }
-                            // The management listener can answer before the probe has measured the display.
-                            try { host.SourceSize=await capture.Result.WaitAsync(TimeSpan.FromSeconds(4),startup.Token); }
-                            catch (TimeoutException) { capture.TimedOut(); }
+                            host.SourceSize=await capture.WaitForSizeAsync(startup.Token,token);
+                            token.ThrowIfCancellationRequested();
+                            if (!host.Running) throw new IOException("内置 Sunshine 启动时已退出。");
                             return host;
                         }
                         catch (Exception ex) when ((ex is HttpRequestException or OperationCanceledException) &&
@@ -112,7 +115,7 @@ internal sealed class ManagedDesktopHost : IDisposable
             throw new IOException("内置 Sunshine 已退出。请检查显示器和显卡，再试一次。");
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
-        { process.Dispose(); throw new IOException("内置 Sunshine 未能在期限内准备好。"); }
+        { process.Dispose(); throw new IOException($"内置 Sunshine 超时，未能{pending}。请重试或使用备用远程桌面。"); }
         catch { process.Dispose(); throw; }
     }
 
@@ -146,6 +149,8 @@ internal sealed class ManagedDesktopHost : IDisposable
         string FileIn(string name)=>Path.Combine(folder,name).Replace('\\','/');
         // Foundation manages display modes independently of video encoding and does not
         // recognize dd_configuration_option. Keep the current desktop mode at any stream size.
+        // Driver profile changes can block both startup and RTSP ANNOUNCE in NvAPI.
+        // Disable only that integration; keep automatic hardware encoder selection.
         // Only repeat idle frames at 10 FPS. New frames wake the encoder immediately;
         // Foundation caps the temporary input boost at the negotiated stream FPS.
         return $"""
@@ -156,6 +161,7 @@ internal sealed class ManagedDesktopHost : IDisposable
             lan_encryption_mode = 2
             wan_encryption_mode = 2
             install_steam_audio_drivers = disabled
+            nvenc_manage_driver_settings = disabled
             system_tray = disabled
             launch_splash = disabled
             clipboard_sync = disabled

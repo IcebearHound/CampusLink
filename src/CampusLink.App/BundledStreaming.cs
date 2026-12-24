@@ -144,6 +144,9 @@ internal static class BundledStreamHost
     private static Process? process;
     internal static SemaphoreSlim StartupGate { get; }=new(1);
     internal const int ManagementPort=47990;
+    // Allow slow GPU initialization, leaving time for extraction and signaling
+    // within the 30 s approval window used by existing viewers.
+    internal static readonly TimeSpan StartupTimeout=TimeSpan.FromSeconds(24);
     internal static bool Running => process is { HasExited:false };
 
     internal static async Task StartAsync(string path,CancellationToken token)
@@ -165,14 +168,20 @@ internal static class BundledStreamHost
         process=Process.Start(new ProcessStartInfo(path)
         { UseShellExecute=false,WorkingDirectory=Path.GetDirectoryName(path)!,CreateNoWindow=true })
             ?? throw new InvalidOperationException("无法启动内置 Sunshine。");
+        using var startup=CancellationTokenSource.CreateLinkedTokenSource(token);
+        startup.CancelAfter(StartupTimeout);
         try
         {
-            for (int attempt=0;attempt<30;attempt++)
+            while (true)
             {
                 if (!Running) throw new InvalidOperationException("内置 Sunshine 已退出。请检查显卡和活动显示器，再重试。");
-                if (await ListeningAsync(ManagementPort,token)) return;
-                await Task.Delay(250,token);
+                if (await ListeningAsync(ManagementPort,startup.Token)) return;
+                await Task.Delay(250,startup.Token);
             }
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+            Stop();
             throw new InvalidOperationException("内置 Sunshine 管理页未能启动。请检查显卡、显示器和本机端口。");
         }
         catch

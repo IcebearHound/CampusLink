@@ -61,5 +61,14 @@ internal sealed class StreamStartupProbe(StreamSourceSize? onlyScreen)
         }
     }
 
-    internal void TimedOut()=>capture.TrySetResult(null);
+    // Both listeners are already ready. A late measurement is optional, but
+    // ending the session must still abort the launch.
+    internal async Task<StreamSourceSize?> WaitForSizeAsync(CancellationToken startup,CancellationToken session)
+    {
+        try { return await Result.WaitAsync(TimeSpan.FromSeconds(4),startup); }
+        catch (TimeoutException) { }
+        catch (OperationCanceledException) when (!session.IsCancellationRequested) { }
+        capture.TrySetResult(null);
+        return null;
+    }
 }

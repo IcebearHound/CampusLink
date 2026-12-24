@@ -22,6 +22,7 @@ internal static class StreamStartupChecks
         var root=Directory.CreateTempSubdirectory("campuslink-startup-");
         try
         {
+            await StreamingDesktopProbe.CheckAppCatalogAsync(root.FullName,token);
             const string prefix="[2026-12-11 16:15:32.024]: Info: ";
             const string found=prefix+"Found H.264 encoder: h264_amf [amdvce]\r\n";
             const string connected=prefix+"CLIENT CONNECTED\r\n";
@@ -53,6 +54,19 @@ internal static class StreamStartupChecks
             multi.Observe(done);
             otherSize.Observe(done);
             Check(await multi.Result is null && await otherSize.Result==size,"ambiguous vs. consistent probe results");
+            var late=new StreamStartupProbe(size);
+            using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token);
+            var waiting=late.WaitForSizeAsync(deadline.Token,token);
+            deadline.Cancel();
+            Check(await waiting is null,"a late display size must not fail a ready host");
+            late.Observe(capture);
+            Check(await late.Result is null,"do not change the selected size after fallback");
+            using var session=new CancellationTokenSource();
+            using var startup=CancellationTokenSource.CreateLinkedTokenSource(session.Token);
+            var canceled=new StreamStartupProbe(size).WaitForSizeAsync(startup.Token,session.Token);
+            session.Cancel();
+            try { await canceled; throw new IOException("Session cancellation was treated as display fallback."); }
+            catch (OperationCanceledException) when (session.IsCancellationRequested) { }
             single.Observe(prefix+"CLIENT DISCONNECTED");
             Check(single.ClientDisconnected,"observe a live disconnect after startup");
             single.Observe(prefix+"CLIENT CONNECTED");

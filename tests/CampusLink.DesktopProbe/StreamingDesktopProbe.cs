@@ -51,7 +51,6 @@ internal static class StreamingDesktopProbe
         var main=new Window {Width=360,Height=175};
         try
         {
-            await CheckAppCatalogAsync(root.FullName,token);
             await StreamStartupChecks.RunAsync(token);
             var grants=new DesktopTrustedDevices(root.FullName);
             await CheckLockedHostAsync(main,grants,root.FullName,preview,token);
@@ -120,6 +119,9 @@ internal static class StreamingDesktopProbe
             DesktopProtocol.Send(wire,DesktopMessage.RequestReceived,id,[1]);
             while (!Elements<TextBlock>(window).Any(text=>text.Text.Contains("对方已允许",StringComparison.Ordinal)))
                 await Task.Delay(10,token);
+            clock.Advance((int)BundledStreamHost.StartupTimeout.TotalSeconds);
+            await Task.Delay(1100,token); // Let the request watchdog observe a slow GPU startup.
+            Check(remote.SessionActive,"The viewer expired before Sunshine's startup deadline.");
             DesktopProtocol.Send(wire,DesktopMessage.StreamReady,Guid.NewGuid(),[0]);
             Elements<Button>(window).Single(button=>Equals(button.Content,"⋯")).ContextMenu.Items.OfType<MenuItem>()
                 .Single(item=>Equals(item.Header,"取消请求")).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
@@ -790,7 +792,7 @@ internal static class StreamingDesktopProbe
             "Incorrect streaming guidance: "+expected);
     }
 
-    private static async Task CheckAppCatalogAsync(string root,CancellationToken token)
+    internal static async Task CheckAppCatalogAsync(string root,CancellationToken token)
     {
         string folder=Directory.CreateDirectory(Path.Combine(root,"existing-stream-host")).FullName;
         string catalog=Path.Combine(folder,"apps.json");
@@ -824,6 +826,8 @@ internal static class StreamingDesktopProbe
             !config.Contains("resolution_change = automatic") && !config.Contains("dd_configuration_option = disabled"),
             "The managed Foundation host must leave the physical display mode alone when Moonlight connects.");
         Check(config.Contains("clipboard_sync = disabled"),"Sunshine must leave managed clipboard permissions to CampusLink.");
+        Check(config.Contains("nvenc_manage_driver_settings = disabled") && !config.Any(line=>line.StartsWith("encoder =",StringComparison.Ordinal)),
+            "Avoid NVIDIA driver profile changes without forcing a particular encoder.");
         Check(config.Contains("variable_refresh_rate = enabled") && config.Contains("minimum_fps_target = 10") &&
             config.Contains("input_activity_boost = enabled") && config.Contains("input_activity_boost_fps = 240") &&
             config.Contains("input_activity_boost_window_ms = 150"),
