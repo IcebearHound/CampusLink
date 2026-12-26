@@ -17,7 +17,15 @@ $aliases = foreach ($file in @($zip, $setup)) {
 $assets = @($zip, $setup) + @($aliases)
 $paths = @($assets.FullName)
 $fields = 'tagName,isDraft,isPrerelease,url,assets'
-$notes = Join-Path $repoRoot 'docs/RELEASE_NOTES.md'
+# The updater displays the release body. Leave the archive in the repository,
+# not in every single update prompt.
+$history = Get-Content -Raw -Encoding utf8 -LiteralPath (Join-Path $repoRoot 'docs/RELEASE_NOTES.md')
+$summary = ($history -split '(?m)\r?\n(?=# CampusLink )', 2)[0].Trim()
+if (!$summary.StartsWith("# CampusLink $version ") -or $summary -notmatch '(?m)^- \S') {
+    throw "Expected a non-empty CampusLink $version entry at the start of docs/RELEASE_NOTES.md."
+}
+$notes = Join-Path $out "CampusLink-$version-notes.md"
+[IO.File]::WriteAllText($notes, $summary + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
 
 # A delayed older tag must not replace the latest stable release.
 $releases = gh release list --repo $repo --limit 100 --json tagName,isLatest

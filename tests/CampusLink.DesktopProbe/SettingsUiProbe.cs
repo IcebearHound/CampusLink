@@ -9,6 +9,7 @@ using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Documents;
 using System.Windows.Threading;
 using CampusLink.App;
 using CampusLink.UI;
@@ -235,6 +236,23 @@ internal static partial class Program
             Require(HasButtonIcon("回撤上一版本") && !FindButton(window, "回撤上一版本")!.IsEnabled,
                 "Rollback needs a glyph and must be disabled without a backup.");
             await Capture("updates");
+            Require(HasButtonIcon("本版更新"), "Installed release notes must be accessible without checking GitHub.");
+            var openNotes = window.Dispatcher.InvokeAsync(() => Press(window, "本版更新"));
+            using var notesLimit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var notes = await WaitWindow($"本版更新 · v{Maintenance.Version}", notesLimit.Token);
+            notes.UpdateLayout();
+            var summary = Elements<ScrollViewer>(notes).Single(s => AutomationProperties.GetName(s) == $"v{Maintenance.Version} 更新摘要");
+            if (output is not null) await SaveWindow(notes, Path.Combine(output,"release-notes.png"));
+            var paragraphs = Elements<TextBlock>(summary).Where(t => t.IsVisible).ToArray();
+            Require(paragraphs.Length > 1 && summary.ScrollableWidth == 0 &&
+                paragraphs.All(t => {
+                    string shown = new TextRange(t.ContentStart, t.ContentEnd).Text;
+                    return shown.Length > 0 && !shown.Contains("# CampusLink ") && !shown.Contains("**") &&
+                        AutomationProperties.GetName(t) == shown;
+                }), "The embedded update should have readable and accessible paragraphs without raw Markdown or horizontal scrolling.");
+            Press(notes, "知道了");
+            await openNotes;
+            Require(!notes.IsVisible && !new Profile(sandbox.FullName).Settings.UpdatePrompts, "Reading notes should not change update settings.");
             Console.WriteLine("PASS settings categories, responsive headers, dark appearance, persistent switches and icon-led actions across the desktop");
             Application.Current.MainWindow = null;
         }

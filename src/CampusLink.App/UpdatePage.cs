@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Windows.Automation;
+using System.Windows.Documents;
 using System.Windows.Threading;
 
 namespace CampusLink.App;
@@ -25,9 +27,10 @@ public partial class MainWindow
         var icon = SettingsTile("download", 42, 22);
         icon.Margin = new(0, 0, 13, 0);
         row.Children.Add(icon);
-        var action = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        var action = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         DockPanel.SetDock(action, Dock.Right);
         row.Children.Add(action);
+        SettingsAction(action, "本版更新", "history", ShowCurrentRelease).Margin = new(0, 0, 8, 0);
         checkUpdatesButton = SettingsAction(action, "检查更新", "refresh", async () => await CheckUpdatesAsync(true), primary: true);
 
         var version = new StackPanel { Margin = new(0, 0, 14, 0) };
@@ -131,24 +134,55 @@ public partial class MainWindow
         finally { checkingUpdates = false; UpdateMaintenanceActions(); }
     }
 
+    private void ShowCurrentRelease()
+    {
+        var dialog = NewUtilityWindow($"本版更新 · v{Maintenance.Version}", 580);
+        var form = (StackPanel)dialog.Content;
+        using var file = typeof(MainWindow).Assembly.GetManifestResourceStream("CampusLink.ReleaseNotes.md")!;
+        using var reader = new StreamReader(file);
+        AddReleaseNotes(form, Maintenance.Version, reader.ReadToEnd(), 400);
+        var actions = Actions(form);
+        actions.HorizontalAlignment = HorizontalAlignment.Right;
+        var close = Action(actions, "知道了", dialog.Close, true, "check");
+        close.IsCancel = close.IsDefault = true;
+        dialog.ShowDialog();
+    }
+
+    // The repository keeps the full history; older GitHub releases did too.
+    // Only show the selected version. Treat all remote content as plain text.
+    private static void AddReleaseNotes(Panel form, Version version, string notes, double height)
+    {
+        var body = new StackPanel { Margin = new(16, 13, 16, 3) };
+        var heading = $"# CampusLink {version} ";
+        foreach (string line in notes.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            bool title = line.StartsWith(heading, StringComparison.Ordinal);
+            if (line.StartsWith("# CampusLink ", StringComparison.Ordinal) && !title) break;
+            string copy = title ? line[heading.Length..].TrimStart('·', ' ') :
+                line.StartsWith("- ", StringComparison.Ordinal) ? line[2..] : line;
+            var paragraph = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = title ? 17 : 14,
+                LineHeight = title ? 26 : 23, Margin = new(0, 0, 0, 10) };
+            paragraph.SetResourceReference(TextBlock.ForegroundProperty, title ? "Accent" : "Ink");
+            var parts = copy.Split("**");
+            AutomationProperties.SetName(paragraph, string.Concat(parts));
+            for (int i = 0; i < parts.Length; i++)
+                paragraph.Inlines.Add(new Run(parts[i]) { FontWeight = title || i % 2 == 1 ? FontWeights.SemiBold : FontWeights.Normal });
+            body.Children.Add(paragraph);
+        }
+        if (body.Children.Count == 0) body.Children.Add(SettingsText("发行版未提供摘要。", 14, "Soft"));
+        var scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = height, Content = body };
+        AutomationProperties.SetName(scroll, $"v{version} 更新摘要");
+        var panel = new Border { Child = scroll, CornerRadius = new(10), Margin = new(0, 5, 0, 7) };
+        panel.SetResourceReference(Border.BackgroundProperty, "Inset");
+        form.Children.Add(panel);
+    }
+
     private bool ShowUpdatePrompt(UpdateOffer offer)
     {
         var dialog = NewUtilityWindow($"更新到 v{offer.Version}", 560);
         var form = (StackPanel)dialog.Content;
         Label(form, $"当前 v{Maintenance.Version}  →  v{offer.Version}   ·   {FileSize.Format(offer.Size)}");
-        var notes = new ScrollViewer
-        {
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = 290,
-            Margin = new(0, 5, 0, 7),
-            Content = new TextBlock
-            {
-                TextWrapping = TextWrapping.Wrap, Margin = new(13),
-                Text = string.IsNullOrWhiteSpace(offer.Notes) ? "发行版未提供摘要。" : offer.Notes
-            }
-        };
-        var panel = new Border { Child = notes, CornerRadius = new(9) };
-        panel.SetResourceReference(Border.BackgroundProperty, "Inset");
-        form.Children.Add(panel);
+        AddReleaseNotes(form, offer.Version, offer.Notes, 290);
         Label(form, "更新准备就绪后，CampusLink 会结束远程桌面和设备连接，中断尚未完成的传输，然后自动重启。");
         var actions = Actions(form);
         Action(actions, MaintenanceBusy ? "结束并更新" : "原地更新", () => dialog.DialogResult = true, true, "download");
