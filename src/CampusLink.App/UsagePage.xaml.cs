@@ -13,6 +13,10 @@ public partial class UsagePage : UserControl
     private int length = 7, seenRevision = -1;
     private string metric = "transfer";
     private DateOnly seenDate;
+    private UsageSnapshot snapshot=null!;
+    private int selectedDay=-1;
+    private string peakText="";
+    private string[] points=[];
     private sealed record Detail(string Label,string Value);
     private static string Bytes(long n) => FileSize.Format(n);
     private static string Count(long n,string unit) => $"{n:N0} {unit}";
@@ -33,6 +37,7 @@ public partial class UsagePage : UserControl
     {
         if (sender is not RadioButton { Tag: string tag }) return;
         length = int.Parse(tag,CultureInfo.InvariantCulture);
+        selectedDay=-1;
         if (IsLoaded) Render();
     }
 
@@ -46,8 +51,9 @@ public partial class UsagePage : UserControl
     private void Render()
     {
         seenRevision = statistics.Revision;
+        if (seenDate!=statistics.Today) selectedDay=-1;
         seenDate = statistics.Today;
-        var snapshot = statistics.Read(seenDate,length);
+        snapshot = statistics.Read(seenDate,length);
         var total = snapshot.Total;
         RangeLabel.Text = $"{snapshot.Days[0].Date:yyyy.MM.dd} — {seenDate:yyyy.MM.dd}  ·  本机";
         TrafficValue.Text = Bytes(total.TransferBytes);
@@ -62,6 +68,19 @@ public partial class UsagePage : UserControl
         CompletedValue.ToolTip = Count(total.CompletedBytes,"字节");
         RemoteNote.Text = Count(total.Sessions,"次会话");
 
+        SaveNotice.Visibility = snapshot.SaveFailed ? Visibility.Visible : Visibility.Collapsed;
+        DrawTrend(snapshot.Days);
+        UpdateDetails();
+    }
+
+    private void UpdateDetails()
+    {
+        var day=selectedDay>=0 ? snapshot.Days[selectedDay] : null;
+        var total=day?.Total ?? snapshot.Total;
+        TransferPeriod.Text=RemotePeriod.Text=day is null ? $"近 {length} 天" : day.Date.ToString("M 月 d 日",CultureInfo.InvariantCulture);
+        ResetDay.Visibility=day is null ? Visibility.Collapsed : Visibility.Visible;
+        ChartPeak.Text=day is null ? peakText : points[selectedDay];
+        AutomationProperties.SetName(Chart,ChartTitle.Text+" · "+ChartPeak.Text);
         TransferDetails.ItemsSource = new Detail[]
         {
             new("发送", $"{Bytes(total.SentBytes)} · {Count(total.SentFiles,"个文件")}"),
@@ -80,8 +99,25 @@ public partial class UsagePage : UserControl
             new("串流画面", $"{stream} · {Count(total.StreamSessions,"次")}"),
             new("有流量采样的串流", Count(total.SampledStreams,"次"))
         };
-        SaveNotice.Visibility = snapshot.SaveFailed ? Visibility.Visible : Visibility.Collapsed;
-        DrawTrend(snapshot.Days);
+    }
+
+    private void ExportDays(object sender,RoutedEventArgs args)
+    {
+        var days=snapshot.Days;
+        var picker=new Microsoft.Win32.SaveFileDialog
+        {
+            Title="导出本机用量明细",Filter="CSV 表格 (*.csv)|*.csv",DefaultExt=".csv",
+            FileName=$"CampusLink-{days[0].Date:yyyyMMdd}-{days[^1].Date:yyyyMMdd}.csv",OverwritePrompt=true
+        };
+        if (Window.GetWindow(this) is not MainWindow main) return;
+        try
+        {
+            if (picker.ShowDialog(main)!=true) return;
+            UsageStatistics.ExportDailyCsv(days,picker.FileName);
+            main.ToastMessage($"已导出 {days.Length} 天的用量明细。");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        { main.ToastMessage("无法保存明细，请关闭已打开的文件或更换保存位置。"); }
     }
 
     private static string Duration(long seconds)
@@ -104,12 +140,13 @@ public partial class UsagePage : UserControl
         var (title,select,format) = definition;
         ChartTitle.Text = $"{title} · 每日趋势";
         long peak = days.Max(d => select(d.Total));
-        string prefix = metric == "remote" && days.Any(d => d.Total.SampledStreams > 0) ? "约 " : "";
-        ChartPeak.Text = peak == 0 ? "" : $"单日最高  {prefix}{format(peak)}";
+        points=new string[days.Length];
+        var peakDay=days.Last(d=>select(d.Total)==peak);
+        string prefix=metric=="remote" && peakDay.Total.SampledStreams>0 ? "约 " : "";
+        peakText=peak==0 ? "暂无流量或记录" : $"单日最高  {peakDay.Date:M/d} · {prefix}{format(peak)}";
         EmptyChart.Visibility = peak == 0 ? Visibility.Visible : Visibility.Collapsed;
         EmptyChart.Text = metric == "remote" && days.Any(d => d.Total.StreamSessions > d.Total.SampledStreams)
             ? "没有可绘制的流量；有些串流会话未采样" : "这个时段没有该指标的记录";
-        AutomationProperties.SetName(Chart, peak == 0 ? $"{title}：这段时间没有记录" : $"{title}：单日最高 {format(peak)}");
         Chart.Children.Clear();
         Chart.ColumnDefinitions.Clear();
         ChartDates.Children.Clear();
@@ -131,7 +168,6 @@ public partial class UsagePage : UserControl
             Grid.SetColumnSpan(stamp,week ? 1 : 2);
             ChartDates.Children.Add(stamp);
         }
-        if (peak == 0) return;
         for (int i=0; i<days.Length; i++)
         {
             Chart.ColumnDefinitions.Add(new());
@@ -141,9 +177,26 @@ public partial class UsagePage : UserControl
             string point = format(value);
             if (metric == "remote" && day.Total.NativeSessions == 0 && day.Total.StreamSessions > 0 && day.Total.SampledStreams == 0)
                 point = "无流量采样";
-            var slot = new Grid { Background = Brushes.Transparent, ToolTip = $"{day.Date:yyyy.MM.dd}  ·  {qualifier}{point}" };
-            if (metric == "remote" && day.Total.StreamSessions > day.Total.SampledStreams)
-                slot.ToolTip += "（部分串流无采样）";
+            points[i]=$"{day.Date:M/d}  ·  {qualifier}{point}";
+            bool missing=metric=="remote" && day.Total.StreamSessions>day.Total.SampledStreams;
+            if (missing && point!="无流量采样") points[i]+="（部分未采样）";
+            int index=i;
+            var slot=new Grid { ToolTip=points[i]+" · 点击查看当天明细" };
+            AutomationProperties.SetName(slot,points[i]);
+            PaintDay(slot,i==selectedDay);
+            slot.MouseLeftButtonDown+=(_,e)=>
+            {
+                Chart.Focus();
+                SelectDay(selectedDay==index ? -1 : index);
+                e.Handled=true;
+            };
+            slot.MouseEnter+=(_,_)=>ChartPeak.Text=points[index];
+            if (missing)
+            {
+                var marker=new Border { Height=3,MaxWidth=15,CornerRadius=new(1),VerticalAlignment=VerticalAlignment.Bottom };
+                marker.SetResourceReference(Border.BackgroundProperty,"RemoteHostAccent");
+                slot.Children.Add(marker);
+            }
             if (value != 0)
             {
                 var bar = new Border
@@ -154,10 +207,51 @@ public partial class UsagePage : UserControl
                     Height = Math.Max(2,ChartHeight * (double)value / peak)
                 };
                 bar.SetResourceReference(Border.BackgroundProperty,"Accent");
-                slot.Children.Add(bar);
+                slot.Children.Insert(0,bar);
             }
             Grid.SetColumn(slot,i);
             Chart.Children.Add(slot);
         }
+    }
+
+    private static void PaintDay(Grid slot,bool selected)
+    {
+        if (selected) slot.SetResourceReference(Panel.BackgroundProperty,"Tint");
+        else slot.Background=Brushes.Transparent;
+    }
+
+    private void SelectDay(int index)
+    {
+        if (selectedDay>=0) PaintDay((Grid)Chart.Children[selectedDay],false);
+        selectedDay=index;
+        if (index>=0) PaintDay((Grid)Chart.Children[index],true);
+        UpdateDetails();
+    }
+
+    private void ClearDay(object sender,RoutedEventArgs e)
+    {
+        Chart.Focus();
+        SelectDay(-1);
+    }
+
+    private void LeaveChart(object sender,MouseEventArgs e) =>
+        ChartPeak.Text=selectedDay<0 ? peakText : points[selectedDay];
+
+    private void ChartFocus(object sender,KeyboardFocusChangedEventArgs e) =>
+        Plot.SetResourceReference(Border.BorderBrushProperty,Chart.IsKeyboardFocused ? "Accent" : "Line");
+
+    private void NavigateChart(object sender,KeyEventArgs e)
+    {
+        int last=snapshot.Days.Length-1;
+        switch (e.Key)
+        {
+            case Key.Home: SelectDay(0); break;
+            case Key.End: SelectDay(last); break;
+            case Key.Left: SelectDay(selectedDay<0 ? last : Math.Max(0,selectedDay-1)); break;
+            case Key.Right: SelectDay(Math.Min(last,selectedDay+1)); break;
+            case Key.Escape: SelectDay(-1); break;
+            default: return;
+        }
+        e.Handled=true;
     }
 }

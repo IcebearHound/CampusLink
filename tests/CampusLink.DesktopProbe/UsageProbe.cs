@@ -3,6 +3,7 @@ using System.IO;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Threading;
 using CampusLink.App;
 using CampusLink.Core;
@@ -39,6 +40,7 @@ internal static partial class Program
         try
         {
             var profile = new Profile(root.FullName);
+            profile.Settings.ShowWorkspaceInThisPc=false;
             profile.Settings.FirstRunGuideCompleted = true;
             var clock = new UsageClock();
             var usage = new UsageStatistics(root.FullName,clock);
@@ -59,6 +61,14 @@ internal static partial class Program
             var older = usage.Read(usage.Today,30);
             Require(older.Days.Length==30 && older.Days[17].Total.SentBytes==2_097_152 &&
                 older.Total.Files==3 && older.Days[0].Total==new UsageTotal(),"Rolling ranges did not isolate the older file.");
+            string csv=Path.Combine(root.FullName,"用量明细.csv");
+            UsageStatistics.ExportDailyCsv(older.Days,csv);
+            var rows=File.ReadAllLines(csv);
+            Require(rows.Length==31 && rows[0].StartsWith("日期,发送字节,") && rows[18].Split(',')[1]=="2097152" &&
+                rows[^1].EndsWith(",1048576,1024,1049600,1,1,1,1,1024,524288,1,2,1,1,135"),
+                "Daily export should include every day, with raw units and stream sample coverage.");
+            UsageStatistics.ExportDailyCsv([new(usage.Today,new(StreamSessions:1))],csv);
+            Require(File.ReadAllLines(csv)[1].Split(',')[9]=="","An unsampled stream must not be exported as a measured zero.");
 
             var corrupt = Directory.CreateDirectory(Path.Combine(root.FullName,"corrupt")).FullName;
             var damaged = Path.Combine(corrupt,"usage-v1.json");
@@ -84,9 +94,23 @@ internal static partial class Program
             Require(Caption("ChartTitle")=="文件数量 · 每日趋势" && ((Grid)page.FindName("Chart")).Children.Count==30,
                 "Files chart did not switch to the 30 daily buckets.");
             if (preview is not null) await SaveWindow(window,Path.ChangeExtension(preview,"light.png"));
+            var chart=(Grid)page.FindName("Chart");
+            PressKey(Key.End);
+            Require(Caption("TransferPeriod")==usage.Today.ToString("M 月 d 日") && Caption("ChartPeak").Contains("2 个") &&
+                Caption("FilesValue")=="3 个","Day selection must leave period totals intact.");
+            PressKey(Key.Left);
+            Require(Caption("ChartPeak").Contains("0 个"),"Keyboard navigation must include days with zero traffic.");
+            PressKey(Key.Escape);
+            Require(Caption("TransferPeriod")=="近 30 天","Escape should restore the full-range breakdown.");
+            chart.Children[17].RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice,0,MouseButton.Left)
+                { RoutedEvent=UIElement.MouseLeftButtonDownEvent });
+            Require(Caption("ChartPeak").Contains("1 个") && Caption("RemotePeriod")==older.Days[17].Date.ToString("M 月 d 日"),
+                "Clicking a day should update both detail panels.");
+            if (preview is not null) await SaveWindow(window,Path.ChangeExtension(preview,"day.png"));
 
             Application.Current.Resources.MergedDictionaries[0] = SettingsResource("Palettes/Dark.xaml");
             Select("QuarterRange");
+            Require(Caption("RemotePeriod")=="近 90 天","Switching ranges must reset day selection.");
             Select("remoteMetric");
             Require(Caption("ChartTitle")=="远程画面流量 · 每日趋势" && ((Grid)page.FindName("Chart")).Children.Count==90,
                 "Remote trend did not switch to 90 daily buckets.");
@@ -100,6 +124,8 @@ internal static partial class Program
             Console.WriteLine("PASS usage ledger, persisted ranges, missing stream samples, disk failure, navigation, trends and live refresh");
 
             string Caption(string name) => ((TextBlock)page.FindName(name)).Text;
+            void PressKey(Key key) => chart.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,
+                PresentationSource.FromVisual(window),0,key) { RoutedEvent=Keyboard.KeyDownEvent });
             void Select(string name)
             {
                 ((RadioButton)page.FindName(name)).IsChecked = true;

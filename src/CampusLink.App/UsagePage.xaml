@@ -24,7 +24,7 @@
   </Style>
   <Style x:Key="MetricChoice" TargetType="RadioButton" BasedOn="{StaticResource UsageChoice}">
    <Setter Property="Margin" Value="0,0,6,0"/>
-   <Setter Property="Padding" Value="10,9"/>
+   <Setter Property="Padding" Value="10,8"/>
   </Style>
   <Style x:Key="MetricValue" TargetType="TextBlock">
    <Setter Property="FontSize" Value="22"/><Setter Property="FontWeight" Value="SemiBold"/>
@@ -33,7 +33,7 @@
  </UserControl.Resources>
  <StackPanel>
   <DockPanel Margin="0,0,0,11">
-   <Border DockPanel.Dock="Right" Background="{DynamicResource Rail}" BorderBrush="{DynamicResource Line}" BorderThickness="1"
+   <Border DockPanel.Dock="Left" Background="{DynamicResource Rail}" BorderBrush="{DynamicResource Line}" BorderThickness="1"
            CornerRadius="10" Padding="2">
     <StackPanel Orientation="Horizontal" KeyboardNavigation.TabNavigation="Once">
      <RadioButton x:Name="WeekRange" Style="{StaticResource UsageChoice}" GroupName="UsageRange" Content="7 天" Tag="7" Checked="SelectRange" IsChecked="True"/>
@@ -41,10 +41,9 @@
      <RadioButton x:Name="QuarterRange" Style="{StaticResource UsageChoice}" GroupName="UsageRange" Content="90 天" Tag="90" Checked="SelectRange"/>
     </StackPanel>
    </Border>
-   <StackPanel VerticalAlignment="Center">
-    <TextBlock Text="用量概览" Style="{StaticResource Heading}"/>
-    <TextBlock x:Name="RangeLabel" Style="{StaticResource Low}" FontSize="12" Margin="0,2,0,0"/>
-   </StackPanel>
+   <Button DockPanel.Dock="Right" ui:Glyph.Icon="download" Content="导出明细" VerticalAlignment="Center" Click="ExportDays"
+           ToolTip="导出所选时段的每日汇总 CSV，不含文件和设备名称。"/>
+   <TextBlock x:Name="RangeLabel" Style="{StaticResource Low}" VerticalAlignment="Center" Margin="14,0,0,0"/>
   </DockPanel>
   <Border Style="{StaticResource Card}" Padding="14">
    <StackPanel>
@@ -95,15 +94,22 @@
      </RadioButton>
     </UniformGrid>
     <Border Height="1" Background="{DynamicResource Line}" Margin="0,12,0,10"/>
-    <DockPanel Margin="0,0,0,5">
+    <DockPanel Margin="0,0,0,5" MinHeight="30">
+     <Button x:Name="ResetDay" DockPanel.Dock="Right" Style="{StaticResource Quiet}" ui:Glyph.Icon="rollback" Content="返回汇总"
+             Padding="7,3" MinHeight="28" Margin="6,0,0,0" Click="ClearDay" ToolTip="显示整个时段的明细 · Esc" Visibility="Collapsed"/>
      <TextBlock x:Name="ChartPeak" DockPanel.Dock="Right" Style="{StaticResource Low}" FontSize="12" VerticalAlignment="Center"/>
-     <TextBlock x:Name="ChartTitle" FontSize="15" FontWeight="SemiBold"/>
+     <TextBlock x:Name="ChartTitle" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center"/>
     </DockPanel>
-    <Grid>
-     <Grid x:Name="Chart" Height="104" Background="{DynamicResource Inset}"/>
-     <TextBlock x:Name="EmptyChart" Text="这个时段没有该指标的记录" Style="{StaticResource Low}" FontSize="12"
-      HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/>
-    </Grid>
+    <Border x:Name="Plot" CornerRadius="8" Padding="1,4,1,1" BorderBrush="{DynamicResource Line}" BorderThickness="1" Background="{DynamicResource Inset}">
+     <Grid>
+      <Line X1="0" X2="1" Y1="0" Y2="0" Stretch="Fill" Stroke="{DynamicResource Line}" StrokeDashArray="4 4" Height="1" VerticalAlignment="Center" IsHitTestVisible="False"/>
+      <Grid x:Name="Chart" Height="104" Background="Transparent" Focusable="True" Cursor="Hand"
+            KeyDown="NavigateChart" MouseLeave="LeaveChart" GotKeyboardFocus="ChartFocus" LostKeyboardFocus="ChartFocus"
+            AutomationProperties.HelpText="左右方向键查看单日，Home 和 End 到首尾，Esc 返回汇总。"/>
+      <TextBlock x:Name="EmptyChart" Text="这个时段没有该指标的记录" Style="{StaticResource Low}" FontSize="12"
+       HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/>
+     </Grid>
+    </Border>
     <Grid x:Name="ChartDates" Margin="0,4,0,0"/>
    </StackPanel>
   </Border>
@@ -111,13 +117,15 @@
    <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="10"/><ColumnDefinition/></Grid.ColumnDefinitions>
    <Border Style="{StaticResource Card}" Padding="14">
     <StackPanel>
-     <TextBlock Text="收发明细" Style="{StaticResource Heading}"/>
+     <DockPanel><TextBlock x:Name="TransferPeriod" DockPanel.Dock="Right" Style="{StaticResource Low}" VerticalAlignment="Center"/>
+      <TextBlock Text="收发明细" Style="{StaticResource Heading}"/></DockPanel>
      <ItemsControl x:Name="TransferDetails" Margin="0,6,0,0" ItemTemplate="{DynamicResource UsageDetail}"/>
     </StackPanel>
    </Border>
    <Border Grid.Column="2" Style="{StaticResource Card}" Padding="14">
     <StackPanel>
-     <TextBlock Text="远程会话" Style="{StaticResource Heading}"/>
+     <DockPanel><TextBlock x:Name="RemotePeriod" DockPanel.Dock="Right" Style="{StaticResource Low}" VerticalAlignment="Center"/>
+      <TextBlock Text="远程会话" Style="{StaticResource Heading}"/></DockPanel>
      <ItemsControl x:Name="RemoteDetails" Margin="0,6,0,0" ItemTemplate="{DynamicResource UsageDetail}"/>
     </StackPanel>
    </Border>
@@ -133,6 +141,6 @@
   <TextBlock x:Name="SaveNotice" Foreground="{DynamicResource Warn}" Margin="0,10,0,0" TextWrapping="Wrap"
    Text="无法读取或保存统计文件；当前新增用量仅保留在本次运行中。" Visibility="Collapsed"/>
   <TextBlock Style="{StaticResource Low}" Margin="0,10,0,0" FontSize="12" TextWrapping="Wrap"
-   Text="仅统计本机从此版本起的记录。文件传输完成、暂停或中断时计入；远程会话在结束后计入。流量不含协议开销，串流只估算有实测码率的区间。"/>
+   Text="点击图表或按左右方向键查看单日明细。流量不含协议开销；串流只估算有实测码率的区间。文件在完成、暂停或中断时计入，会话在结束后计入。"/>
  </StackPanel>
 </UserControl>

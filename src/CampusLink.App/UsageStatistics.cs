@@ -114,4 +114,16 @@ internal sealed class UsageStatistics
             return new(totals,total,saveFailed);
         }
     }
+
+    internal static void ExportDailyCsv(IEnumerable<UsageDay> rows,string file)
+    {
+        using var output=new StreamWriter(file,false,new System.Text.UTF8Encoding(true));
+        output.WriteLine("日期,发送字节,接收字节,完成传输字节,发送文件数,接收文件数,其他成功项,未完成分段,原生画面字节,串流估算字节,原生会话数,串流会话数,有采样的串流会话数,被控会话数,会话总秒数");
+        foreach (var (date,t) in rows)
+        {
+            // Missing sampling is not a zero-byte stream. The last two stream counts expose partial coverage.
+            long? stream=t.StreamSessions>0 && t.SampledStreams==0 ? null : t.StreamVideoBytes;
+            output.WriteLine(FormattableString.Invariant($"{date:yyyy-MM-dd},{t.SentBytes},{t.ReceivedBytes},{t.CompletedBytes},{t.SentFiles},{t.ReceivedFiles},{t.OtherItems},{t.PartialAttempts},{t.NativeVideoBytes},{stream},{t.NativeSessions},{t.StreamSessions},{t.SampledStreams},{t.HostedSessions},{t.RemoteSeconds}"));
+        }
+    }
 }
