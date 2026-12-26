@@ -44,8 +44,16 @@ test("Chromium event ufrag does not resend an ICE candidate already in SDP", asy
 function holdCandidates(useIndex) {
   const ready = [];
   let released = false;
+  // A fast peer can finish the handshake and abort its pending signaling
+  // requests before both successful POST responses reach Playwright. Delay
+  // applying remote candidates, not their actual upload or delivery.
+  const apply = new Promise(resolve => { window.applyCampusIce = resolve; });
   const Peer = window.RTCPeerConnection;
   window.RTCPeerConnection = class extends Peer {
+    async addIceCandidate(candidate) {
+      await apply;
+      return super.addIceCandidate(candidate);
+    }
     set onicecandidate(handler) {
       this.addEventListener("icecandidate", event => {
         const c = event.candidate;
@@ -95,6 +103,7 @@ test("invite and approval don't wait for mobile candidates; late ICE opens both 
     ];
     await Promise.all([a.evaluate(() => window.releaseCampusIce()), b.evaluate(() => window.releaseCampusIce())]);
     await Promise.all(pushed);
+    await Promise.all([a.evaluate(() => window.applyCampusIce()), b.evaluate(() => window.applyCampusIce())]);
     await expect(b.locator("#connection")).toHaveText(/直连$/,{timeout:15_000});
     await expect(a.locator("#connection")).toHaveText(/直连$/,{timeout:15_000});
     await b.locator("#files").setInputFiles({name:"迟到地址.txt",mimeType:"text/plain",buffer:Buffer.from("direct")});
