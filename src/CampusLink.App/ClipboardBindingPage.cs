@@ -11,6 +11,12 @@ public partial class MainWindow
     private ClipboardHistory? clipHistory;
     private readonly TextBlock bindingStatus = new() { TextWrapping = TextWrapping.Wrap };
     private readonly StackPanel clipRows = new();
+    private readonly SearchField clipSearch = new("搜索剪贴板","搜索文本、文件名或设备 · Ctrl+F");
+    private readonly ComboBox clipType = new() { Width=112,Margin=new(8,0,0,0) };
+    private readonly TextBlock clipSummary = new() { VerticalAlignment=VerticalAlignment.Center,Margin=new(0,0,12,0) };
+    private readonly TextBlock clipEmpty = new() { TextWrapping=TextWrapping.Wrap,Margin=new(0,8,0,0) };
+    private readonly DockPanel clipFilters = new() { Margin=new(0,8,0,6) };
+    private readonly List<(string Kind,Border View,string Metadata,string Content)> clipViews = [];
     private Button? bindingToggle, clearClips;
     private string? clipboardProblem;
     private (BrowserClipboard Live, string Request, CancellationTokenSource Stop)? clipboardPrompt;
@@ -19,9 +25,12 @@ public partial class MainWindow
 
     private void AddClipboardBinding(Panel page)
     {
-        var sharing = SettingsSection(page, "同步");
+        var sharing=new StackPanel();
+        var box=new Border { Child=sharing,Margin=new(0,0,0,14) };
+        box.SetResourceReference(StyleProperty,"SettingsGroup");
+        page.Children.Add(box);
         var binding = SettingsRow(sharing, "clipboard", "绑定剪贴板",
-            "双方同意后同步新复制的文本和图片；Windows 文件需确认接收。远程桌面会话期间可自动绑定。");
+            "双方同意后同步新复制的文本和图片。Windows 文件需单独确认，远程桌面会话可自动绑定。");
         bindingToggle = SettingsAction(binding.Controls, "请求绑定", "link", () =>
         {
             if (!browser.Connected && browser.ClipboardBinding is null) Switch("Connect");
@@ -32,17 +41,39 @@ public partial class MainWindow
         AutomationProperties.SetLiveSetting(bindingStatus, AutomationLiveSetting.Polite);
         binding.Copy.Children.Add(bindingStatus);
 
-        var history = SettingsSection(page, "剪贴板记录");
-        var records = SettingsRow(history, "history", "本机记录", "最多保留最近 30 条，仅保存在这台电脑。");
-        clearClips = SettingsAction(records.Controls, "清空记录", "trash", () =>
+        var history=Card(page,"剪贴板记录",null,"history");
+        var heading=(FrameworkElement)history.Children[0];
+        history.Children.RemoveAt(0);
+        heading.Margin=new(0);
+        var header=new DockPanel();
+        history.Children.Add(header);
+        var actions=new StackPanel { Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Center };
+        DockPanel.SetDock(actions,Dock.Right);
+        header.Children.Add(actions);
+        header.Children.Add(heading);
+        clipSummary.SetResourceReference(StyleProperty,"Low");
+        AutomationProperties.SetLiveSetting(clipSummary,AutomationLiveSetting.Polite);
+        actions.Children.Add(clipSummary);
+        clearClips=SettingsAction(actions,"清空记录","trash",()=>
         {
-            if (Prompt("清空剪贴板记录？","本机记录将被删除，当前系统剪贴板和对方记录不受影响。",
-                [("取消",0),("清空记录",1)], confirmIcon: "trash") == 1)
-                CleanClipboardHistory(null, showFailures:true);
-        }, warning: true);
+            if (Prompt("清空剪贴板记录？",$"将清空这台电脑上的全部 {History.Items.Count} 条记录，包括筛选外的记录。系统剪贴板、文件和对方记录不受影响。",
+                [("取消",0),("清空记录",1)], confirmIcon:"trash")==1)
+                CleanClipboardHistory(null,showFailures:true);
+        },warning:true);
+        Label(history,"仅在这台电脑保留最近 30 条记录。",5);
+        AutomationProperties.SetName(clipType,"剪贴板类型");
+        clipType.ItemsSource=new[] { "全部类型","文本","图片","文件" };
+        clipType.SelectedIndex=0;
+        clipType.SelectionChanged+=(_,_)=>FilterClips();
+        clipSearch.Changed+=FilterClips;
+        DockPanel.SetDock(clipType,Dock.Right);
+        clipFilters.Children.Add(clipType);
+        clipFilters.Children.Add(clipSearch);
+        history.Children.Add(clipFilters);
+        clipEmpty.SetResourceReference(StyleProperty,"Low");
+        history.Children.Add(clipEmpty);
         history.Children.Add(clipRows);
-        clipRows.Margin = new(15, 0, 15, 10);
-        ChangeHistory(() => { });
+        clipRows.IsVisibleChanged+=(_,_)=>ChangeHistory();
     }
 
     private void ToggleClipboardBinding()
@@ -72,6 +103,8 @@ public partial class MainWindow
             : live.StartingWithDesktop ? "正在绑定本次远程会话。"
             : enabled ? "等待对方同意。暂未共享剪贴板。"
             : live.Declined ? "对方拒绝了绑定请求。" : "未绑定 · 不读取新的复制内容");
+        bindingStatus.SetResourceReference(TextBlock.ForegroundProperty,
+            clipboardProblem is not null || live?.Declined==true ? "Warn" : active ? "Success" : "Accent");
         UpdateClipboardPrompt(live);
     }
 
@@ -161,9 +194,9 @@ public partial class MainWindow
     internal void RecordClipboardFiles(string[] paths, string source) =>
         ChangeHistory(() => History.AddFiles(paths,source));
 
-    private void ChangeHistory(Action change)
+    private void ChangeHistory(Action? change=null)
     {
-        try { change(); PaintClipboardHistory(); }
+        try { change?.Invoke(); PaintClipboardHistory(); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException)
         { state.Say("无法更新本机剪贴板记录，请检查配置目录权限。"); }
     }
@@ -179,27 +212,42 @@ public partial class MainWindow
     private void PaintClipboardHistory()
     {
         clipRows.Children.Clear();
-        clearClips!.IsEnabled = History.Items.Count > 0;
-        if (History.Items.Count == 0) Label(clipRows,"绑定后，新复制或同步的内容会出现在这里。",4);
+        clipViews.Clear();
+        if (!clipRows.IsVisible) return;
+        bool any=History.Items.Count!=0;
+        clearClips!.IsEnabled=any;
+        clipFilters.Visibility=any ? Visibility.Visible : Visibility.Collapsed;
+        if (!any) { clipSearch.Clear(); clipType.SelectedIndex=0; }
         foreach (var item in History.Items)
         {
             var row = new Border { CornerRadius = new(9), Padding = new(12,8,12,7), Margin = new(0,4,0,4) };
             row.SetResourceReference(Border.BackgroundProperty,"Inset");
             var layout = new DockPanel();
             row.Child = layout;
-            var actions = new WrapPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new(12,0,0,0) };
+            var actions = new StackPanel { Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Center,Margin=new(10,0,0,0) };
             DockPanel.SetDock(actions,Dock.Right); layout.Children.Add(actions);
             bool files = item.Kind == BrowserTransfers.ClipboardFilesKind;
             SettingsAction(actions,files ? "复制文件" : "复制","copy",() => RestoreClipboard(item));
-            if (item.Kind == "image") SettingsAction(actions,"保存 PNG","download",() => SaveClipboardImage(item));
-            else SettingsAction(actions,"查看","scan",() => ShowClipboardText(item));
-            SettingsAction(actions,"删除","trash",() => ChangeHistory(() => History.Remove(item)), warning: true);
+            var inspect=item.Kind=="image" ? SettingsAction(actions,"保存 PNG","download",()=>SaveClipboardImage(item))
+                : SettingsAction(actions,"查看","scan",()=>ShowClipboardText(item));
+            inspect.Margin=new(6,0,4,0);
+            var delete=SettingsAction(actions,"删除","trash",()=>ChangeHistory(()=>History.Remove(item)),warning:true);
+            delete.Content=null;
+            delete.Padding=new(8,5,8,5);
+            delete.ToolTip="删除本机记录";
+            AutomationProperties.SetName(delete,"删除");
             var info = new StackPanel(); layout.Children.Add(info);
-            Label(info,$"{item.Source}  ·  {item.At.ToLocalTime():yyyy-MM-dd HH:mm:ss}",0);
+            string type=files ? "文件" : item.Kind=="image" ? "图片" : "文本";
+            var time=item.At.ToLocalTime();
+            string meta=$"{type} · {item.Source} · {time:yyyy-MM-dd HH:mm:ss}";
+            var label=Label(info,meta,0);
+            label.FontSize=12;
+            label.ToolTip=meta;
+            string content=files ? FileSummary(item.FilePaths) : item.Kind=="text" ? Encoding.UTF8.GetString(item.Bytes) : "";
             if (item.Kind == "text" || files)
             {
-                var content = files ? FileSummary(item.FilePaths) : Encoding.UTF8.GetString(item.Bytes);
-                info.Children.Add(new TextBlock { Text = content.Length > 240 ? content[..240] + "…" : content, FontSize = 14,
+                int limit=content.Length>240 && char.IsHighSurrogate(content[239]) ? 239 : 240;
+                info.Children.Add(new TextBlock { Text = content.Length > limit ? content[..limit] + "…" : content, FontSize = 14,
                     TextWrapping = TextWrapping.Wrap, TextTrimming = TextTrimming.CharacterEllipsis, MaxHeight = 42 });
             }
             else
@@ -214,7 +262,27 @@ public partial class MainWindow
                 { Label(info,"无法预览图片",0); }
             }
             clipRows.Children.Add(row);
+            clipViews.Add((item.Kind,row,meta,content));
         }
+        FilterClips();
+    }
+
+    private void FilterClips()
+    {
+        string? kind=clipType.SelectedIndex switch { 1=>"text",2=>"image",3=>BrowserTransfers.ClipboardFilesKind,_=>null };
+        string query=clipSearch.Query;
+        int visible=0;
+        foreach (var (type,view,metadata,content) in clipViews)
+        {
+            bool match=(kind is null || kind==type) && (query.Length==0 ||
+                metadata.Contains(query,StringComparison.CurrentCultureIgnoreCase) ||
+                content.Contains(query,StringComparison.CurrentCultureIgnoreCase));
+            view.Visibility=match ? Visibility.Visible : Visibility.Collapsed;
+            if (match) visible++;
+        }
+        clipSummary.Text=visible==clipViews.Count ? $"{visible} 条" : $"{visible} / {clipViews.Count} 条";
+        clipEmpty.Visibility=visible==0 ? Visibility.Visible : Visibility.Collapsed;
+        clipEmpty.Text=clipViews.Count==0 ? "绑定后，新复制或同步的内容会出现在这里。" : "没有匹配记录，可以更换关键词或类型。";
     }
 
     private static string FileSummary(string[] paths) =>
@@ -261,10 +329,24 @@ public partial class MainWindow
     {
         bool files = item.Kind == BrowserTransfers.ClipboardFilesKind;
         string value = files ? string.Join(Environment.NewLine,item.FilePaths.Select(Path.GetFileName)) : Encoding.UTF8.GetString(item.Bytes);
-        var text = new TextBox { Margin = new(20,8,20,20), Text = value, IsReadOnly = true, TextWrapping = TextWrapping.Wrap,
-            AcceptsReturn = true, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        var text = new TextBox { Text = value, IsReadOnly = true, TextWrapping = TextWrapping.Wrap,
+            AcceptsReturn = true, VerticalContentAlignment=VerticalAlignment.Top, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         AutomationProperties.SetName(text,files ? "剪贴板文件列表" : "完整剪贴板文本");
-        var window = new PopupWindow(files ? "剪贴板文件" : "剪贴板内容", 610, this) { Height = 420, SizeToContent = SizeToContent.Manual, Content = text };
+        var body=new DockPanel { Margin=new(20,8,20,16) };
+        var window = new PopupWindow(files ? "剪贴板文件" : "剪贴板内容", 610, this) { Height = 420, SizeToContent = SizeToContent.Manual, Content = body };
+        var footer=new DockPanel { Margin=new(0,12,0,0) };
+        DockPanel.SetDock(footer,Dock.Bottom);
+        body.Children.Add(footer);
+        var copy=SettingsAction(footer,files ? "复制文件" : "复制全文","copy",()=>
+        {
+            window.Close();
+            RestoreClipboard(item);
+        },primary:true);
+        DockPanel.SetDock(copy,Dock.Right);
+        var meta=Label(footer,$"{item.Source} · {item.At.ToLocalTime():yyyy-MM-dd HH:mm:ss}",0);
+        meta.Margin=new(0,0,9,0);
+        meta.VerticalAlignment=VerticalAlignment.Center;
+        body.Children.Add(text);
         window.ShowDialog();
     }
 }

@@ -106,6 +106,28 @@ internal static partial class Program
                 HasButtonIcon("复制文件") && HasButtonIcon("查看") && FindButton(window,"保存 PNG") is null,
                 "A file batch needs a single history row with names and file actions, not an image preview.");
             await Capture("clipboard-files");
+            var query=Elements<TextBox>(window).Single(t=>t.IsVisible && AutomationProperties.GetName(t)=="搜索剪贴板");
+            var type=Elements<ComboBox>(window).Single(t=>t.IsVisible && AutomationProperties.GetName(t)=="剪贴板类型");
+            query.Text="图像.PNG";
+            Layout();
+            Require(HasButtonIcon("复制文件"),"Clipboard search must match filenames without case sensitivity.");
+            type.SelectedItem="图片";
+            Layout();
+            Require(FindButton(window,"复制文件") is null && Elements<TextBlock>(window).Any(t=>t.IsVisible && t.Text.Contains("没有匹配记录")),
+                "A file with a PNG extension is still a file, not an image record.");
+            type.SelectedItem="文件";
+            query.Text="实验室";
+            Layout();
+            Require(HasButtonIcon("复制文件"),"Filtering by clipboard source should keep the selected type.");
+            Press(window,"清除搜索剪贴板");
+            var preview=window.Dispatcher.InvokeAsync(()=>Press(window,"查看"));
+            using var previewLimit=new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var filesWindow=await WaitWindow("剪贴板文件",previewLimit.Token);
+            Require(FindButton(filesWindow,"复制文件") is not null && Elements<TextBox>(filesWindow)
+                .Single(t=>AutomationProperties.GetName(t)=="剪贴板文件列表").Text=="报告.txt"+Environment.NewLine+"图像.png",
+                "The preview should show only file names and provide the batch copy action.");
+            filesWindow.Close();
+            await preview;
             var cache = new CacheLocations(state);
             var record = new ClipboardHistory(cache).Items.Single();
             var copy = record.FileCopy();
@@ -118,6 +140,8 @@ internal static partial class Program
             Press(window,"删除");
             Require(File.Exists(paths[0]) && new ClipboardHistory(cache).Items.Count == 0,
                 "Deleting a clipboard record must remove only its metadata.");
+            Require(type.SelectedIndex==0 && !type.IsVisible && query.Text=="",
+                "After the last deletion, future records should not inherit an invisible filter.");
             Press(window, "前往设备");
             Require(state.Page == "Connect", "Unconnected clipboard should take the user to Devices.");
 

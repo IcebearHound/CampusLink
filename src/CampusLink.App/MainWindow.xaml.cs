@@ -275,6 +275,10 @@ public partial class MainWindow : Window
             case Key.F when state.Page=="Workspace" && GroupsTab.IsChecked==true:
                 if (!browser.FocusFileSearch(localFiles)) ToastMessage("当前工作区还没有可搜索的文件。");
                 break;
+            case Key.F when state.Page=="Clipboard":
+                if (clipFilters.IsVisible) clipSearch.FocusSearch();
+                else ToastMessage("还没有可搜索的剪贴板记录。");
+                break;
             case Key.D1: Switch("Workspace"); break;
             case Key.D2: Switch("Connect"); break;
             case Key.D3: Switch("Clipboard"); break;
