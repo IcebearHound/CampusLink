@@ -80,7 +80,7 @@ public partial class MainWindow : Window
         ipv6Status=new(this,ipv6Probe ?? NetworkDiagnostics.CanReachIpv6Async);
         workspaceFolder = new(SharedFiles.Root,state.DataDirectory,state.IsDefaultProfile,state.CacheKey);
         RetiredWorkspaceDrive.Remove(SharedFiles.Root);
-        localFiles=new(this,SharedFiles,()=>browser.CaptureGroupSender(browser.SelectedGroup,this),sendHint:"发送到当前组");
+        localFiles=new(this,SharedFiles,()=>browser.CaptureGroupSender(browser.SelectedGroup,this));
         LocalFilesHost.Content=localFiles;
         EnableFileDrop(LocalCard,()=>null);
         ConfigureWorkspace();
@@ -102,7 +102,7 @@ public partial class MainWindow : Window
         RefreshNetworkStatus();
         RefreshConnectionView();
         toastClock = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
-        toastClock.Tick += (_, _) => { toastClock.Stop(); Toast.Visibility = Visibility.Collapsed; };
+        toastClock.Tick += (_, _) => DismissToast();
         RenderQuickAccess();
         cacheClock = new DispatcherTimer(DispatcherPriority.ApplicationIdle) { Interval = TimeSpan.FromHours(1) };
         cacheClock.Tick += async (_, _) => await CleanCacheAsync(manual:false);
@@ -138,8 +138,17 @@ public partial class MainWindow : Window
         toastClock.Start();
     }
 
+    private void DismissToast()
+    {
+        toastClock.Stop();
+        Toast.Visibility=Visibility.Collapsed;
+    }
+    private void HideToast(object sender,RoutedEventArgs e) => DismissToast();
+    private void HideImport(object sender,RoutedEventArgs e) => ImportFeedback.Visibility=Visibility.Collapsed;
+
     private void Switch(string page)
     {
+        if (state.Page!=page) DismissToast();
         state.Page = page;
         WorkNav.IsChecked = page == "Workspace"; ConnectNav.IsChecked = page == "Connect";
         ClipNav.IsChecked = page == "Clipboard"; UsageNav.IsChecked = page == "Usage"; SettingsNav.IsChecked = page == "Settings";
@@ -162,7 +171,7 @@ public partial class MainWindow : Window
     {
         RefreshDeviceStatus();
         browser.RenderWorkbench(GroupCards);
-        localFiles.CanSend(DeviceConnected);
+        localFiles.CanSend(DeviceConnected,browser.PeerName,browser.SelectedGroup);
         NoGroups.Visibility=browser.HasGroups ? Visibility.Collapsed : Visibility.Visible;
         UpdateConnectionBadge();
         RefreshClipboardBinding();
@@ -263,6 +272,9 @@ public partial class MainWindow : Window
         {
             case Key.O: _=PickAsync(false,this); break;
             case Key.N: browser.AddDevice(); break;
+            case Key.F when state.Page=="Workspace" && GroupsTab.IsChecked==true:
+                if (!browser.FocusFileSearch(localFiles)) ToastMessage("当前工作区还没有可搜索的文件。");
+                break;
             case Key.D1: Switch("Workspace"); break;
             case Key.D2: Switch("Connect"); break;
             case Key.D3: Switch("Clipboard"); break;
@@ -396,6 +408,7 @@ public partial class MainWindow : Window
         ImportDetail.Text = detail;
         ImportProgress.Visibility = icon == "clock" ? Visibility.Visible : Visibility.Collapsed;
         ImportProgress.IsIndeterminate = icon == "clock";
+        DismissImport.Visibility = icon == "clock" ? Visibility.Collapsed : Visibility.Visible;
         ImportFeedback.Visibility = Visibility.Visible;
         if (UIElementAutomationPeer.FromElement(ImportTitle) is { } peer) peer.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
         if (announce && icon != "clock" && (!IsVisible || WindowState == WindowState.Minimized)) state.Say(title + " · " + detail);
@@ -431,12 +444,13 @@ public partial class MainWindow : Window
         { state.Say("无法打开该工作区。"); }
     }
     private void OpenLocalWorkspace(object sender,RoutedEventArgs e) => OpenWorkspace(SharedFiles);
-    internal void OpenRemovedWorkspaceFolder()
+    internal void OpenRemovedWorkspaceFolder() => OpenRemovedWorkspaceFolder(SharedFiles);
+    internal void OpenRemovedWorkspaceFolder(WorkspaceFiles files)
     {
-        try { ReceivePaths.CheckChain(SharedFiles.RemovedRoot); }
+        try { ReceivePaths.CheckChain(files.RemovedRoot); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         { state.Say("无法打开已移除文件夹。"); return; }
-        OpenDir(SharedFiles.RemovedRoot);
+        OpenDir(files.RemovedRoot);
     }
     private WorkspaceWatch? groupDiskWatch;
     private void InitializeGroupWorkspaceWatch()
@@ -455,21 +469,22 @@ public partial class MainWindow : Window
         WorkspaceContentsChanged?.Invoke();
     }
 
-    internal async Task<(int Removed, int Failed)?> RemoveWorkspaceItemsAsync(WorkspaceFiles files,string[] relatives)
+    internal bool CanRemoveWorkspaceItems => !ChangingWorkspace && !browser.CacheInUse && !Program.Quitting;
+    internal async Task<(int Removed, int Failed)?> RemoveWorkspaceItemsAsync(WorkspaceFiles files,WorkspaceEntry[] entries)
     {
-        if (ChangingWorkspace || browser.CacheInUse || Program.Quitting) return null;
+        if (!CanRemoveWorkspaceItems) return null;
         removingWorkspaceItems = true;
         try
         {
             return await Task.Run(() =>
             {
                 int removed = 0;
-                foreach (string relative in relatives)
+                foreach (var entry in entries)
                 {
-                    try { files.MoveToRemoved(relative); removed++; }
+                    try { files.MoveToRemoved(entry); removed++; }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
                 }
-                return (removed, relatives.Length - removed);
+                return (removed, entries.Length - removed);
             });
         }
         finally

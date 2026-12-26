@@ -68,6 +68,7 @@ internal static partial class Program
             Require(new[] { "创建在线邀请","输入配对码或链接","附近配对","离线配对" }.All(name=>FindButton(picker,name) is not null),
                 "The toolbar should reach all pairing methods in one action.");
             picker.Close();
+            await VerifyWorkspaceFiles(window,output);
             Navigate("Connect");
             Require(new[] { "新建设备组", "编辑设备组", "添加设备", "加入配对", "创建在线邀请", "附近配对", "离线配对" }.All(HasButtonIcon),
                 "Device group and pairing actions must be distinct and have glyphs.");
@@ -93,6 +94,7 @@ internal static partial class Program
                 .Select(b=>AutomationProperties.GetName(b)).ToArray();
             Require(new[] { "添加设备", "设备组设置", "添加到共享工作区", "打开组文件夹", "刷新文件" }.All(actions.Contains),
                 "A group card needs its own device management and workspace actions.");
+            await Capture("workspace-group");
             Navigate("Clipboard");
             await Capture("clipboard");
             var paths = new[] { Path.Combine(sandbox.FullName,"报告.txt"), Path.Combine(sandbox.FullName,"图像.png") };

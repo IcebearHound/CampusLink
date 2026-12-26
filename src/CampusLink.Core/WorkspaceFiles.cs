@@ -49,7 +49,10 @@ public sealed class WorkspaceFiles(string root)
         return new(path, relative);
     }
 
-    public string MoveToRemoved(string relative)
+    public string MoveToRemoved(string relative) => MoveToRemoved(relative, null);
+    public string MoveToRemoved(WorkspaceEntry entry) => MoveToRemoved(entry.Relative, entry);
+
+    private string MoveToRemoved(string relative, WorkspaceEntry? expected)
     {
         lock (gate)
         {
@@ -57,6 +60,9 @@ public sealed class WorkspaceFiles(string root)
             var attributes = File.GetAttributes(path);
             if ((attributes & FileAttributes.ReparsePoint) != 0) throw new IOException("无法移除重解析点。");
             bool isFolder = (attributes & FileAttributes.Directory) != 0;
+            if (expected is not null && (isFolder != (expected.Size is null) ||
+                !isFolder && new FileInfo(path).Length != expected.Size))
+                throw new IOException("所选文件已变化，请刷新后重试。");
             var destination = ReceivePaths.Resolve(RemovedRoot, Path.GetFileName(path));
             Directory.CreateDirectory(RemovedRoot);
             var target = Path.Exists(destination) ? ReceivePaths.Unique(destination) : destination;

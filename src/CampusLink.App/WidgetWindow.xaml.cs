@@ -359,7 +359,7 @@ public partial class WidgetWindow : Window
         if (main.Prompt("移出本机共享区？",
             $"{target}将移到「已移除文件」，不会永久删除，也不会影响对端已收到的副本。可在工作区文件夹旁的 -removed 文件夹找回。",
             [("取消", 0), ("移除", 1)], owner: this) != 1) return;
-        var result = await main.RemoveWorkspaceItemsAsync(files,selected.Select(row => row.Entry.Relative).ToArray());
+        var result = await main.RemoveWorkspaceItemsAsync(files,selected.Select(row => row.Entry).ToArray());
         if (result is null) { Notice("工作区正在处理文件，请稍后移除。"); return; }
         WorkspaceList.UnselectAll();
         Notice(result.Value.Failed == 0 ? $"已移除 {result.Value.Removed} 项，可找回。" :

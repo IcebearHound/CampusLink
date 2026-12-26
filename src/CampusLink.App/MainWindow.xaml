@@ -167,6 +167,8 @@
       </DockPanel>
       <Border x:Name="ImportFeedback" Style="{StaticResource WorkspaceState}" Margin="0,0,0,10" Visibility="Collapsed">
        <DockPanel>
+        <Button x:Name="DismissImport" DockPanel.Dock="Right" Style="{StaticResource Quiet}" ui:Glyph.Icon="close" Click="HideImport"
+         Padding="7" MinHeight="30" ToolTip="关闭提示" AutomationProperties.Name="关闭导入提示"/>
         <ui:Glyph x:Name="ImportIcon" Width="17" Height="17" Foreground="{DynamicResource Accent}" Margin="0,1,9,0" VerticalAlignment="Top"/>
         <StackPanel>
          <TextBlock x:Name="ImportTitle" FontSize="13" FontWeight="SemiBold" AutomationProperties.LiveSetting="Polite"/>
@@ -213,8 +215,12 @@
    </ScrollViewer>
   </Grid>
   <Border x:Name="Toast" Grid.Row="1" Background="{DynamicResource Tint}" BorderBrush="{DynamicResource Accent}" BorderThickness="1" CornerRadius="10"
-   Padding="15,11" Margin="18" MaxWidth="510" HorizontalAlignment="Right" VerticalAlignment="Bottom" Visibility="Collapsed" IsHitTestVisible="False">
-   <TextBlock x:Name="ToastText" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap" FontSize="13"/>
+   Padding="13,6,6,6" Margin="18" MaxWidth="510" HorizontalAlignment="Right" VerticalAlignment="Bottom" Visibility="Collapsed">
+   <DockPanel>
+    <Button DockPanel.Dock="Right" Style="{StaticResource Quiet}" ui:Glyph.Icon="close" Click="HideToast" Padding="6" MinHeight="28"
+     Margin="8,0,0,0" ToolTip="关闭提示" AutomationProperties.Name="关闭提示"/>
+    <TextBlock x:Name="ToastText" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap" FontSize="13" VerticalAlignment="Center"/>
+   </DockPanel>
   </Border>
  </Grid>
  <ContentControl x:Name="GuideHost" Visibility="Collapsed" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>

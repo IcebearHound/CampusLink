@@ -118,8 +118,12 @@ static async Task TestWorkspaceEntriesAsync(string sandbox, CancellationToken ct
     var entries = workspace.Browse("");
     Check(entries.Count == 2 && entries.Any(x => x is { Name: "对端文档", Size: null }) &&
         File.Exists(Path.Combine(workspace.Root, "对端文档", "收到.txt")), "widget lists a received folder without flattening its files");
-    var removedFile = workspace.MoveToRemoved("本机添加.txt");
-    var removedFolder = workspace.MoveToRemoved("对端文档");
+    var selected=entries.Single(e=>e.Size is not null);
+    await Fail<IOException>(()=>Task.FromResult(workspace.MoveToRemoved(selected with { Size=40 })));
+    await Fail<IOException>(()=>Task.FromResult(workspace.MoveToRemoved(selected with { Relative="对端文档" })));
+    Check(workspace.Browse("").Count==2,"a stale selection cannot remove a directory or a differently sized replacement");
+    var removedFile = workspace.MoveToRemoved(selected);
+    var removedFolder = workspace.MoveToRemoved(entries.Single(e=>e.Size is null));
     Check(workspace.Browse("").Count == 0 && File.ReadAllText(removedFile) == "local" &&
         await File.ReadAllTextAsync(Path.Combine(removedFolder, "收到.txt"), ct) == "in progress" &&
         File.ReadAllText(external) == "local", "removing shared items preserves recoverable files, folders and originals");

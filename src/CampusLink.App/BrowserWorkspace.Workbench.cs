@@ -50,6 +50,15 @@ internal sealed partial class BrowserWorkspace
         foreach (var card in workbenchCards.Values) card.Files.Refresh();
     }
 
+    internal bool FocusFileSearch(WorkspaceBrowser local)
+    {
+        var focused=workbenchCards.Values.FirstOrDefault(c=>c.Surface.IsKeyboardFocusWithin);
+        if (focused is not null) return focused.Files.FocusSearch();
+        if (local.IsKeyboardFocusWithin) return local.FocusSearch();
+        return (room is not null && workbenchCards.TryGetValue(room,out var card) && card.Files.FocusSearch())
+            || local.FocusSearch() || workbenchCards.Values.Any(c=>c.Files.FocusSearch());
+    }
+
     internal void CreateWorkbenchGroup()
     {
         var group=NewGroup();
@@ -79,7 +88,7 @@ internal sealed partial class BrowserWorkspace
             card.Title.ToolTip=group.Name;
             card.Status.SetResourceReference(TextBlock.ForegroundProperty,online>0 ? "Success" : "Soft");
             AutomationProperties.SetName(card.Surface,"设备组 "+group.Name);
-            card.Files.CanSend(online>0);
+            card.Files.CanSend(online>0,group.Name);
             var offline=SavedOffline(group).ToArray();
             var rows=group.Members.Where(p=>!p.Ended || p.Pairing?.Mailbox is null).Select(p=>(p,p.Name,p.State,Ready(p),p.Desktop is not null)).ToArray();
             if (card.Devices.Children.Count>0 && rows.SequenceEqual(card.Rows) && offline.SequenceEqual(card.Offline)) continue;
@@ -154,7 +163,7 @@ internal sealed partial class BrowserWorkspace
         fileTitle.VerticalAlignment=VerticalAlignment.Center;
         workspaceHeader.Children.Add(fileTitle);
         workspace.Children.Add(workspaceHeader);
-        var files=new WorkspaceBrowser(main,group.Files,()=>CaptureGroupSender(group,main),pageSize:5);
+        var files=new WorkspaceBrowser(main,group.Files,()=>CaptureGroupSender(group,main),pageSize:5,compact:true);
         workspace.Children.Add(files);
 
         var side=new StackPanel();
