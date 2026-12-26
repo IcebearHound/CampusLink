@@ -23,6 +23,14 @@ public partial class App : Application
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        if (e.Args.FirstOrDefault()==StreamInputHelper.Switch)
+        {
+            if (e.Args is [_,var pipe,var parent] && Guid.TryParseExact(pipe,"N",out var channel) &&
+                int.TryParse(parent,out var pid) && pid>0)
+                _=RunProtectedHelperAsync(()=>StreamInputHelper.RunAsync(channel,pid),false);
+            else Shutdown(1);
+            return;
+        }
         if (e.Args.FirstOrDefault()==StreamFirewall.RepairSwitch)
         {
             // Do not join the desktop instance or start the network stack as administrator.

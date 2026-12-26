@@ -170,7 +170,11 @@ internal sealed partial class RemoteDesktop
                 {
                     var (sample,inactive)=await host.PerformanceAsync(token);
                     if (session!=s) return;
-                    if (inactive) TrySend(s.Peer,s.Id,DesktopMessage.StreamInactive);
+                    if (inactive)
+                    {
+                        s.InputHelper?.Stop();
+                        TrySend(s.Peer,s.Id,DesktopMessage.StreamInactive);
+                    }
                     if (sample is not { } active) continue;
                     BeginMetrics(s).UpdateStream(active);
                     TrySend(s.Peer,s.Id,DesktopMessage.StreamMetrics,active.Encode());
@@ -197,6 +201,7 @@ internal sealed partial class RemoteDesktop
     private void StreamSignal(Session s,DesktopMessage kind,ReadOnlyMemory<byte> body)
     {
         if (session!=s) return;
+        if (kind==DesktopMessage.StreamAdminInput) { AdminInputSignal(s,body.Span); return; }
         if (kind==DesktopMessage.RequestReceived && s.Phase==Phase.Requesting && !s.RequestReceived && body.IsEmpty)
         {
             s.RequestReceived=true;
@@ -313,7 +318,12 @@ internal sealed partial class RemoteDesktop
             if (!Send(s,DesktopMessage.DesktopPaused,[(byte)(paused ? 1 : 0)])) return;
         }
         if (s.AwaitingPin) return;
-        bool blocked=!paused && DesktopInputTarget.ForegroundIsElevated();
+        if (s.InputHelper is { Active:true } helper)
+        {
+            if (PeerSilence(s)>SilenceTime) helper.Stop();
+            else helper.Post(paused ? new DesktopInput(DesktopInputKind.ReleaseAll) : null);
+        }
+        bool blocked=!paused && s.InputHelper?.Active!=true && DesktopInputTarget.ForegroundIsElevated();
         if (blocked==s.StreamInputBlocked) return;
         s.StreamInputBlocked=blocked;
         // On the same authenticated control lane as the pause state. Older viewers ignore this message.
@@ -465,6 +475,7 @@ internal sealed partial class RemoteDesktop
                     {
                         gameMouse=!gameMouse;
                         s.StreamViewer?.SetNativeMouseMode(gameMouse);
+                        if (s.StreamViewer is not null) TrySend(s.Peer,s.Id,DesktopMessage.StreamAdminInput,[(byte)(gameMouse ? 0 : 1)]);
                     }
                     if (poor is { } state)
                     {
@@ -510,6 +521,8 @@ internal sealed partial class RemoteDesktop
                 initialGameMouse:gameMouse);
             if (session!=s) { viewer.Dismiss(); return; }
             s.StreamViewer=viewer;
+            viewer.Closed+=(_,_)=> { if (session==s) TrySend(s.Peer,s.Id,DesktopMessage.StreamAdminInput,[0]); };
+            if (!gameMouse) TrySend(s.Peer,s.Id,DesktopMessage.StreamAdminInput,[1]);
             viewer.SetDesktopState(s.DesktopPaused,s.StreamInputBlocked);
             viewer.SetStreamHealth(streamPoor);
             viewer.SetPerformance(BeginMetrics(s).LiveStream);

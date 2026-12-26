@@ -98,6 +98,9 @@ internal sealed partial class RemoteDesktop : IDisposable
         public bool Hotkey, Control;
         public bool DesktopPaused;
         public bool StreamInputBlocked;
+        public bool AdminInputAvailable;
+        public StreamInputHelper? InputHelper;
+        public Action? RefreshInputMenu;
         public string? VerifiedKey, AutomaticMailbox;
         public long LastWorkspaceRequest;
         public DesktopLinkMonitor? Link;
@@ -824,7 +827,7 @@ internal sealed partial class RemoteDesktop : IDisposable
     {
         var approval=s.Window;
         var openTransfer=TransferAction(s);
-        double panelWidth=openTransfer is null ? 232 : 262;
+        double panelWidth=openTransfer is null && !s.Streaming ? 232 : 262;
         const double iconSize=44;
         var window=s.Window=NewHostWindow(s.App ? "正在共享应用 · CampusLink" : "正在共享 · CampusLink",panelWidth);
         window.SetResourceReference(FrameworkElement.StyleProperty,"SharingStatusWindow");
@@ -899,10 +902,11 @@ internal sealed partial class RemoteDesktop : IDisposable
         icon.SetResourceReference(FrameworkElement.StyleProperty,"Primary");
         Glyph.SetIcon(icon,s.App ? "window" : "monitor");
         AutomationProperties.SetName(icon,status+"，展开共享提示");
-        if (openTransfer is not null)
+        if (openTransfer is not null || s.Streaming)
         {
             var menu=new ContextMenu();
-            DesktopHud.AddAction(menu,"文件传输","transfer",()=>openTransfer(window));
+            if (openTransfer is not null) DesktopHud.AddAction(menu,"文件传输","transfer",()=>openTransfer(window));
+            if (s.Streaming) AddAdminInputAction(s,menu,info,icon);
             var more=StatusButton("共享快捷菜单");
             more.Content="⋯";
             more.FontSize=18;
@@ -1123,6 +1127,7 @@ internal sealed partial class RemoteDesktop : IDisposable
             return;
         }
         session=null;
+        s.InputHelper?.Stop();
         s.TransferWidget?.Close();
         CloseAppPicker(s);
         foreach (var app in appWindows.Values)

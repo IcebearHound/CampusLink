@@ -24,6 +24,7 @@ internal static class StreamingDesktopProbe
     internal static async Task RunAsync(string? preview,CancellationToken token)
     {
         CheckKeyboardCapture();
+        await CheckAdminInputAsync(preview,token);
         CheckRecovery();
         Check(DesktopInputTarget.IsProcessElevated((uint)Environment.ProcessId)==!DesktopInputTarget.CanControl &&
             !DesktopInputTarget.IsProcessElevated(0),"Reading the Windows token must distinguish elevation from an unreadable process.");
@@ -229,6 +230,14 @@ internal static class StreamingDesktopProbe
                 "Local sends, invalid probes and stale session metrics must not keep silent streaming alive.");
 
             Guid hosting=await StartStream("Hosting");
+            DesktopProtocol.Send(wire,DesktopMessage.StreamAdminInput,hosting,[1]);
+            DesktopProtocol.Send(wire,DesktopMessage.StreamAdminInput,hosting,[..Guid.NewGuid().ToByteArray(),..new StreamSourceSize(1920,1080).Encode()]);
+            DesktopProtocol.Send(wire,DesktopMessage.Probe,hosting,new byte[8]);
+            await Read(DesktopMessage.ProbeReply,hosting);
+            var hostSession=typeof(RemoteDesktop).GetField("session",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(remote)!;
+            Check(hostSession.GetType().GetField("AdminInputAvailable")!.GetValue(hostSession) is true &&
+                hostSession.GetType().GetField("InputHelper")!.GetValue(hostSession) is null,
+                "A viewer capability or spoofed grant must never start an elevated helper.");
             clock.Advance(10);
             await Read(DesktopMessage.Pulse,hosting);
             DesktopProtocol.Send(wire,DesktopMessage.End,hosting);
@@ -276,6 +285,16 @@ internal static class StreamingDesktopProbe
                 throw new IOException("Stream ended instead of recovering.");
             }
             var desktopViewer=await NextViewer(null);
+            await Read(DesktopMessage.StreamAdminInput,recovering);
+            var grant=Guid.NewGuid();
+            DesktopProtocol.Send(wire,DesktopMessage.StreamAdminInput,recovering,[..grant.ToByteArray(),..new StreamSourceSize(1920,1080).Encode()]);
+            await Barrier();
+            Check(Elements<TextBlock>(desktopViewer).Any(t=>t.IsVisible && t.Text.Contains("管理员控制已开启")),
+                "The authenticated stream grant did not activate the input surface.");
+            DesktopProtocol.Send(wire,DesktopMessage.StreamAdminInput,recovering);
+            await Read(DesktopMessage.StreamAdminInput,recovering);
+            Check(RemoteDesktop.TryAdminInput(inbox.Current.AsSpan(DesktopProtocol.HeaderSize),grant,out var release) &&
+                release.Kind==DesktopInputKind.ReleaseAll,"Revoking the grant did not release held input on the right session.");
             // Replay a busy but still connected desktop past both the loss and dwell
             // thresholds. ABR can react, but a quality change must not close the window.
             while (!Elements<TextBlock>(desktopViewer).Any(text=>text.Text.StartsWith("串流不稳")))
@@ -418,6 +437,76 @@ internal static class StreamingDesktopProbe
         return ManagedDesktopProcess.Start(command);
     }
 
+    private static async Task CheckAdminInputAsync(string? preview,CancellationToken token)
+    {
+        var source=new StreamSourceSize(1920,1080);
+        Check(MoonlightViewer.MapInput(source,new(800,600),new(400,300),false,out var x,out var y) && x==32768 && y==32768 &&
+            !MoonlightViewer.MapInput(source,new(800,600),new(20,20),false,out _,out _) &&
+            MoonlightViewer.MapInput(source,new(800,600),new(801,20),true,out x,out y) && x==65535 && y==0,
+            "Administrator pointer mapping must ignore letterboxing and clamp captured drags.");
+        foreach (bool allow in new[]{false,true})
+        {
+            Guid channel=Guid.NewGuid();
+            using var server=StreamInputHelper.CreatePipe(channel);
+            using var client=StreamInputHelper.Client(channel);
+            await Task.WhenAll(server.WaitForConnectionAsync(token),client.ConnectAsync(token));
+            Check(StreamInputHelper.IsHost(client,Environment.ProcessId) && !StreamInputHelper.IsHost(client,0),
+                "The input helper must verify pipe ownership and the expected server PID.");
+            using var life=CancellationTokenSource.CreateLinkedTokenSource(token);
+            var helper=new StreamInputHelper();
+            bool started=false;
+            var exchange=helper.ExchangeAsync(server,"设备",()=>started=true,token,life.Token);
+            // Exercise the actual dialog in this unprivileged fixture only. No UAC,
+            // external process or SendInput call is involved.
+            async Task Choose()
+            {
+                while (Application.Current.Windows.OfType<PopupWindow>().All(w=>!w.IsVisible || w.Title!="允许控制管理员应用？"))
+                    await Task.Delay(10,token);
+                var dialog=Application.Current.Windows.OfType<PopupWindow>().Single(w=>w.Title=="允许控制管理员应用？");
+                try
+                {
+                    Check(Elements<TextBox>(dialog).Any(t=>t.Text.Contains("「设备」")) && !started && helper.Grant==Guid.Empty,
+                        "Missing peer identity or input before consent.");
+                    if (preview is not null && allow) SavePreview(dialog,Path.ChangeExtension(preview,"admin-confirm.png"));
+                    var button=Elements<Button>(dialog).Single(b=>Equals(b.Content,allow ? "仅本次允许" : "取消"));
+                    Check(button.IsDefault!=allow,"The elevated grant must never be the default.");
+                    button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                }
+                finally { if (dialog.IsVisible) dialog.Close(); }
+            }
+            var choose=Choose();
+            bool decision=await StreamInputHelper.ConfirmAsync(client,token);
+            await choose;
+            Check(decision==allow,"The consent result was lost when switching from the prompt to the input pipe.");
+            await client.WriteAsync(new byte[]{decision ? (byte)1 : (byte)0},token);
+            if (!allow)
+            {
+                await exchange;
+                Check(!started && helper.Grant==Guid.Empty,"Declining the prompt granted administrator input.");
+                continue;
+            }
+            while (!started) await Task.Delay(10,token);
+            var input=new DesktopInput(DesktopInputKind.KeyDown,Detail:65);
+            byte[] packet=[..helper.Grant.ToByteArray(),..input.Encode()];
+            Check(RemoteDesktop.TryAdminInput(packet,helper.Grant,out var parsed) && parsed==input &&
+                !RemoteDesktop.TryAdminInput(packet,Guid.NewGuid(),out _) &&
+                !RemoteDesktop.TryAdminInput(packet.AsSpan(1),helper.Grant,out _) &&
+                !RemoteDesktop.TryAdminInput(new byte[25],Guid.Empty,out _),"Stale or invalid admin input accepted.");
+            packet[16]=255;
+            Check(!RemoteDesktop.TryAdminInput(packet,helper.Grant,out _),"Wire data cannot supply a pipe heartbeat.");
+            helper.Post(parsed);
+            helper.Post(new DesktopInput(DesktopInputKind.ReleaseAll));
+            byte[] frames=new byte[18];
+            await client.ReadExactlyAsync(frames,token);
+            Check(DesktopInput.TryRead(frames.AsSpan(0,9),out var key) && key==input &&
+                DesktopInput.TryRead(frames.AsSpan(9),out var up) && up.Kind==DesktopInputKind.ReleaseAll,"Pipe lost key order.");
+            life.Cancel();
+            try { await exchange; } catch (OperationCanceledException) when (life.IsCancellationRequested) { }
+            Check(!server.IsConnected,"Cancellation left the input pipe connected.");
+        }
+        Console.WriteLine("PASS administrator input consent, channel binding, grant, ordered delivery and revocation");
+    }
+
     private static void CheckKeyboardCapture()
     {
         const string client="Moonlight.exe", endpoint="192.168.4.6:47989", capture="--capture-system-keys";
@@ -497,21 +586,34 @@ internal static class StreamingDesktopProbe
             viewer.SetDesktopState(paused:false,inputBlocked:true);
             Check(blocked.IsVisible && !blocked.IsHitTestVisible && !protectedDesktop.IsVisible && hud.More.IsVisible,
                 "The elevation notice must not cover the stream or depend on HUD metrics being visible.");
-            if (preview is not null)
-            {
-                viewer.UpdateLayout();
-                var image=new RenderTargetBitmap((int)Math.Ceiling(viewer.ActualWidth),(int)Math.Ceiling(viewer.ActualHeight),
-                    96,96,PixelFormats.Pbgra32);
-                image.Render(viewer);
-                var png=new PngBitmapEncoder();
-                png.Frames.Add(BitmapFrame.Create(image));
-                using var file=File.Create(Path.ChangeExtension(preview,"input-blocked.png"));
-                png.Save(file);
-            }
+            if (preview is not null) SavePreview(viewer,Path.ChangeExtension(preview,"input-blocked.png"));
             viewer.SetDesktopState(paused:true,inputBlocked:true);
             Check(!blocked.IsVisible && protectedDesktop.IsVisible,"The secure-desktop notice must take priority.");
             viewer.SetDesktopState(paused:false,inputBlocked:false);
             Check(!blocked.IsVisible && !protectedDesktop.IsVisible,"Returning to an unrestricted window must clear the notices.");
+            var admin=Elements<TextBlock>(viewer).Single(text=>text.Text.Contains("管理员控制已开启"));
+            var sent=new System.Collections.Generic.List<DesktopInput>();
+            viewer.SetAdminInput(new(1920,1080),sent.Add);
+            viewer.UpdateLayout();
+            Check(admin.IsVisible && !blocked.IsVisible && !sent.Any(),"Elevated mode needs visible status before any input.");
+            if (preview is not null) SavePreview(viewer,Path.ChangeExtension(preview,"admin-active.png"));
+            var surface=viewer.InputHitTest(new Point(viewer.ActualWidth/2,viewer.ActualHeight/2)) as Border;
+            Check(surface is { Focusable:true,IsVisible:true },"The overlay must take clicks away from Moonlight during administrator control.");
+            if (viewer.Activate() && surface!.Focus())
+            {
+                // Routed events stay inside the fixture and never touch the system input queue.
+                foreach (var keyEvent in new[]{System.Windows.Input.Keyboard.PreviewKeyDownEvent,System.Windows.Input.Keyboard.PreviewKeyUpEvent})
+                    surface.RaiseEvent(new System.Windows.Input.KeyEventArgs(System.Windows.Input.Keyboard.PrimaryDevice,
+                        PresentationSource.FromVisual(viewer)!,0,System.Windows.Input.Key.A) { RoutedEvent=keyEvent });
+                Check(sent.TakeLast(2).SequenceEqual(new[]{new DesktopInput(DesktopInputKind.KeyDown,Detail:65),
+                    new DesktopInput(DesktopInputKind.KeyUp,Detail:65)}),"Focused administrator surface did not forward the key pair.");
+            }
+            viewer.SetDesktopState(paused:true,inputBlocked:false);
+            Check(!admin.IsVisible && protectedDesktop.IsVisible && sent.Last().Kind==DesktopInputKind.ReleaseAll,
+                "The secure desktop must suppress elevated input and release keys.");
+            viewer.SetDesktopState(paused:false,inputBlocked:false);
+            viewer.SetAdminInput(null,null);
+            Check(!admin.IsVisible && !surface!.IsVisible && sent.Count>=2,"Ending elevated input must restore normal mouse handling.");
             var shortcuts=hud.Menu.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,"转发系统快捷键"));
             hud.More.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
@@ -838,6 +940,17 @@ internal static class StreamingDesktopProbe
 
     private static void Check(bool condition,string message)
     { if (!condition) throw new IOException(message); }
+
+    private static void SavePreview(Window window,string path)
+    {
+        window.UpdateLayout();
+        var image=new RenderTargetBitmap((int)Math.Ceiling(window.ActualWidth),(int)Math.Ceiling(window.ActualHeight),96,96,PixelFormats.Pbgra32);
+        image.Render(window);
+        var png=new PngBitmapEncoder();
+        png.Frames.Add(BitmapFrame.Create(image));
+        using var file=File.Create(path);
+        png.Save(file);
+    }
 
     private static System.Collections.Generic.IEnumerable<T> Elements<T>(DependencyObject root) where T:DependencyObject
     {
