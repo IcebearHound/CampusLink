@@ -34,12 +34,7 @@ internal sealed partial class BrowserWorkspace
         root.Children.Add(stopRecovery);
         root.Children.Add(knownList);
         LabelButton(stopRecovery,"停止重连","close");
-        stopRecovery.Click+=(_,_)=> {
-            foreach (var dial in groupDials.Values.Where(d=>!d.Incoming && !d.Offer.Automatic)) dial.Stop.Cancel();
-            CancelRecovery();
-            if (attempt is { SavedDevice:not null,KnownIncoming:false }) Stop();
-            KnownStatus("已停止重连。");
-        };
+        stopRecovery.Click+=(_,_)=>StopReconnecting();
         PaintKnownDevices();
         try { if (known.Devices.Count>0) StartKnownRelay(); }
         catch (IOException ex) { main.ToastMessage(ex.Message); }
@@ -430,6 +425,36 @@ internal sealed partial class BrowserWorkspace
             current.Canceled=true;
             current.Lifetime.Cancel();
         }
+    }
+
+    private void StopReconnecting()
+    {
+        // An explicit stop must survive the next scheduler tick, just like
+        // disconnecting a live peer. Only pause the requests being stopped.
+        var targets=new Dictionary<string,Room>(recoveries);
+        foreach (var (id,dial) in groupDials.ToArray())
+        {
+            if (dial.Incoming || dial.Offer.Automatic) continue;
+            targets[id]=dial.Group;
+            dial.Stop.Cancel();
+        }
+        if (attempt is { SavedDevice:{ } device,KnownIncoming:false } current)
+        {
+            if (current.Target is { } group) targets[device.Mailbox]=group;
+            Stop();
+        }
+        CancelRecovery();
+        bool changed=false;
+        foreach (var (id,group) in targets)
+        {
+            if (!rooms.Contains(group) || LiveSaved(id) is not null) continue;
+            int index=group.Pairings.FindIndex(p=>p.Mailbox==id && !p.Paused);
+            if (index<0) continue;
+            group.Pairings[index]=group.Pairings[index] with { Paused=true };
+            changed=true;
+        }
+        if (changed) StoreGroups();
+        KnownStatus("已停止重连。");
     }
 
     private bool CanReconnect(string id) => attempt?.SavedDevice?.Mailbox!=id &&

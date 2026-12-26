@@ -190,6 +190,7 @@ internal static class KnownReconnectProbe
             foreach (var peer in peers) peer.Dispose();
             foreach (var window in windows) window.Hide();
         }
+        await StopRetryAsync(new Profile(Path.Combine(root.FullName,"stop")),stores[1],ids[1],address,offline,token);
 
         async Task Connected(string scenario,object?[]? stale=null)
         {
@@ -199,6 +200,48 @@ internal static class KnownReconnectProbe
                 deadline.Token,scenario);
             Console.WriteLine($"PASS {scenario}: {watch.ElapsedMilliseconds} ms");
         }
+    }
+
+    private static async Task StopRetryAsync(Profile local,KnownDevicesStore remote,KnownDevice target,
+        string address,Uri offline,CancellationToken token)
+    {
+        using var sink=new KnownDirectSignal(0);
+        using var limit=CancellationTokenSource.CreateLinkedTokenSource(token);
+        limit.CancelAfter(TimeSpan.FromSeconds(15));
+        var store=new KnownDevicesStore(local.Root);
+        var caller=store.Advertise("测试电脑");
+        store.Remember(target with { Direct=new([address],sink.Port),Networks=[] });
+        local.Settings.WorkbenchGroups=[new(Guid.NewGuid(),"测试",[new(target.Name,DateTimeOffset.Now,target.Mailbox)],Trusted:true)];
+        local.Settings.FirstRunGuideCompleted=true;
+        local.Settings.ShowWorkspaceInThisPc=false;
+        local.Settings.AutoCheckUpdates=false;
+        local.Save();
+        var automatic=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var manual=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var listen=sink.ListenAsync(packet=>
+        {
+            if (remote.Open(caller,packet.Envelope) is { Kind:"offer" } offer)
+                (offer.Automatic ? automatic : manual).TrySetResult();
+        },limit.Token);
+        var window=new MainWindow(new RelayState(local),offline) {ShowActivated=false,ShowInTaskbar=false};
+        var browser=Field<BrowserWorkspace>(window,"browser");
+        try
+        {
+            window.Show();
+            SwitchToDevices(window);
+            await automatic.Task.WaitAsync(limit.Token);
+            var request=browser.OpenQuickDevice(target.Mailbox);
+            await manual.Task.WaitAsync(limit.Token);
+            var stop=Field<Button>(browser,"stopRecovery");
+            if (!stop.IsVisible || !stop.IsEnabled) throw new IOException("Missing stop action.");
+            stop.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await request.WaitAsync(limit.Token);
+            await Task.Delay(1200,limit.Token);
+            if (browser.ReconnectingDevice || window.SavedGroups.Single().Pairings is not [{Paused:true}])
+                throw new IOException("Automatic scheduling restarted an explicitly stopped request.");
+            Console.WriteLine("PASS manual request supersedes a silent probe and stop pauses automatic retries");
+        }
+        finally { browser.Dispose(); window.Hide(); limit.Cancel(); await listen; }
     }
 
     private static async Task ExerciseGroupRelayAsync(Uri loopback,CancellationToken token)
