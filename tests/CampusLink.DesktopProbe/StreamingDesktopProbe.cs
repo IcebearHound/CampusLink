@@ -393,12 +393,19 @@ internal static class StreamingDesktopProbe
             while (third.GameMouse) await Task.Delay(20,token);
             await Task.Delay(1100,token);
             Check(commands.Count==4 && !third.StreamClosed,"Native mouse toggle must update the HUD without a restart.");
-            Check(third.RequestStreamClose(),"Close the native viewer");
-            await loop.WaitAsync(token);
+            // Send the same system command as the native caption X, not a HUD stop.
+            var closing=(ManagedDesktopProcess)sessionType.GetField("StreamProcess")!.GetValue(active)!;
+            Check(PostMessage(Find(closing.Process.Id),0x0112,0xf060,0),"Close the native viewer");
+            recovery.Active();
+            recovery.Inactive();
+            clock.Advance(1);
+            recovery.Inactive();
+            Check(recovery.Disconnected,"Expected host inactivity while Moonlight cleans up.");
+            await loop.WaitAsync(TimeSpan.FromSeconds(5),token);
             await Read(DesktopMessage.End,recovering);
             Check(commands.Count==4 && !remote.SessionActive && clipboardTransitions.SequenceEqual(new[]{true,false}),
                 "An intentional native close must stop once, without reconnecting.");
-            Console.WriteLine("PASS relative mouse, native toggle, video loss and crash, same-session reconnect, paused/active clipboard and normal close");
+            Console.WriteLine("PASS relative mouse, native toggle, video loss and crash, same-session reconnect, paused/active clipboard and caption close during video loss");
 
             // Failed first launch, not a mid-stream loss. A missing profile should
             // produce actionable guidance on the viewer, not an administrator action.
@@ -438,6 +445,21 @@ internal static class StreamingDesktopProbe
             !Inactive("""{"sessions":[{"active":true,"control_only":false,"measured_bitrate_kbps":0}]}"""),
             "Missing counters or malformed data must not be interpreted as a disconnected client.");
         var clock=new Program.DesktopTestClock();
+        const string quit="00:00:04 - SDL Info (0): Quit event received";
+        const string interrupted="00:00:03 - SDL Warn (0): Connection interrupted (error -1); attempting to reconnect";
+        var failure=new MoonlightExit(clock);
+        failure.Observe("00:00:03 - SDL Error (0): Connection terminated: -1",false);
+        failure.Observe(quit,false);
+        Check(!failure.LocalQuit,"Transport termination also emits SDL_QUIT.");
+        var timeout=new MoonlightExit(clock);
+        timeout.Observe(interrupted,false);
+        clock.Advance(60);
+        timeout.Observe(quit,false);
+        Check(!timeout.LocalQuit,"Exhausting native reconnects must not suppress recovery.");
+        var cancelled=new MoonlightExit(clock);
+        cancelled.Observe(interrupted,false);
+        cancelled.Observe(quit,false);
+        Check(cancelled.LocalQuit,"Closing during native reconnect must end the session.");
         var recovery=new StreamRecovery(clock);
         recovery.Active();
         clock.Advance(90);
@@ -908,6 +930,7 @@ internal static class StreamingDesktopProbe
     [DllImport("user32.dll")] private static extern bool IsZoomed(nint hwnd);
     [DllImport("user32.dll")] private static extern bool ShowWindow(nint hwnd,int command);
     [DllImport("user32.dll",EntryPoint="GetWindowLongW")] private static extern int GetWindowLong(nint hwnd,int index);
+    [DllImport("user32.dll",EntryPoint="PostMessageW")] private static extern bool PostMessage(nint hwnd,uint message,nint wParam,nint lParam);
     [DllImport("user32.dll")] private static extern bool SetWindowPos(nint hwnd,nint after,int x,int y,int width,int height,uint flags);
 
     private static async Task CheckLockedHostAsync(Window main,DesktopTrustedDevices grants,string root,string? preview,CancellationToken token)

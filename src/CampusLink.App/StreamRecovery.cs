@@ -1,5 +1,32 @@
 namespace CampusLink.App;
 
+// One V+ process. Only the stderr reader updates this state; the UI must see
+// the quit before considering host inactivity, even while SDL is cleaning up.
+internal sealed class MoonlightExit(TimeProvider clock)
+{
+    private long? interrupted;
+    private bool terminated;
+    private volatile bool localQuit;
+    internal bool LocalQuit => localQuit;
+
+    internal void Observe(string line,bool videoStarted)
+    {
+        if (videoStarted)
+            interrupted=null;
+        else if (line.Contains(" - SDL Warn (0): Connection interrupted (error ",StringComparison.Ordinal))
+            interrupted=clock.GetTimestamp();
+        else if (line.Contains(" - SDL Error (0): Connection terminated: ",StringComparison.Ordinal))
+            terminated=true;
+        else if (line.EndsWith(" - SDL Info (0): Quit event received",StringComparison.Ordinal))
+        {
+            // V+ 6.5.11 also emits SDL_QUIT on failure. Its own reconnect loop
+            // only quits before its 60 s deadline when cancelled locally.
+            if (!terminated && (interrupted is not { } start || clock.GetElapsedTime(start)<TimeSpan.FromSeconds(60)))
+                localQuit=true;
+        }
+    }
+}
+
 // Scoped to one approved desktop, not one Moonlight process. Only positive host
 // evidence counts: missing telemetry, zero FPS and an idle desktop are all normal.
 internal sealed class StreamRecovery(TimeProvider clock)

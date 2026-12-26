@@ -472,11 +472,13 @@ internal sealed partial class RemoteDesktop
             recovery.Started();
             s.StreamVideo=null;
             bool streamPoor=false;
+            var moonlightExit=new MoonlightExit(clock);
             s.StreamProcess=process;
             process.Process.ErrorDataReceived+=(_,e)=>
             {
                 if (e.Data is not { } line) return;
                 var video=MoonlightViewer.VideoDescription(line);
+                moonlightExit.Observe(line,video is not null);
                 var poor=MoonlightQualityPolicy.PoorConnection(line);
                 // V+ handles Ctrl+Alt+Shift+M itself. Follow its confirmed mode switch, not
                 // Ctrl+Alt+Shift+Z (temporary release), without restarting a live stream.
@@ -516,6 +518,8 @@ internal sealed partial class RemoteDesktop
             }
             if (stream==0)
             {
+                if (process.Process.HasExited) await process.Process.WaitForExitAsync(token);
+                if (moonlightExit.LocalQuit) { End(s); return; }
                 if (viewState is null) throw new IOException(StreamStartError(s,
                     "Moonlight 未能打开串流画面。请检查被控端的显示器、网络和「远程访问 → 串流防火墙」。"));
                 s.StreamProcess=null;
@@ -553,9 +557,9 @@ internal sealed partial class RemoteDesktop
             while (await Task.WhenAny(exit,timer.WaitForNextTickAsync(token).AsTask())!=exit)
             {
                 token.ThrowIfCancellationRequested();
-                if (viewer.StreamClosed)
+                if (moonlightExit.LocalQuit || viewer.StreamClosed)
                 {
-                    // Let the native caption close finish. A zero exit is a user stop.
+                    // Allow native cleanup to finish without scheduling a new stream.
                     await Task.WhenAny(exit,Task.Delay(2500,token));
                     break;
                 }
@@ -589,8 +593,9 @@ internal sealed partial class RemoteDesktop
             gameMouse=viewer.GameMouse;
             if (restartFailure is null && !retry.HasValue)
             {
-                bool normalClose=exit.IsCompleted ? process.Process.ExitCode==0 : !recovery.Disconnected;
-                if (normalClose)
+                // A caption close can outlive the window or return a nonzero code.
+                // CampusLink-initiated closes already have a retry or restart above.
+                if (moonlightExit.LocalQuit || (exit.IsCompleted ? process.Process.ExitCode==0 : !recovery.Disconnected))
                 {
                     End(s);
                     return;

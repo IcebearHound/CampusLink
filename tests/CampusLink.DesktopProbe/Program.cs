@@ -40,8 +40,15 @@ internal static partial class Program
                     Console.Error.WriteLine("00:00:01 - SDL Info (0): Detected mouse capture toggle combo");
                     Console.Error.WriteLine("00:00:02 - SDL Info (0): Detected mouse mode toggle combo");
                 };
+            window.FormClosing+=(_,_) =>
+            {
+                Console.Error.WriteLine("00:00:04 - SDL Info (0): Quit event received");
+                // V+ begins cleanup before destroying its window. The host can
+                // report no video while this window is still alive.
+                if (args[0]=="--managed-stream-mouse-toggle") Thread.Sleep(1600);
+            };
             System.Windows.Forms.Application.Run(window);
-            return 0;
+            return args[0]=="--managed-stream-mouse-toggle" ? 1 : 0;
         }
         if (args is ["--send-activation", var pipe]) return DesktopActivation.RequestAsync(pipe).GetAwaiter().GetResult() ? 0 : 1;
         if (args is ["--send-activation", var devicePipe, var mailbox])
