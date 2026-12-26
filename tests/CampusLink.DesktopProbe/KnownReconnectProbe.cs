@@ -25,7 +25,8 @@ internal static class KnownReconnectProbe
             try
             {
                 using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(100));
-                if (scenario=="--group-relay") await ExerciseGroupRelayAsync(service,timeout.Token);
+                if (scenario=="--saved-link") await ExerciseSavedLinkAsync(preview,timeout.Token);
+                else if (scenario=="--group-relay") await ExerciseGroupRelayAsync(service,timeout.Token);
                 else if (scenario=="--known-signal-guidance") await ExerciseSignalGuidanceAsync(service,preview,timeout.Token);
                 else await ExerciseAsync(service,preview,scenario,timeout.Token);
                 Shutdown(0);
@@ -42,6 +43,104 @@ internal static class KnownReconnectProbe
         foreach (string resource in new[] { "Palettes/Light.xaml","Theme.xaml" })
             app.Resources.MergedDictionaries.Add(new ResourceDictionary {Source=new($"pack://application:,,,/CampusLink;component/{resource}")});
         return app.Run();
+    }
+
+    private static async Task ExerciseSavedLinkAsync(string? preview,CancellationToken token)
+    {
+        var root=Directory.CreateTempSubdirectory("campuslink-saved-link-");
+        string address=NetworkInterface.GetAllNetworkInterfaces().Where(n=>n.OperationalStatus==OperationalStatus.Up)
+            .SelectMany(n=>n.GetIPProperties().UnicastAddresses).Select(n=>n.Address).First(KnownDirectRoute.Usable).ToString();
+        using var a=new KnownDirectSignal(0);
+        using var b=new KnownDirectSignal(0);
+        var profiles=new[] {"电脑甲","电脑乙"}.Select(name=>new Profile(Path.Combine(root.FullName,name))).ToArray();
+        var stores=profiles.Select(p=>new KnownDevicesStore(p.Root)).ToArray();
+        int[] ports=[a.Port,b.Port];
+        var ids=stores.Select((s,i)=>
+        {
+            s.SaveDirectPort(ports[i]);
+            return s.Advertise(Path.GetFileName(profiles[i].Root),new([address],ports[i])) with { Networks=[] };
+        }).ToArray();
+        a.Dispose(); b.Dispose();
+        for (int i=0;i<2;i++)
+        {
+            var other=ids[1-i];
+            stores[i].Remember(other);
+            var settings=profiles[i].Settings;
+            settings.WorkbenchGroups=[new(Guid.NewGuid(),"测试",[new(other.Name,DateTimeOffset.Now,other.Mailbox)],Trusted:true)];
+            settings.FirstRunGuideCompleted=true;
+            settings.ShowWorkspaceInThisPc=false;
+            settings.AutoCheckUpdates=false;
+            profiles[i].Save();
+        }
+        var offline=new Uri("http://127.0.0.1:1/");
+        var windows=profiles.Select(p=>new MainWindow(new RelayState(p),offline) { ShowActivated=false,ShowInTaskbar=false }).ToArray();
+        var peers=windows.Select(w=>Field<BrowserWorkspace>(w,"browser")).ToArray();
+        var watch=Stopwatch.StartNew();
+        try
+        {
+            await Connected("two saved devices, no pairing service");
+            await Until(()=>peers.All(p=>Field<KnownDevicesStore>(p,"known").Devices.Single().Device.Direct is { } route &&
+                route.Addresses.Contains(address)),token,"addresses refreshed");
+            await Task.Delay(250,token);
+            var original=peers.Select(p=>p.FileConnection).ToArray();
+            var engines=peers.Select(ConnectedEngine).ToArray();
+            watch.Restart();
+            foreach (var engine in engines) engine.Disconnect();
+            await Connected("unexpected loss with mutual trust",original);
+            await Task.Delay(200,token);
+
+            // The ordinary crossed-offer winner now has a stale route. Only the
+            // other side's socket works; choosing by mailbox alone can loop forever.
+            using var obsolete=new KnownDirectSignal(0);
+            using var listen=CancellationTokenSource.CreateLinkedTokenSource(token);
+            var listening=obsolete.ListenAsync(_=>{},listen.Token);
+            int winner=string.CompareOrdinal(ids[0].Mailbox,ids[1].Mailbox)<0 ? 0 : 1;
+            Field<KnownDevicesStore>(peers[winner],"known").Remember(ids[1-winner] with { Direct=new([address],obsolete.Port) });
+            var before=peers.Select(p=>p.FileConnection).ToArray();
+            var live=peers.Select(ConnectedEngine).ToArray();
+            watch.Restart();
+            foreach (var engine in live) engine.Disconnect();
+            await Connected("crossed recovery with only the losing direction reachable",before);
+            listen.Cancel();
+            await listening;
+            await Task.Delay(200,token);
+            peers[0].Stop();
+            await Until(()=>windows.All(w=>!w.DeviceConnected && w.SavedGroups.Single().Pairings is [{Paused:true}]),
+                token,"intentional disconnect paused both peers");
+
+            // The initiator moved networks. Only the receiver's address is still usable.
+            // The TCP connection carrying the invitation is the only possible return path.
+            Field<KnownDevicesStore>(peers[1],"known").Remember(ids[0] with { Direct=null });
+            watch.Restart();
+            var manual=peers[0].OpenQuickDevice(ids[1].Mailbox);
+            var prompt=await Dialog(windows[1],"允许连接",token);
+            if (preview is not null)
+            {
+                windows[0].Show();
+                SwitchToDevices(windows[0]);
+                await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                Capture(windows[0],preview);
+            }
+            Click(prompt,"允许连接");
+            await Connected("manual reconnect with no reverse route");
+            await manual.WaitAsync(token);
+            if (windows.Any(w=>w.HasMultipleRecipients || w.Requests.Count!=0))
+                throw new IOException("Expected one connection with no repeated prompts.");
+        }
+        finally
+        {
+            foreach (var peer in peers) peer.Dispose();
+            foreach (var window in windows) window.Hide();
+        }
+
+        async Task Connected(string scenario,object?[]? stale=null)
+        {
+            using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token);
+            deadline.CancelAfter(TimeSpan.FromSeconds(12));
+            await Until(()=>peers.All(p=>p.FileConnection is { } file && stale?.Contains(file)!=true && p.DesktopAvailable),
+                deadline.Token,scenario);
+            Console.WriteLine($"PASS {scenario}: {watch.ElapsedMilliseconds} ms");
+        }
     }
 
     private static async Task ExerciseGroupRelayAsync(Uri loopback,CancellationToken token)

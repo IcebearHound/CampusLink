@@ -8,7 +8,8 @@ using System.Text.Json;
 namespace CampusLink.Core;
 
 public sealed record DeviceNetwork(string Address,string Mac);
-public sealed record KnownDevice(string Name,string Computer,string Mailbox,string PublicKey,int RdpPort,DeviceNetwork[] Networks,bool ReconnectReceipt=false,KnownDirectRoute? Direct=null,bool ParallelReconnect=false)
+public sealed record KnownDevice(string Name,string Computer,string Mailbox,string PublicKey,int RdpPort,DeviceNetwork[] Networks,
+    bool ReconnectReceipt=false,KnownDirectRoute? Direct=null,bool ParallelReconnect=false,bool TrickleReconnect=false)
 {
     public bool IsValid() => Name is {Length:>0 and <=48} && Name==BrowserInvitation.NameFor(Name) &&
         Computer is {Length:<=253} && (Computer.Length==0 || string.Equals(Computer,NormalizeComputer(Computer),StringComparison.OrdinalIgnoreCase)) &&
@@ -52,12 +53,15 @@ public sealed record KnownRoutePacket(Guid PacketId,string To,KnownEnvelope Enve
 }
 
 public sealed record KnownSignal(Guid Id,string Kind,long Expires,string? Sdp=null,bool Automatic=false,bool Receipt=false,
-    bool GroupRoute=false,bool FastLocal=false)
+    bool GroupRoute=false,bool FastLocal=false,bool ReplyOnSocket=false,bool Trickle=false,string[]? Candidates=null)
 {
     public bool IsValid(long now) =>
         Id!=Guid.Empty && Expires>=now && Expires<=now+120_000 &&
-        (Kind is "offer" or "answer" ? Sdp is not null && WebInvitationLink.IsDataDescription(Sdp) :
-            Kind is "deny" or "busy" or "cancel" or "received" && Sdp is null);
+        (Kind=="ice" ? Trickle && Sdp is null && Candidates is { Length:>0 and <=32 } &&
+            Candidates.All(c=>c is { Length:<=1024 } && c.StartsWith("candidate:",StringComparison.Ordinal) &&
+                !c.Any(char.IsControl)) :
+            Candidates is null && (Kind is "offer" or "answer" ? WebInvitationLink.IsDataDescription(Sdp) :
+                Kind is "deny" or "busy" or "cancel" or "received" && Sdp is null));
 }
 public sealed record KnownEnvelope(string From,string Sealed);
 

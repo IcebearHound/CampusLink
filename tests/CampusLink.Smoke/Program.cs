@@ -69,6 +69,7 @@ try
     await NetworkSmoke.TestRepairAsync();
     if (OperatingSystem.IsWindows())
     {
+        await KnownDeviceSmoke.LateCandidatesAsync(sandbox,ct);
         await BrowserSmoke.RunNativeAsync(sandbox,ct);
         await DesktopSmoke.NativeAsync(sandbox,ct);
         await DesktopSmoke.RecoveryAsync(sandbox,ct);

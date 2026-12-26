@@ -56,7 +56,8 @@ internal sealed class KnownDevicesStore(string root)
     {
         using var key=Key();
         return new(BrowserInvitation.NameFor(name),KnownDevice.NormalizeComputer(Environment.MachineName),Mailbox,
-            Convert.ToBase64String(key.ExportSubjectPublicKeyInfo()),RdpPort(),ReadNetworks(),ReconnectReceipt:true,Direct:direct,ParallelReconnect:true);
+            Convert.ToBase64String(key.ExportSubjectPublicKeyInfo()),RdpPort(),ReadNetworks(),ReconnectReceipt:true,
+            Direct:direct,ParallelReconnect:true,TrickleReconnect:true);
     }
 
     private static DeviceNetwork[] ReadNetworks()

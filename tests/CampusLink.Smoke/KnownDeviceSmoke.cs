@@ -27,6 +27,16 @@ internal static class KnownDeviceSmoke
         if (KnownDeviceCrypto.Open(a,second,first.Mailbox,new(second.Mailbox,sealedReceipt),now)!=receipt ||
             (receipt with {Sdp=Fixture}).IsValid(now))
             throw new IOException("A reconnect receipt must be authenticated and distinct from a WebRTC answer.");
+        string line="candidate:1 1 UDP 123 192.0.2.1 41234 typ host";
+        var late=receipt with { Kind="ice",Trickle=true,Candidates=[line] };
+        var encrypted=KnownDeviceCrypto.Seal(b,first,second.Mailbox,late);
+        if (KnownDeviceCrypto.Open(a,second,first.Mailbox,new(second.Mailbox,encrypted),now) is not
+            { Kind:"ice",Candidates:[var candidate] } || candidate!=line ||
+            (late with {Trickle=false}).IsValid(now) || (late with {Sdp=Fixture}).IsValid(now) ||
+            (late with {Candidates=[line+"\r\na=other"]}).IsValid(now) ||
+            (late with {Candidates=Enumerable.Repeat(line,33).ToArray()}).IsValid(now) ||
+            (late with {Kind="answer",Sdp=Fixture}).IsValid(now))
+            throw new IOException("Supplemental candidates must be authenticated and separate from the original SDP.");
         byte[] tampered=Convert.FromBase64String(sealedOffer);
         tampered[^1]^=1;
         if (KnownDeviceCrypto.Open(b,first,second.Mailbox,envelope with {Sealed=Convert.ToBase64String(tampered)},now) is not null)
@@ -39,6 +49,32 @@ internal static class KnownDeviceSmoke
             !(first with {Computer=""}).IsValid() || KnownDevice.NormalizeComputer("host /admin")!="")
             throw new IOException("Optional RDP hostname incorrectly changes the known device identity.");
         Console.WriteLine("PASS encrypted historical-device signaling, Unicode hostnames and local wake eligibility");
+    }
+
+    internal static async Task LateCandidatesAsync(string root,CancellationToken token)
+    {
+        using var left=new BrowserRtc(true,useStun:false,desktopEnabled:true);
+        using var right=new BrowserRtc(false,useStun:false,desktopEnabled:true);
+        using var a=new BrowserTransfers(root,rememberDevices:true);
+        using var b=new BrowserTransfers(root,rememberDevices:true);
+        // Hold back all actual addresses to make the second batch necessary, even on loopback.
+        static string WithoutRoutes(string sdp)=>string.Join("\r\n",sdp.Split("\r\n")
+            .Where(line=>!line.StartsWith("a=candidate:",StringComparison.Ordinal) && line!="a=end-of-candidates"));
+        var offer=WithoutRoutes(await left.LocalDescriptionAsync(true,token,early:true));
+        right.RemoteDescription(offer,true);
+        var answer=WithoutRoutes(await right.LocalDescriptionAsync(false,token,early:true));
+        left.RemoteDescription(answer,false);
+        var forRight=await left.AdditionalCandidatesAsync(offer,token);
+        var forLeft=await right.AdditionalCandidatesAsync(answer,token);
+        if (forRight.Length==0 || forLeft.Length==0 ||
+            (await left.AdditionalCandidatesAsync(offer+string.Concat(forRight.Select(c=>"a="+c+"\r\n")),token)).Length!=0)
+            throw new IOException("Expected each missing route exactly once.");
+        right.AddRemoteCandidates(forRight);
+        left.AddRemoteCandidates(forLeft);
+        await Task.WhenAll(a.AttachAsync(left,token),b.AttachAsync(right,token)).WaitAsync(TimeSpan.FromSeconds(8),token);
+        if (a.Peer is null || b.Peer is null || a.Desktop?.SupportsTrust!=true || b.Desktop?.SupportsTrust!=true)
+            throw new IOException("Candidate updates did not establish the original authenticated desktop and file link.");
+        Console.WriteLine("PASS delayed ICE routes connect the original WebRTC peers with desktop trust intact");
     }
 
     internal static async Task RelayAsync(Uri origin,string root,CancellationToken outer)

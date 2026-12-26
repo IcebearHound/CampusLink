@@ -412,22 +412,24 @@ internal sealed partial class BrowserWorkspace
         using var run=CancellationTokenSource.CreateLinkedTokenSource(knownLifetime.Token);
         recovery=run;
         recoveryMailbox=mailbox;
-        int delay=2;
+        int delay=0;
         try
         {
             while (!closed && rooms.Contains(group) && LiveSaved(mailbox) is null)
             {
                 if (knownNotice.Text.Length==0) Status("直连已中断，正在自动重连…");
                 Refresh();
-                await Task.Delay(TimeSpan.FromSeconds(delay),run.Token);
+                // The peer already granted recovery. Retry a lost link immediately;
+                // only back off after a failed attempt, never before the first one.
+                if (delay>0) await Task.Delay(TimeSpan.FromSeconds(delay),run.Token);
                 if (!rooms.Contains(group) || LiveSaved(mailbox) is not null || known.Find(mailbox) is not { } saved ||
                     !group.Pairings.Any(p=>p.Mailbox==mailbox && !p.Paused)) break;
                 if (!groupDials.ContainsKey(mailbox) && !KnownBusy)
                 {
-                    var result=await DialGroup(group,saved,automatic:true,run.Token);
+                    var result=await DialGroup(group,saved,automatic:true,run.Token,first:delay==0);
                     if (result is DialResult.Connected or DialResult.Declined || run.IsCancellationRequested) break;
                 }
-                delay=Math.Min(20,delay*2);
+                delay=Math.Clamp(delay*2,2,20);
             }
         }
         catch (OperationCanceledException) { }
@@ -473,6 +475,8 @@ internal sealed partial class BrowserWorkspace
             {
                 if (result==DialResult.Connected) KnownStatus($"已与「{selected.Device.Name}」恢复直连。");
                 else if (result==DialResult.Declined) KnownStatus("对方未允许此次重连。");
+                else if (result==DialResult.Busy) KnownStatus("对方正在处理其他连接，请稍后重试。");
+                else if (result==DialResult.DirectFailed) KnownStatus("已联系到对方，但未能建立加密直连。请检查两台电脑间的网络。");
                 else if (!closed) KnownStatus("已停止本次重连。");
                 return;
             }

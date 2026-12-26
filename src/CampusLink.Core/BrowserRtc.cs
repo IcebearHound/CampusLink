@@ -17,6 +17,8 @@ public sealed partial class BrowserRtc : IWorkspaceTransport
         new BoundedChannelOptions(128) { SingleReader = true });
     private readonly TaskCompletionSource ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource gathered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource firstCandidate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly Native.Candidate candidate;
     private readonly CancellationTokenSource closed = new();
     private readonly Native.State state, gathering, dataChannel;
     private readonly Native.Signal opened, ended;
@@ -35,7 +37,8 @@ public sealed partial class BrowserRtc : IWorkspaceTransport
             {LocalVideo=desktopVideo,LocalScroll=desktopScroll,LocalStreaming=desktopStreaming};
         Closed=closed.Token;
         state=(_,value,_) => { if(value is 3 or 4 or 5) SignalClose(); };
-        gathering=(_,value,_) => { if(value==2) gathered.TrySetResult(); };
+        gathering=(_,value,_) => { if(value==2) { gathered.TrySetResult(); firstCandidate.TrySetResult(); } };
+        candidate=(_,_,_,_) => firstCandidate.TrySetResult();
         dataChannel=(_,id,_) => Attach(id);
         opened=(_,_) => ready.TrySetResult();
         ended=(_,_) => SignalClose();
@@ -95,19 +98,58 @@ public sealed partial class BrowserRtc : IWorkspaceTransport
             !inbox.Writer.TryWrite((null,new ReadOnlySpan<byte>((void*)payload,size).ToArray()))) SignalClose();
     }
 
-    public async Task<string> LocalDescriptionAsync(bool offer,CancellationToken token)
+    public Task<string> LocalDescriptionAsync(bool offer,CancellationToken token) =>
+        LocalDescriptionAsync(offer,token,early:false);
+
+    // Only saved peers that negotiate a second, authenticated candidate batch may
+    // start with interface addresses. One-shot invitations still need the full SDP.
+    internal async Task<string> LocalDescriptionAsync(bool offer,CancellationToken token,bool early)
     {
+        token.ThrowIfCancellationRequested();
+        if (early) Required(Native.rtcSetLocalCandidateCallback(connection,candidate));
         Required(Native.rtcSetLocalDescription(connection,offer ? "offer" : "answer"));
-        try { await gathered.Task.WaitAsync(TimeSpan.FromSeconds(5),token).ConfigureAwait(false); }
+        try { await (early ? firstCandidate : gathered).Task.WaitAsync(TimeSpan.FromSeconds(5),token).ConfigureAwait(false); }
         catch(TimeoutException) { /* An interface candidate may already have been gathered. */ }
         token.ThrowIfCancellationRequested();
+        var sdp=ReadLocalDescription();
+        if (Desktop is { } desktop) desktop.LocalFingerprint=DesktopTrustProof.Fingerprint(sdp);
+        return sdp;
+    }
+
+    private string ReadLocalDescription()
+    {
         var buffer=new byte[12001];
         if(Native.rtcGetLocalDescription(connection,buffer,buffer.Length)<0) throw new IOException("无法读取 WebRTC 邀请。");
         var sdp=Read(buffer);
         if(!WebInvitationLink.IsDataDescription(sdp) || !sdp.Contains("a=candidate:",StringComparison.Ordinal))
             throw new IOException("未找到可用的 WebRTC 网络地址。请检查网络后再试。");
-        if (Desktop is { } desktop) desktop.LocalFingerprint=DesktopTrustProof.Fingerprint(sdp);
         return sdp;
+    }
+
+    internal async Task<string[]> AdditionalCandidatesAsync(string initial,CancellationToken token)
+    {
+        try { await gathered.Task.WaitAsync(TimeSpan.FromSeconds(5),token).ConfigureAwait(false); }
+        catch (TimeoutException) { }
+        // A winning link cancels signaling but keeps the RTC. A losing one may already be disposed.
+        lock (sync)
+        {
+            token.ThrowIfCancellationRequested();
+            if (disposed!=0 || ready.Task.IsCompleted || Closed.IsCancellationRequested) return [];
+            return Candidates(ReadLocalDescription()).Except(Candidates(initial),StringComparer.Ordinal).Take(32).ToArray();
+        }
+        static IEnumerable<string> Candidates(string sdp) => sdp.Split('\n',StringSplitOptions.TrimEntries)
+            .Where(line=>line.StartsWith("a=candidate:",StringComparison.Ordinal)).Select(line=>line[2..]);
+    }
+
+    internal void AddRemoteCandidates(string[] candidates)
+    {
+        // There is only one data m-line. Never replace the negotiated SDP or its trust fingerprint.
+        lock (sync)
+        {
+            if (disposed!=0 || ready.Task.IsCompleted || Closed.IsCancellationRequested) return;
+            foreach (var line in candidates)
+                Native.rtcAddRemoteCandidate(connection,line,IntPtr.Zero);
+        }
     }
 
     public void RemoteDescription(string sdp,bool offer)
@@ -209,12 +251,16 @@ public sealed partial class BrowserRtc : IWorkspaceTransport
             public byte DisableFingerprintVerification;
         }
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate void State(int id,int value,IntPtr user);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate void Candidate(int id,IntPtr candidate,IntPtr mid,IntPtr user);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate void Signal(int id,IntPtr user);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate void Error(int id,IntPtr error,IntPtr user);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate void Message(int id,IntPtr message,int size,IntPtr user);
         [DllImport(Dll,CallingConvention=CallingConvention.Cdecl)] internal static extern int rtcCreatePeerConnection(ref Configuration config);
         [DllImport(Dll,CallingConvention=CallingConvention.Cdecl)] internal static extern int rtcDeletePeerConnection(int pc);
         [DllImport(Dll,CallingConvention=CallingConvention.Cdecl)] internal static extern int rtcSetGatheringStateChangeCallback(int pc,State cb);
+        [DllImport(Dll,CallingConvention=CallingConvention.Cdecl)] internal static extern int rtcSetLocalCandidateCallback(int pc,Candidate cb);
+        [DllImport(Dll,CallingConvention=CallingConvention.Cdecl)] internal static extern int rtcAddRemoteCandidate(int pc,
+            [MarshalAs(UnmanagedType.LPUTF8Str)]string candidate,IntPtr mid);
         [DllImport(Dll,CallingConvention=CallingConvention.Cdecl)] internal static extern int rtcSetStateChangeCallback(int pc,State cb);
         [DllImport(Dll,CallingConvention=CallingConvention.Cdecl)] internal static extern int rtcSetDataChannelCallback(int pc,State cb);
         [DllImport(Dll,CallingConvention=CallingConvention.Cdecl)] internal static extern int rtcCreateDataChannel(int pc,[MarshalAs(UnmanagedType.LPUTF8Str)]string label);
