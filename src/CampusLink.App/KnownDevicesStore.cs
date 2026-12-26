@@ -52,12 +52,38 @@ internal sealed class KnownDevicesStore(string root)
         if (record.DirectPort!=port) Save(record with { DirectPort=port });
     }
 
-    internal KnownDevice Advertise(string name,KnownDirectRoute? direct=null)
+    private KnownDevice Identity(string name)
     {
         using var key=Key();
         return new(BrowserInvitation.NameFor(name),KnownDevice.NormalizeComputer(Environment.MachineName),Mailbox,
-            Convert.ToBase64String(key.ExportSubjectPublicKeyInfo()),RdpPort(),ReadNetworks(),ReconnectReceipt:true,
-            Direct:direct,ParallelReconnect:true,TrickleReconnect:true);
+            Convert.ToBase64String(key.ExportSubjectPublicKeyInfo()),0,[],ReconnectReceipt:true,
+            ParallelReconnect:true,TrickleReconnect:true);
+    }
+
+    internal KnownDevice Advertise(string name,KnownDirectRoute? direct=null) =>
+        Identity(name) with { RdpPort=RdpPort(),Networks=ReadNetworks(),Direct=direct };
+
+    internal Task<KnownDevice> AdvertiseAsync(string name,int? port,CancellationToken token)
+    {
+        // Snapshot the public identity on the owner thread. Optional adapter, wake
+        // and login metadata must not hold up rendering an already usable link.
+        var identity=Identity(name);
+        return Task.Run(()=>identity with { RdpPort=RdpPort(),Networks=ReadNetworks(),Direct=ReadDirect(port) },token);
+    }
+
+    private static KnownDirectRoute? ReadDirect(int? port)
+    {
+        if (port is null) return null;
+        try
+        {
+            var addresses=NetworkInterface.GetAllNetworkInterfaces()
+                .Where(n=>n.OperationalStatus==OperationalStatus.Up).SelectMany(n=>n.GetIPProperties().UnicastAddresses)
+                .Select(u=>u.Address).Where(KnownDirectRoute.Usable).Distinct()
+                .OrderByDescending(ip=>ip.AddressFamily==AddressFamily.InterNetworkV6)
+                .Take(8).Select(ip=>ip.ToString()).ToArray();
+            return addresses.Length==0 ? null : new(addresses,port.Value);
+        }
+        catch (NetworkInformationException) { return null; }
     }
 
     private static DeviceNetwork[] ReadNetworks()

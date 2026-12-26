@@ -11,7 +11,7 @@ internal sealed partial class BrowserWorkspace
     private readonly StackPanel knownList=new();
     private readonly TextBlock knownNotice=new() {TextWrapping=TextWrapping.Wrap,Margin=new(0,4,0,5)};
     private readonly Button stopRecovery=new();
-    private readonly List<Button> knownConnectButtons=[];
+    private readonly List<(Button Connect,TextBlock State,string Mailbox,bool Paused)> knownRows=[];
     private readonly Dictionary<(string Mailbox,Guid Id),long> seenKnown=[];
     private KnownDeviceRelay? knownRelay;
     private (KnownDevice Peer,object Link,RoomPeer Row)? rememberedLink;
@@ -19,7 +19,7 @@ internal sealed partial class BrowserWorkspace
     private void StartKnownRelay()
     {
         if (closed || knownRelay is not null) return;
-        AdvertiseDirect();
+        StartDirectListener();
         var relay=knownRelay=new(service,known.Secret);
         relay.RouteAvailable+=()=>_ = main.Dispatcher.InvokeAsync(()=>RouteAvailable());
         _=relay.ListenAsync(envelope=>_ = main.Dispatcher.InvokeAsync(async ()=>await ReceiveKnown(envelope)),knownLifetime.Token);
@@ -48,7 +48,7 @@ internal sealed partial class BrowserWorkspace
     private void PaintKnownDevices()
     {
         knownList.Children.Clear();
-        knownConnectButtons.Clear();
+        knownRows.Clear();
         var card=Card(knownList,"配对历史与信任","history");
         IReadOnlyList<RememberedDevice> items;
         try { items=known.Devices; }
@@ -126,8 +126,12 @@ internal sealed partial class BrowserWorkspace
         DockPanel.SetDock(row,Dock.Right);
         identity.Children.Add(row);
         var connect=WorkbenchButton(null,"enter",()=>_ = Reconnect(item,group),$"连接 {item.Device.Name}");
-        connect.Tag=item.Device.Mailbox;
-        knownConnectButtons.Add(connect);
+        var state=Text("",13,"Soft");
+        state.Margin=new(8,0,8,0);
+        state.VerticalAlignment=VerticalAlignment.Center;
+        DockPanel.SetDock(state,Dock.Right);
+        identity.Children.Add(state);
+        knownRows.Add((connect,state,item.Device.Mailbox,entry?.Paused==true));
         row.Children.Add(connect);
         row.Children.Add(WorkbenchButton(null,"external",()=>ShowRemoteShortcut(main,item.Device.Mailbox),
             $"「{item.Device.Name}」的远程桌面快捷入口"));
@@ -139,8 +143,7 @@ internal sealed partial class BrowserWorkspace
         identity.Children.Add(symbol);
         identity.Children.Add(new TextBlock { Text=entry?.Name ?? item.Device.Name,FontWeight=FontWeights.SemiBold,
             TextTrimming=TextTrimming.CharacterEllipsis,VerticalAlignment=VerticalAlignment.Center });
-        var status=entry?.Paused==true ? "已手动断开" : group?.Trusted==true ? "继承组信任" : "";
-        if (status.Length>0) Caption(line,status);
+        if (group?.Trusted==true) Caption(line,"继承组信任");
         TrustToggle(line,item);
     }
 
@@ -220,8 +223,14 @@ internal sealed partial class BrowserWorkspace
         Show(stopRecovery,recoveries.Count>0 || attempt is { SavedDevice:not null,KnownIncoming:false } ||
             groupDials.Values.Any(d=>!d.Incoming && !d.Offer.Automatic));
         Show(knownNotice,knownNotice.Text.Length>0);
-        foreach (var button in knownConnectButtons)
-            button.IsEnabled=!KnownBusy && button.Tag is string id && CanReconnect(id) && LiveSaved(id) is null;
+        foreach (var (connect,state,id,paused) in knownRows)
+        {
+            bool live=LiveSaved(id) is not null;
+            var stage=ReconnectStage(id);
+            connect.IsEnabled=!live && !KnownBusy && CanReconnect(id);
+            state.Text=live ? "已连接" : stage ?? (paused ? "已手动断开" : "未连接");
+            state.SetResourceReference(TextBlock.ForegroundProperty,live ? "Success" : stage is not null ? "Accent" : "Soft");
+        }
     }
 
     private void TrustToggle(Panel root,RememberedDevice item)
@@ -340,13 +349,17 @@ internal sealed partial class BrowserWorkspace
         if (!engine.SupportsKnownDevices || engine.Connection is not { } connection) return;
         try
         {
-            var profile=await engine.ExchangeDeviceAsync(known.Advertise(device.Text,AdvertiseDirect()),knownLifetime.Token);
+            var local=await known.AdvertiseAsync(device.Text,StartDirectListener(),knownLifetime.Token);
+            if (closed || !Listed(peer) || !ReferenceEquals(connection,engine.Connection)) return;
+            var profile=await engine.ExchangeDeviceAsync(local,knownLifetime.Token);
             if (closed || !Listed(peer) || !ReferenceEquals(connection,engine.Connection) || profile is null) return;
+            if (expected is not null && known.Find(expected.Mailbox)?.Device.PublicKey!=expected.PublicKey) return;
             if (expected is not null && (profile.Mailbox!=expected.Mailbox || profile.PublicKey!=expected.PublicKey))
                 throw new IOException("对方的设备身份未匹配，本次未更新设备记录。");
             known.Remember(profile);
             if (peer.Desktop is { } remote) remote.ShortcutMailbox=profile.Mailbox;
-            RecordPairing(peer,profile.Mailbox);
+            if (peer.Pairing?.Mailbox!=profile.Mailbox) RecordPairing(peer,profile.Mailbox);
+            else if (engine!=transfers) PaintKnownDevices();
             WatchGroupBridge(peer);
             RefreshPeerPermission(peer);
             groupRetries.Remove(profile.Mailbox);

@@ -67,6 +67,7 @@ internal static class KnownReconnectProbe
             // An in-place upgrade starts with a profile saved before incremental ICE.
             stores[i].Remember(other with { TrickleReconnect=false });
             var settings=profiles[i].Settings;
+            settings.DeviceName=ids[i].Name;
             settings.WorkbenchGroups=[new(Guid.NewGuid(),"测试",[new(other.Name,DateTimeOffset.Now,other.Mailbox)],Trusted:true)];
             settings.FirstRunGuideCompleted=true;
             settings.ShowWorkspaceInThisPc=false;
@@ -136,15 +137,28 @@ internal static class KnownReconnectProbe
                 !Elements<TextBlock>(members).Any(b=>b.IsVisible && b.Text.StartsWith("已连接")) ||
                 !Elements<Button>(members).Any(b=>b.IsVisible && b.IsEnabled && AutomationProperties.GetName(b)=="断开连接："+name))
                 throw new IOException("The connected device disappeared from the device list.");
-            if (preview is not null) Capture(windows[0],Path.ChangeExtension(preview,".connected.png"));
+            if (preview is not null)
+            {
+                Capture(windows[0],Path.ChangeExtension(preview,".connected.png"));
+                Field<StackPanel>(peers[0],"knownList").BringIntoView();
+                await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                Capture(windows[0],Path.ChangeExtension(preview,".history.png"));
+                windows[0].ShowWorkspaceAfterPairing();
+                await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                Capture(windows[0],Path.ChangeExtension(preview,".workbench.png"));
+                SwitchToDevices(windows[0]);
+            }
 
             // The right peer still allows the left one to call back; the reverse
             // permission has been revoked. Only the granted direction may recover.
-            var trust=Elements<CheckBox>(windows[0]).Single(b=>AutomationProperties.GetName(b)=="信任设备组 测试");
-            trust.IsChecked=false;
-            trust.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             await Until(()=>Field<KnownDevicesStore>(peers[1],"known").Devices.Single().Device.Direct is not null,
                 token,"profile exchange after manual consent");
+            var history=Field<StackPanel>(peers[0],"knownList");
+            await Until(()=>Elements<TextBlock>(history).Any(b=>b.IsVisible && b.Text=="已连接"),
+                token,"restored link visible in pairing history");
+            var trust=Elements<CheckBox>(history).Single(b=>AutomationProperties.GetName(b)=="信任设备组 测试");
+            trust.IsChecked=false;
+            trust.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             await Task.Delay(250,token);
             var authorized=peers.Select(p=>p.FileConnection).ToArray();
             watch.Restart();
@@ -152,6 +166,24 @@ internal static class KnownReconnectProbe
             await Connected("one-sided recovery after a single endpoint drops",authorized);
             if (windows[0].SavedGroups.Single().Trusted || windows.Any(w=>w.HasMultipleRecipients || w.Requests.Count!=0))
                 throw new IOException("Calling back must not grant inbound trust or request it again.");
+
+            // Simultaneous manual callers must also be able to use the sole working
+            // socket, without bypassing the receiver's normal confirmation.
+            peers[0].Stop();
+            await Until(()=>windows.All(w=>!w.DeviceConnected && w.SavedGroups.Single().Pairings is [{Paused:true}]),
+                token,"pause before crossing manual requests");
+            using var silent=new KnownDirectSignal(0);
+            Field<KnownDevicesStore>(peers[winner],"known").Remember(ids[1-winner] with { Direct=new([address],silent.Port) });
+            using var limit=CancellationTokenSource.CreateLinkedTokenSource(token);
+            limit.CancelAfter(TimeSpan.FromSeconds(10));
+            watch.Restart();
+            var callers=peers.Select((peer,i)=>peer.OpenQuickDevice(ids[1-i].Mailbox)).ToArray();
+            var consent=await Dialog(windows[winner],"允许连接",limit.Token);
+            if (windows.Sum(w=>w.Requests.Count)!=1 || callers.Any(c=>c.IsCompleted))
+                throw new IOException("Crossed local requests must wait for a single approval.");
+            Click(consent,"允许连接");
+            await Task.WhenAll(callers).WaitAsync(limit.Token);
+            await Connected("crossed manual callers with only one reachable address");
         }
         finally
         {

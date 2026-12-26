@@ -394,8 +394,7 @@ internal sealed partial class BrowserWorkspace
                     DockPanel.SetDock(disconnect,Dock.Right);
                     AutomationProperties.SetName(disconnect,"断开连接："+p.Name);
                 }
-                var label=ready ? (p.State=="已直连" ? "已连接" : "已连接 · "+p.State) : p.State;
-                AddDeviceStatus(row,p.Name,label,ready ? "Success" : "Soft");
+                AddDeviceStatus(row,p.Name,DeviceState(p,ready),ready ? "Success" : "Soft");
                 roomMembers.Children.Add(row);
             }
             foreach (var entry in saved) roomMembers.Children.Add(OfflineDevice(current,entry));

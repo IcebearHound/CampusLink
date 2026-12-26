@@ -214,6 +214,9 @@ internal sealed partial class BrowserWorkspace
         row.Children.Add(name);
     }
 
+    private static string DeviceState(RoomPeer peer,bool ready) =>
+        !ready ? peer.State : peer.State=="已直连" ? "已连接" : "已连接 · "+peer.State;
+
     private FrameworkElement WorkbenchDevice(Room group,RoomPeer peer)
     {
         var line=new Border { Padding=new(2,1,0,1),BorderThickness=new(0,2,0,2),BorderBrush=Brushes.Transparent };
@@ -224,7 +227,8 @@ internal sealed partial class BrowserWorkspace
         DockPanel.SetDock(actions,Dock.Right);
         row.Children.Add(actions);
         var remote=WorkbenchButton("远程连接","monitor",()=>ConnectRemote(peer),$"远程连接：{peer.Name}");
-        remote.IsEnabled=Ready(peer);
+        bool ready=Ready(peer);
+        remote.IsEnabled=ready;
         ToolTipService.SetShowOnDisabled(remote,true);
         if (!remote.IsEnabled) remote.ToolTip="设备未连接";
         actions.Children.Add(remote);
@@ -246,7 +250,7 @@ internal sealed partial class BrowserWorkspace
         var name=Text(peer.Name,13,"Ink",strong:true);
         name.TextTrimming=TextTrimming.CharacterEllipsis;
         label.Children.Add(name);
-        var state=Text(peer.State,11,Ready(peer) ? "Success" : "Soft");
+        var state=Text(DeviceState(peer,ready),12,ready ? "Success" : "Soft");
         state.TextTrimming=TextTrimming.CharacterEllipsis;
         label.Children.Add(state);
         AutomationProperties.SetName(line,"设备 "+peer.Name);

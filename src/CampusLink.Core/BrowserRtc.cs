@@ -12,6 +12,7 @@ namespace CampusLink.Core;
 public sealed partial class BrowserRtc : IWorkspaceTransport
 {
     private const string Label = "campuslink.v1";
+    private const int TextLimit = 8192;
     private readonly int connection;
     private readonly Channel<(string? Text, byte[]? Data)> inbox = Channel.CreateBounded<(string?, byte[]?)>(
         new BoundedChannelOptions(128) { SingleReader = true });
@@ -88,11 +89,10 @@ public sealed partial class BrowserRtc : IWorkspaceTransport
         if (payload==IntPtr.Zero || Volatile.Read(ref disposed)!=0) return;
         if(size<0)
         {
-            const int limit=8192;
             byte* p=(byte*)payload;
             int len=0;
-            while(len<=limit && p[len]!=0) len++;
-            if(len>limit || !inbox.Writer.TryWrite((Encoding.UTF8.GetString(new ReadOnlySpan<byte>(p,len)),null))) SignalClose();
+            while(len<=TextLimit && p[len]!=0) len++;
+            if(len>TextLimit || !inbox.Writer.TryWrite((Encoding.UTF8.GetString(new ReadOnlySpan<byte>(p,len)),null))) SignalClose();
         }
         else if(size is 0 or > BrowserClipboard.FrameSize ||
             !inbox.Writer.TryWrite((null,new ReadOnlySpan<byte>((void*)payload,size).ToArray()))) SignalClose();
@@ -193,7 +193,13 @@ public sealed partial class BrowserRtc : IWorkspaceTransport
     }
 
     internal IAsyncEnumerable<(string? Text, byte[]? Data)> ReadAsync(CancellationToken token) => inbox.Reader.ReadAllAsync(token);
-    internal void Send(string value) => Required(Native.rtcSendText(OpenChannel(),value,-1));
+    internal void Send(string value)
+    {
+        // A signaling envelope that fits the relay may exceed the file channel's
+        // text limit. Reject it here instead of causing a healthy bridge to close.
+        if (Encoding.UTF8.GetByteCount(value)>TextLimit) throw new IOException("直连消息过大。");
+        Required(Native.rtcSendText(OpenChannel(),value,-1));
+    }
     IAsyncEnumerable<(string? Text, byte[]? Data)> IWorkspaceTransport.ReadAsync(CancellationToken token) => ReadAsync(token);
     void IWorkspaceTransport.Send(string value) => Send(value);
     void IWorkspaceTransport.Send(ReadOnlySpan<byte> value) => Send(value);

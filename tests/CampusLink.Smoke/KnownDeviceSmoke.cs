@@ -75,6 +75,14 @@ internal static class KnownDeviceSmoke
         if (a.Peer is null || b.Peer is null || a.Desktop?.SupportsTrust!=true || b.Desktop?.SupportsTrust!=true)
             throw new IOException("Candidate updates did not establish the original authenticated desktop and file link.");
         Console.WriteLine("PASS delayed ICE routes connect the original WebRTC peers with desktop trust intact");
+        var routed=new TaskCompletionSource<Guid>(TaskCreationOptions.RunContinuationsAsynchronously);
+        b.KnownRouteReceived+=(_,msg)=>routed.TrySetResult(msg.PacketId);
+        var packet=new KnownRoutePacket(Guid.NewGuid(),new string('a',64),new(new string('b',64),new string('A',8400)));
+        if (!packet.IsValid() || a.SendKnownRoute(a.Connection!,packet) ||
+            !a.SendKnownRoute(a.Connection!,packet with { Envelope=packet.Envelope with { Sealed=new string('A',100) } }) ||
+            await routed.Task.WaitAsync(TimeSpan.FromSeconds(3),token)!=packet.PacketId)
+            throw new IOException("Oversized optional signaling must not disconnect the working bridge.");
+        Console.WriteLine("PASS oversized signaling skips the bridge and leaves its connection usable");
     }
 
     internal static async Task RelayAsync(Uri origin,string root,CancellationToken outer)

@@ -17,6 +17,7 @@ internal sealed partial class BrowserWorkspace
     private readonly Dictionary<string,Room> recoveries=[];
     private readonly SemaphoreSlim recheck=new(0,1);
     private const int BackgroundLimit=3;
+    private static readonly Lazy<Task<DesktopVideoFormats>> GroupVideo=new(()=>Task.Run(()=>DesktopVideoCodec.ReceiveFormats));
     private readonly Queue<long> automaticPosts=[];
     private sealed class GroupDial(Room group,KnownSignal offer,bool incoming,CancellationTokenSource stop)
     {
@@ -56,6 +57,8 @@ internal sealed partial class BrowserWorkspace
     {
         if (closed || reconnectLoopStarted) return;
         reconnectLoopStarted=true;
+        // Overlap the one-time Windows decoder check with the rest of window startup.
+        if (known.Devices.Any(item=>rooms.Any(group=>GroupAllows(group,item)))) _=GroupVideo.Value;
         _=ReconnectGroupsAsync();
     }
 
@@ -74,7 +77,7 @@ internal sealed partial class BrowserWorkspace
         CheckGroupsSoon();
     }
 
-    private KnownDirectRoute? AdvertiseDirect()
+    private int? StartDirectListener()
     {
         if (directSignal is null)
         {
@@ -89,16 +92,7 @@ internal sealed partial class BrowserWorkspace
             catch (Exception ex) when (ex is SocketException or IOException)
             { directSignal?.Dispose(); directSignal=null; return null; }
         }
-        try
-        {
-            var addresses=NetworkInterface.GetAllNetworkInterfaces()
-                .Where(n=>n.OperationalStatus==OperationalStatus.Up).SelectMany(n=>n.GetIPProperties().UnicastAddresses)
-                .Select(u=>u.Address).Where(KnownDirectRoute.Usable).Distinct()
-                .OrderByDescending(ip=>ip.AddressFamily==AddressFamily.InterNetworkV6)
-                .Take(8).Select(ip=>ip.ToString()).ToArray();
-            return addresses.Length==0 ? null : new(addresses,directSignal.Port);
-        }
-        catch (NetworkInformationException) { return null; }
+        return directSignal.Port;
     }
 
     private bool GroupAllows(Room group,RememberedDevice item) => rooms.Contains(group) &&
@@ -276,10 +270,13 @@ internal sealed partial class BrowserWorkspace
             await relay.WaitAsync(ready.Token);
             token.ThrowIfCancellationRequested();
             // The Worker allows 45 requests/minute per IP. Leave capacity for replies and manual connections.
-            long now=Environment.TickCount64;
-            while (automaticPosts.TryPeek(out long first) && now-first>=60_000) automaticPosts.Dequeue();
-            if (automaticPosts.Count>=24) return false;
-            automaticPosts.Enqueue(now);
+            if (offer.Automatic)
+            {
+                long now=Environment.TickCount64;
+                while (automaticPosts.TryPeek(out long first) && now-first>=60_000) automaticPosts.Dequeue();
+                if (automaticPosts.Count>=24) return false;
+                automaticPosts.Enqueue(now);
+            }
             await SendKnown(peer,offer,token);
             dial.Relayed=true;
             return true;
@@ -378,12 +375,13 @@ internal sealed partial class BrowserWorkspace
             {
                 // Prefer the lower mailbox on symmetric links. If only the opposite TCP
                 // route works, its authenticated caller is still waiting on this socket.
-                if (path is null || !msg.Automatic) return;
+                if (path is null) return;
                 try { if (await pending.Reached.Task.WaitAsync(TimeSpan.FromMilliseconds(500),knownLifetime.Token)) return; }
                 catch (TimeoutException) { }
-                if (closed || pending.HasReply || !path.Open || LiveSaved(mailbox) is not null ||
+                if (closed || pending.HasReply || !path.Open || LiveSaved(mailbox) is not null || !rooms.Contains(scope) ||
                     known.Find(mailbox) is not { } current || current.Device.PublicKey!=saved.Device.PublicKey ||
-                    !GroupAllows(scope,current) || msg.Expires<=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()) return;
+                    msg.Automatic && !GroupAllows(scope,current) || msg.Expires<=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()) return;
+                saved=current;
             }
             if (groupDials.TryGetValue(mailbox,out var activeDial))
             {
@@ -488,7 +486,9 @@ internal sealed partial class BrowserWorkspace
             var sdp=await rtc.LocalDescriptionAsync(true,stop.Token,early:saved.Device.TrickleReconnect);
             _=SendGroupOffer(dial,saved.Device,offer with {Sdp=sdp},stop.Token);
             offered=true;
-            int receiptSeconds=automatic && (fastLocal && saved.Device.ParallelReconnect || saved.Device.TrickleReconnect) ? 3 : automatic ? 8 : 10;
+            // A slow mailbox subscription or delivery must not cut short a viable WAN route.
+            bool quickProbe=knownRelay?.IsReady!=true && (fastLocal && saved.Device.ParallelReconnect || saved.Device.TrickleReconnect);
+            int receiptSeconds=!automatic ? 10 : quickProbe ? 3 : 8;
             offered=await dial.Reached.Task.WaitAsync(TimeSpan.FromSeconds(receiptSeconds),stop.Token);
             if (!offered) return DialResult.Unavailable;
             var reply=await dial.Reply.Task.WaitAsync(stop.Token);
@@ -531,9 +531,12 @@ internal sealed partial class BrowserWorkspace
 
     // The first Media Foundation decoder probe can be slow. Keep the dispatcher free
     // to process the other peer's offers, receipts and cancellation during cold start.
-    private static Task<BrowserRtc> GroupRtcAsync(bool host,bool fastLocal,CancellationToken token) =>
-        Task.Run(()=>new BrowserRtc(host,useStun:!fastLocal,desktopEnabled:true,desktopVideo:DesktopVideoCodec.ReceiveFormats,
-            desktopScroll:true,desktopStreaming:BundledStreaming.Present),token);
+    private static async Task<BrowserRtc> GroupRtcAsync(bool host,bool fastLocal,CancellationToken token)
+    {
+        var formats=await GroupVideo.Value.WaitAsync(token).ConfigureAwait(false);
+        return await Task.Run(()=>new BrowserRtc(host,useStun:!fastLocal,desktopEnabled:true,desktopVideo:formats,
+            desktopScroll:true,desktopStreaming:BundledStreaming.Present),token).ConfigureAwait(false);
+    }
 
     private async Task AttachSavedPeer(Room group,KnownDevice saved,BrowserRtc rtc,CancellationToken token,bool fastLocal=false)
     {
