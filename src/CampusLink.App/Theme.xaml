@@ -454,5 +454,19 @@
    </ControlTemplate.Triggers>
   </ControlTemplate></Setter.Value></Setter>
  </Style>
- <Style TargetType="ProgressBar"><Setter Property="Foreground" Value="{DynamicResource Accent}"/><Setter Property="Background" Value="{DynamicResource Line}"/><Setter Property="Height" Value="4"/></Style>
+ <Style TargetType="ProgressBar">
+  <Setter Property="Foreground" Value="{DynamicResource Accent}"/>
+  <Setter Property="Background" Value="{DynamicResource Line}"/>
+  <Setter Property="Height" Value="5"/>
+  <Style.Triggers>
+   <Trigger Property="IsIndeterminate" Value="False">
+    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ProgressBar">
+     <Grid>
+      <Border x:Name="PART_Track" Background="{TemplateBinding Background}" CornerRadius="3"/>
+      <Border x:Name="PART_Indicator" Background="{TemplateBinding Foreground}" HorizontalAlignment="Left" CornerRadius="3"/>
+     </Grid>
+    </ControlTemplate></Setter.Value></Setter>
+   </Trigger>
+  </Style.Triggers>
+ </Style>
 </ResourceDictionary>

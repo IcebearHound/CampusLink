@@ -23,14 +23,11 @@ internal sealed partial class BrowserWorkspace
     private bool updatingGroups;
     private (Room Room, string Label)[] groupOptions = [];
     private string? paintedInvite, paintedRoom;
-    private readonly StackPanel roomOutgoingList = new();
-    private sealed class RoomUpload(List<SendJob> jobs,TextBlock status,WrapPanel actions)
+    private sealed class RoomUpload(List<SendJob> jobs)
     {
         public readonly List<SendJob> Jobs = jobs;
-        public readonly TextBlock Status = status;
-        public readonly WrapPanel Actions = actions;
+        public SendJob? Current;
         public CancellationTokenSource? Cancel, Pause;
-        public string Stage = "preparing";
         public bool ResumeRequested;
     }
     private sealed class Room(string folder, Guid id, string? joinCode = null)
@@ -498,15 +495,14 @@ internal sealed partial class BrowserWorkspace
             if (closed) return;
             roomOffers[row]=(engine,member.Name);
             PaintIncoming(row);
-            Refresh();
         });
         engine.SentStage+=(row,stage)=>main.Dispatcher.InvokeAsync(()=>{
             if (closed || owner.Upload is not { Cancel:not null } upload || upload.Jobs.FirstOrDefault()?.Item?.Id!=row.Id) return;
-            PaintRoomUpload(owner,upload,stage,(stage=="offered" ? "等待对方接收" : "等待对方校验")+" · "+(row.Relative ?? row.Name));
+            PaintRoomUpload(owner,upload,stage);
         });
         engine.SentProgress+=(row,count)=>main.Dispatcher.InvokeAsync(()=>{
             if (closed || owner.Upload is not { Cancel:not null } upload || upload.Jobs.FirstOrDefault()?.Item?.Id!=row.Id) return;
-            PaintRoomUpload(owner,upload,"sending",$"发送中 · {row.Relative ?? row.Name} · {FileSize.Format(count)} / {FileSize.Format(row.Size)}");
+            PaintRoomUpload(owner,upload,"sending",bytes:count);
         });
         engine.ResumeRequested+=id=>main.Dispatcher.InvokeAsync(async ()=>{
             if (closed || owner.Ended || owner.Upload is not { } upload || upload.Jobs.FirstOrDefault()?.Item?.Id!=id) return;
@@ -732,46 +728,44 @@ internal sealed partial class BrowserWorkspace
 
     private Task StartRoomUpload(RoomPeer peer,List<SendJob> jobs)
     {
-        var pane = new StackPanel();
-        var border=new Border { Child=pane, Margin=new(0,8,0,0) };
-        border.SetResourceReference(FrameworkElement.StyleProperty,"WorkspaceState");
-        var status = new TextBlock { TextWrapping=TextWrapping.Wrap };
-        pane.Children.Add(status);
-        var upload=peer.Upload=new(jobs,status,Actions(pane));
-        roomOutgoingList.Children.Add(border);
+        var upload=peer.Upload=new(jobs);
         return RunRoomUpload(peer,upload);
     }
 
-    private void PaintRoomUpload(RoomPeer peer,RoomUpload upload,string stage,string detail)
+    private void PaintRoomUpload(RoomPeer peer,RoomUpload upload,string stage,string detail="",long? bytes=null)
     {
-        upload.Stage=stage;
-        if (closed) return;
-        upload.Status.Text=peer.Name+" · "+detail;
-        var key=(stage,peer.Ended,upload.Cancel is not null);
-        if (Equals(upload.Actions.Tag,key)) return;
-        upload.Actions.Tag=key;
-        upload.Actions.Children.Clear();
-        if (peer.Ended) return;
-        if (upload.Cancel is not null)
+        if (closed || upload.Current is not { } job) return;
+        var entry=job.Activity??=activity.Add(job.Name,peer.Name,true);
+        bool progress=stage=="sending" && entry.Stage==stage;
+        if (stage is "paused" or "interrupted") bytes??=entry.Bytes;
+        bool finished=stage is "done" or "skipped" or "abandoned";
+        entry.Update(stage,detail,job.Item?.Size,bytes,finished ? 0 : Math.Max(0,upload.Jobs.Count-1));
+        if (progress) return;
+        if (finished || peer.Ended) { entry.Controls(null); return; }
+        entry.Controls((stage,upload.Cancel is not null),actions=>
         {
-            if (stage=="checking") return;
-            Button(upload.Actions,"暂停发送",()=>upload.Pause?.Cancel(),"pause");
-            Button(upload.Actions,"取消发送",()=>upload.Cancel?.Cancel(),"close");
-        }
-        else if (stage is "paused" or "interrupted" or "canceled")
-        {
-            if (stage!="canceled" || peer.Engine.SupportsControls)
-                Button(upload.Actions,stage=="paused" ? "继续发送" : "重试发送",()=>RunRoomUpload(peer,upload),"history");
-            if (stage!="canceled") Button(upload.Actions,"取消发送",()=>{
-                CancelRoomUpload(peer,upload);
-                PaintRoomUpload(peer,upload,"canceled","已取消发送");
-            },"close");
-            Button(upload.Actions,"放弃此次发送",()=>{
-                CancelRoomUpload(peer,upload);
-                peer.Upload=null;
-                PaintRoomUpload(peer,upload,"abandoned","已放弃发送");
-            },"trash").SetResourceReference(FrameworkElement.StyleProperty,"Caution");
-        }
+            if (upload.Cancel is not null)
+            {
+                if (stage=="checking") return;
+                Button(actions,"暂停发送",()=>upload.Pause?.Cancel(),"pause");
+                Button(actions,"取消发送",()=>upload.Cancel?.Cancel(),"close");
+            }
+            else if (stage is "paused" or "interrupted" or "canceled")
+            {
+                if (stage!="canceled" || peer.Engine.SupportsControls)
+                    Button(actions,stage=="paused" ? "继续发送" : "重试发送",()=>RunRoomUpload(peer,upload),
+                        stage=="paused" ? "play" : "refresh").SetResourceReference(FrameworkElement.StyleProperty,"Primary");
+                if (stage!="canceled") Button(actions,"取消发送",()=>{
+                    CancelRoomUpload(peer,upload);
+                    PaintRoomUpload(peer,upload,"canceled");
+                },"close");
+                Button(actions,"放弃此次发送",()=>{
+                    CancelRoomUpload(peer,upload);
+                    peer.Upload=null;
+                    PaintRoomUpload(peer,upload,"abandoned");
+                },"trash").SetResourceReference(FrameworkElement.StyleProperty,"Caution");
+            }
+        });
     }
 
     private static void CancelRoomUpload(RoomPeer peer,RoomUpload upload)
@@ -790,9 +784,9 @@ internal sealed partial class BrowserWorkspace
             using var prep=CancellationTokenSource.CreateLinkedTokenSource(cancel.Token,pause.Token,disconnected);
             upload.Cancel=cancel;
             upload.Pause=pause;
-            string stage="done", message="已发送 · "+job.Name;
-            PaintRoomUpload(peer,upload,"preparing","正在准备 · "+job.Name);
-            Refresh();
+            string stage="done",message="";
+            upload.Current=job;
+            PaintRoomUpload(peer,upload,"preparing");
             try
             {
                 job.Item ??= await job.Prepare(prep.Token);
@@ -805,23 +799,22 @@ internal sealed partial class BrowserWorkspace
             {
                 upload.Jobs.RemoveAt(0);
                 if (job.Group is not null) upload.Jobs.RemoveAll(next=>next.Group==job.Group);
-                message="对方拒绝了接收 · "+job.Name;
+                stage="skipped";
+                message="对方拒绝了接收。";
             }
             catch (Exception ex) when (Expected(ex))
             {
                 stage=ex is BrowserTransferStopped stopped ? stopped.Status :
                     disconnected.IsCancellationRequested ? "interrupted" : cancel.IsCancellationRequested ? "canceled" :
                     pause.IsCancellationRequested ? "paused" : "interrupted";
-                message=(ex is OperationCanceledException ? stage switch
-                    { "paused"=>"已暂停发送", "canceled"=>"已取消发送", _=>"连接已断开" } : Message(ex))+" · "+job.Name;
+                message=ex is OperationCanceledException ? (stage=="interrupted" ? "连接已断开。" : "") : Message(ex);
             }
             finally { upload.Cancel=upload.Pause=null; }
             if (peer.Upload!=upload) return;
             PaintRoomUpload(peer,upload,stage,message);
-            if (!closed) Refresh();
             bool resume=upload.ResumeRequested;
             upload.ResumeRequested=false;
-            if (stage!="done" && !resume && !peer.Ended && !disconnected.IsCancellationRequested) return;
+            if (stage is not ("done" or "skipped") && !resume && !peer.Ended && !disconnected.IsCancellationRequested) return;
         }
         if (peer.Upload==upload) peer.Upload=null;
     }

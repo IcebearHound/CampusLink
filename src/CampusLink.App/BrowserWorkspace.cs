@@ -24,14 +24,9 @@ internal sealed partial class BrowserWorkspace : IDisposable
     {
         public BrowserOutgoing? Item { get; set; }
         public bool Attempted { get; set; }
+        public TransferActivity.Item? Activity { get; set; }
     }
-    private readonly TextBlock sent = new() { TextWrapping = TextWrapping.Wrap, Margin = new(0, 5, 0, 0) };
-    private readonly Border emptyActivity = new();
-    private readonly ProgressBar sendMeter = new() { Margin = new(0,6,0,0), Visibility = Visibility.Collapsed };
-    private readonly StackPanel incomingList = new();
-    private readonly Dictionary<BrowserIncoming,(Border Container, TextBlock Status, ProgressBar Meter, WrapPanel Actions)> incoming = [];
     private readonly Dictionary<BrowserIncoming,DeviceRequestAlerts.Offer> receiveRequests = [];
-    private readonly Button cancel, pause, retry, abandon;
     private readonly MainWindow main;
     private Attempt? attempt;
     private CancellationTokenSource? sending, pausing;
@@ -44,10 +39,8 @@ internal sealed partial class BrowserWorkspace : IDisposable
     private bool saving;
     private string peerName = "", channel = "", detail = "";
     public FrameworkElement PairingPanel { get; }
-    public FrameworkElement ActivityPanel { get; }
     internal BrowserClipboard? ClipboardBinding => ClipboardRoomPeer is not null || desktopClipboardDirect || SinglePeer?.Engine==transfers ? ClipboardEngine.Clipboard : null;
     internal string ClipboardPeerName => ClipboardRoomPeer?.Member.Name ?? peerName;
-    public bool HasActivity => incoming.Count != 0 || sent.Text.Length != 0 || roomOutgoingList.Children.Count != 0;
     public object? FileConnection => SinglePeer?.Engine.Connection;
     public bool Connected => room is null ? transfers.Peer is not null : RoomConnected;
     public bool Pairing => attempt is not null || room is { Starting:true } or { Active:false,Ticket:not null };
@@ -96,22 +89,25 @@ internal sealed partial class BrowserWorkspace : IDisposable
         meshApi=new(service);
         transfers = new(cache.LegacyWebRoot, kind => TransferCache.NewPayload(cache.Root(kind != "file"), TransferCache.PartialName), main.SharedFiles,rememberDevices:true,clipboardFiles:true);
         transfers.UsageSettled += main.Usage.RecordTransfer;
-        transfers.IncomingChanged += row => main.Dispatcher.InvokeAsync(() => { if (!closed) { PaintIncoming(row); Refresh(); } });
+        activity.CompletedCleared+=cleared=>
+        {
+            foreach (var row in incoming.Where(p=>cleared.Contains(p.Value)).Select(p=>p.Key).ToArray())
+            {
+                incoming.Remove(row);
+                roomOffers.Remove(row);
+                clipboardFileCopies.Remove(row);
+            }
+        };
+        transfers.IncomingChanged += row => main.Dispatcher.InvokeAsync(() => { if (!closed) PaintIncoming(row); });
         transfers.SentProgress += (row,n) => main.Dispatcher.InvokeAsync(() =>
         {
             if (closed || sending is null || outgoing?.Item?.Id != row.Id) return;
-            sendStage = "sending";
-            sent.Text = $"发送 · {row.Relative ?? row.Name} · {FileSize.Format(n)} / {FileSize.Format(row.Size)}";
-            sendMeter.IsIndeterminate = false;
-            sendMeter.Maximum = Math.Max(1,row.Size);
-            sendMeter.Value = n;
+            ReportSend(outgoing,"sending",bytes:n);
         });
         transfers.SentStage += (row,stage) => main.Dispatcher.InvokeAsync(() =>
         {
             if (closed || sending is null || outgoing?.Item?.Id != row.Id) return;
-            sendStage = stage;
-            sent.Text = (stage == "offered" ? "等待对方接收 · " : "等待对方校验 · ") + (row.Relative ?? row.Name);
-            Refresh();
+            ReportSend(outgoing,stage);
         });
         transfers.ResumeRequested += id => main.Dispatcher.InvokeAsync(async () =>
         {
@@ -122,9 +118,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
         transfers.OutgoingCanceled += id => main.Dispatcher.InvokeAsync(() =>
         {
             if (sending is not null || outgoing?.Item?.Id != id) return;
-            sendStage = "canceled";
-            sent.Text = "对方取消了接收。 · " + outgoing.Name;
-            Refresh();
+            ReportSend(outgoing,"canceled","对方取消了接收。");
         });
         transfers.Disconnected += () => main.Dispatcher.InvokeAsync(() =>
         {
@@ -160,43 +154,6 @@ internal sealed partial class BrowserWorkspace : IDisposable
         RestoreGroups();
         PairingPanel=BuildPairingPanel(preferences);
 
-        var activity=new StackPanel();
-        ActivityPanel=activity;
-        var files=Card(activity,"传输活动","history");
-        files.Children.Add(sent);
-        files.Children.Add(sendMeter);
-        var row=Actions(files);
-        retry=Button(row,"重试发送",RunSending,"refresh");
-        retry.SetResourceReference(FrameworkElement.StyleProperty,"Primary");
-        pause=Button(row,"暂停发送",() => pausing?.Cancel(),"pause");
-        cancel=Button(row,"取消发送",CancelOutgoing,"close");
-        abandon=Button(row,"放弃此项",async () =>
-        {
-            if (outgoing is { } job)
-            {
-                CancelOutgoing();
-                SkipFolder(job.Group);
-                outgoing=null;
-                Refresh();
-                await RunSending();
-            }
-        },"trash");
-        abandon.SetResourceReference(FrameworkElement.StyleProperty,"Caution");
-        files.Children.Add(roomOutgoingList);
-        emptyActivity.SetResourceReference(FrameworkElement.StyleProperty,"WorkspaceState");
-        var emptyDock = new DockPanel();
-        var emptyGlyph = new Glyph { Kind="transfer", Width=19, Height=19, Margin=new(0,1,9,0), VerticalAlignment=VerticalAlignment.Top };
-        emptyGlyph.SetResourceReference(Control.ForegroundProperty,"Accent");
-        emptyDock.Children.Add(emptyGlyph);
-        var emptyBody = new StackPanel();
-        emptyBody.Children.Add(new TextBlock { Text="还没有传输", FontSize=13, FontWeight=FontWeights.SemiBold });
-        var emptyHint = new TextBlock { Text="连接设备后，进度与结果会显示在这里。", TextWrapping=TextWrapping.Wrap };
-        emptyHint.SetResourceReference(FrameworkElement.StyleProperty,"Low");
-        emptyBody.Children.Add(emptyHint);
-        emptyDock.Children.Add(emptyBody);
-        emptyActivity.Child=emptyDock;
-        files.Children.Add(emptyActivity);
-        files.Children.Add(incomingList);
         Status("连接另一台设备后即可开始传输。");
         Refresh(notify:false);
     }
@@ -231,18 +188,10 @@ internal sealed partial class BrowserWorkspace : IDisposable
 
     internal void Refresh(bool notify = true)
     {
-        var peer=transfers.Peer;
         RefreshGroups();
         RefreshKnownControls();
-        Show(pause,sending is not null && sendStage != "checking");
-        Show(cancel,(sending is not null && sendStage != "checking") || (outgoing is not null && sendStage is "paused" or "interrupted"));
-        retry.Content = sendStage == "paused" ? "继续发送" : "重试发送";
-        Show(retry,sending is null && peer is not null && outgoing?.Peer==peer &&
-            (sendStage != "canceled" || transfers.SupportsControls) &&
-            (outgoing?.Binding is null || transfers.CanSendClipboard(outgoing.Binding)));
-        Show(abandon,sending is null && outgoing is not null);
+        UpdateSendControls();
         foreach (var row in incoming.Keys) if (row.Status is "paused" or "interrupted" or "canceled" or "failed") PaintIncoming(row);
-        Show(emptyActivity,!HasActivity);
         if (notify) main.RefreshConnectionView();
     }
 
@@ -622,7 +571,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
                     else
                     {
                         outgoing = null;
-                        sent.Text = "剪贴板绑定已解除，剪贴板内容未发送。";
+                        ReportSend(job,"abandoned","剪贴板绑定已解除，剪贴板内容未发送。");
                         Refresh();
                         await RunSending();
                     }
@@ -693,6 +642,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
             var jobs = BuildShareJobs(sources,transfers,peer);
             if (sendQueue.Count + jobs.Count > 5000) throw new IOException("发送队列最多 5000 项。");
             sendQueue.AddRange(jobs);
+            UpdatePendingCount();
             if (outgoing is null) await RunSending();
         }
         catch (Exception ex) when (Expected(ex)) { if (!closed) main.ToastMessage(Message(ex)); }
@@ -775,6 +725,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
             onReady?.Invoke();
             if (target is not null) { await StartRoomUpload(target,[job]); return; }
             sendQueue.Add(job);
+            UpdatePendingCount();
             main.ToastMessage($"{label}已加入传输队列，等待对方接收。");
             if (outgoing is null) _ = RunSending();
         }
@@ -800,8 +751,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
         if (sending is not null) { sending.Cancel(); return; }
         if (outgoing is not { } job) return;
         if (job.Item is { } item && job.Attempted) transfers.CancelOutgoing(item);
-        sendStage = "canceled";
-        sent.Text = "已取消发送 · " + job.Name;
+        ReportSend(job,"canceled");
         Refresh();
     }
 
@@ -836,11 +786,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
             using var prep = CancellationTokenSource.CreateLinkedTokenSource(cancelToken.Token,pauseToken.Token,disconnected);
             sending=cancelToken;
             pausing=pauseToken;
-            sendStage="preparing";
-            sent.Text="正在准备 · " + job.Name;
-            sendMeter.IsIndeterminate=true;
-            Show(sendMeter,true);
-            Refresh();
+            ReportSend(job,"preparing");
             try
             {
                 job.Item ??= await job.Prepare(prep.Token);
@@ -848,13 +794,13 @@ internal sealed partial class BrowserWorkspace : IDisposable
                 job.Attempted=true;
                 await transfers.SendAsync(job.Item,retrying,cancelToken.Token,pauseToken.Token);
                 outgoing=null;
-                sent.Text="已发送 · " + job.Name;
+                ReportSend(job,"done");
             }
             catch (BrowserTransferDeclined ex)
             {
                 SkipFolder(job.Group);
                 outgoing=null;
-                sent.Text=ex.Message + " · " + job.Name;
+                ReportSend(job,"skipped",ex.Message);
             }
             catch (Exception ex) when (Expected(ex))
             {
@@ -862,14 +808,13 @@ internal sealed partial class BrowserWorkspace : IDisposable
                     disconnected.IsCancellationRequested ? "interrupted" : cancelToken.IsCancellationRequested ? "canceled" :
                     pauseToken.IsCancellationRequested ? "paused" : "interrupted";
                 if (job.Binding is not null && !transfers.CanSendClipboard(job.Binding)) outgoing = null;
-                sent.Text=(ex is OperationCanceledException ? sendStage switch {
-                    "paused"=>"已暂停发送", "canceled"=>"已取消发送", _=>"连接已断开"
-                } : Message(ex)) + " · " + job.Name;
+                ReportSend(job,outgoing is null ? "abandoned" : sendStage,
+                    ex is OperationCanceledException ? (sendStage=="interrupted" ? "连接已断开。" : "") : Message(ex));
             }
             finally
             {
                 sending=pausing=null;
-                if (!closed) { Show(sendMeter,false); Refresh(); }
+                if (!closed) UpdateSendControls();
             }
             bool resume = resumeRequested && sendStage is "paused" or "interrupted" or "canceled";
             resumeRequested=false;
@@ -902,70 +847,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
         }
         else if (receiveRequests.Remove(row,out var request)) request.Dispose();
         if (row.Kind == BrowserTransfers.ClipboardFilesKind) TrackClipboardFileOffer(row);
-        if(row.Status=="expired")
-        {
-            roomOffers.Remove(row);
-            if(incoming.Remove(row,out var expired))
-            {
-                incomingList.Children.Remove(expired.Container);
-            }
-            return;
-        }
-        if(!incoming.TryGetValue(row,out var ui))
-        {
-            var label=new TextBlock { TextWrapping=TextWrapping.Wrap, FontWeight=FontWeights.SemiBold };
-            var detail=new TextBlock { TextWrapping=TextWrapping.Wrap };
-            detail.SetResourceReference(FrameworkElement.StyleProperty,"Low");
-            var meter=new ProgressBar { Margin=new(0,6,0,0) };
-            AutomationProperties.SetName(meter,"接收进度");
-            var body=new StackPanel();
-            body.Children.Add(label); body.Children.Add(detail); body.Children.Add(meter);
-            var container=new Border { Child=body, Margin=new(0,8,0,0) };
-            container.SetResourceReference(FrameworkElement.StyleProperty,"WorkspaceState");
-            incomingList.Children.Add(container);
-            ui=(container,detail,meter,Actions(body));
-            label.Text=row.Relative ?? row.Name;
-            incoming[row]=ui;
-        }
-        var stage=row.Status switch { "waiting"=>"等待接收","receiving"=>"接收中","checking"=>"正在校验","done"=>"已完成",
-            "paused"=>"已暂停","interrupted"=>"已中断","canceled"=>"已取消","skipped"=>"已拒绝",_=>"失败" };
-        ui.Status.Text=(roomOffers.TryGetValue(row,out var source) ? source.Name+" · " : "")+$"{stage} · {FileSize.Format(row.Count)} / {FileSize.Format(row.Size)}";
-        if (row.Status=="waiting" && row.Group is { } group)
-            ui.Status.Text += $" · 整个文件夹：{row.Relative?.Split('/')[0]} · {FileSize.Format(group.Size)}";
-        ui.Status.SetResourceReference(TextBlock.ForegroundProperty,row.Status switch { "done"=>"Success", "failed"=>"Warn", _=>"Soft" });
-        ui.Meter.IsIndeterminate=row.Status=="checking";
-        ui.Meter.Maximum=Math.Max(1,row.Size);
-        ui.Meter.Value=row.Count;
-        Show(ui.Meter,row.Status is "receiving" or "checking" or "paused" or "interrupted");
-        bool canRetry = engine.CanRetry(row);
-        bool active = engine.Peer == row.Peer;
-        var actionState = (row.Status,canRetry,active);
-        if (Equals(ui.Actions.Tag,actionState)) return;
-        ui.Actions.Tag=actionState;
-        ui.Actions.Children.Clear();
-        if(row.Status=="waiting")
-        {
-            Button(ui.Actions,row.Kind == BrowserTransfers.ClipboardFilesKind ? "接收并复制" :
-                row.Group is null ? "接收" : "接收文件夹",() => RespondToTransfer(row,true),"download");
-            Button(ui.Actions,"拒绝",() => RespondToTransfer(row,false),"close");
-        }
-        if (row.Status=="receiving") Button(ui.Actions,"暂停接收",() => RunReceiveAction(() => engine.PauseAsync(row)),"pause");
-        if (canRetry) Button(ui.Actions,row.Status=="paused" ? "继续接收" : "重试接收",() => engine.RequestRetry(row),"history");
-        if (active && row.Status is "receiving" or "paused" or "interrupted")
-            Button(ui.Actions,"取消接收",() => Decide(row,false),"close");
-        if(row.Status=="done")
-        {
-            if (row.Kind == "file")
-            {
-                main.RecordReceived(roomOffers.ContainsKey(row) ? Guid.NewGuid() : row.Id,row.Path,row.Size,notify:true);
-                Button(ui.Actions,"显示文件",() => main.Locate(row.Path),"folder");
-            }
-            if (row.Kind == BrowserTransfers.ClipboardFilesKind)
-                Button(ui.Actions,"复制文件",() => CopyClipboardFilesAsync(row),"copy");
-            else Button(ui.Actions,"另存为",() => Save(row),"download");
-            if(row.Kind=="text") Button(ui.Actions,"复制文本",() => Copy(row),"copy");
-            if(row.Kind=="image") Button(ui.Actions,"复制图片",() => Copy(row),"copy");
-        }
+        ReportIncoming(row,engine);
     }
     private Task Decide(BrowserIncoming row,bool accept) => RunReceiveAction(() => Receiver(row).DecideAsync(row,accept));
     private Task RespondToTransfer(BrowserIncoming row,bool accept)
@@ -1070,8 +952,8 @@ internal sealed partial class BrowserWorkspace : IDisposable
         }));
         if (outgoing?.Item is { } retained && result.Deleted.Contains(retained.Path))
         {
-            outgoing = null;
-            sent.Text = "发送缓存已清理。需要重试时，请重新选择源内容。";
+            ReportSend(outgoing,"abandoned","发送缓存已清理。需要重试时，请重新选择源内容。");
+            outgoing=null;
         }
         if (!closed) Refresh();
         return result;

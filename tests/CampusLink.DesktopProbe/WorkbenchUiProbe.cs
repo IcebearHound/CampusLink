@@ -13,6 +13,80 @@ using CampusLink.Core;
 
 internal static partial class Program
 {
+    private static TransferActivity OpenTransferActivity(MainWindow main)
+    {
+        var workspace=(RadioButton)main.FindName("WorkNav");
+        workspace.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
+        var tab=(RadioButton)main.FindName("ActivityTab");
+        tab.IsChecked=true;
+        tab.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
+        main.UpdateLayout();
+        return (TransferActivity)((ContentControl)main.FindName("BrowserActivity")).Content;
+    }
+
+    private static async Task VerifyTransferActivity(MainWindow main,string? output)
+    {
+        var feed=OpenTransferActivity(main);
+        Require(Elements<TextBlock>(feed).Any(t=>t.IsVisible && t.Text=="还没有传输"),"Missing empty activity state.");
+        var done=Enumerable.Range(1,1000).Select(i=>feed.Add($"课件 {i}.pdf","书房电脑",true)).ToArray();
+        foreach (var item in done) item.Update("done",size:4120);
+        var paused=feed.Add("复习资料.zip","实验室电脑",false);
+        paused.Update("paused",size:234881024,bytes:36700160);
+        var active=feed.Add("设计稿/封面.png","客厅电脑",true);
+        active.Update("sending",size:5432100,bytes:3210000,queued:3);
+        var request=feed.Add("答辩录像.mp4","平板电脑",false);
+        request.Update("waiting",size:272629760);
+        await Flush();
+        Require(Shown().Length==24 && Shown()[0]==request.View && Shown()[1]==active.View && Shown()[2]==paused.View &&
+            ((RadioButton)main.FindName("ActivityTab")).Content.ToString()!.Contains("待确认"),
+            "Long queues should create just the first page and prioritize consent and active jobs.");
+        if (output is not null) await SaveWindow(main,Path.Combine(output,"activity.png"));
+        Press(main,"显示更多传输");
+        await Flush();
+        Require(Shown().Length==48,"Activity pagination did not append the second page.");
+        var input=Elements<TextBox>(feed).Single(t=>AutomationProperties.GetName(t)=="搜索传输");
+        input.Text="实验室";
+        await Flush();
+        Require(Shown().Length==1 && Shown()[0]==paused.View,"Transfer search should match peer names.");
+        var filter=Elements<ComboBox>(feed).Single(t=>AutomationProperties.GetName(t)=="传输状态");
+        filter.SelectedItem="已完成";
+        await Flush();
+        Require(Shown().Length==0,"The status filter should intersect the search query.");
+        Press(main,"查看待确认");
+        await Flush();
+        Require(Shown().Length==1 && Shown()[0]==request.View && input.Text=="","Waiting items must remain discoverable past filters.");
+        filter.SelectedIndex=0;
+        var outgoing=Elements<ComboBox>(feed).Single(t=>AutomationProperties.GetName(t)=="传输方向");
+        outgoing.SelectedItem="发送";
+        input.Text="封面";
+        await Flush();
+        Require(Shown().Length==1 && Shown()[0]==active.View,"Transfer direction and filename filters should compose.");
+        outgoing.SelectedIndex=0;
+        input.Clear();
+        var pending=main.Dispatcher.InvokeAsync(()=>Press(main,"清除已完成"));
+        using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var popup=await WaitWindow("清除已完成记录？",limit.Token);
+        active.Update("done",size:5432100);
+        Press(popup,"清除记录");
+        await pending;
+        await Flush();
+        Require(Shown().Length==3 && Shown().Contains(active.View!) && done.All(i=>i.View is null),
+            "Clearing completed items must preserve jobs that finished after confirmation opened.");
+        feed.Remove(request);
+        feed.Remove(active);
+        feed.Remove(paused);
+        await Flush();
+        Require(Shown().Length==0 && ((RadioButton)main.FindName("ActivityTab")).Content.ToString()=="传输活动",
+            "Removing settled items must clear the status indicator.");
+        var groups=(RadioButton)main.FindName("GroupsTab");
+        groups.IsChecked=true;
+        groups.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
+        Console.WriteLine("PASS 1,003 transfer records, deferred rows, priority, combined filters, pending access and safe cleanup");
+
+        TransferActivity.Row[] Shown()=>Elements<TransferActivity.Row>(feed).Where(r=>r.IsVisible).ToArray();
+        async Task Flush() { await Dispatcher.Yield(DispatcherPriority.ApplicationIdle); main.UpdateLayout(); }
+    }
+
     private static async Task VerifyWorkspaceFiles(MainWindow main,string? output)
     {
         using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(20));

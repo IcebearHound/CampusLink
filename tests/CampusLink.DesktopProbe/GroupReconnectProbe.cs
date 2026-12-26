@@ -102,6 +102,7 @@ internal static partial class Program
             if (new KnownDevicesStore(profiles[0].Root).Devices.Any(d=>d.AutoConnect || d.AutoDesktop))
                 throw new IOException("组信任覆盖了逐台设备或远程权限。");
             var browser=(BrowserWorkspace)typeof(MainWindow).GetField("browser",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(host)!;
+            await VerifyDelivery(browser);
             var live=browser.GetType().GetMethod("LiveSaved",BindingFlags.Instance|BindingFlags.NonPublic)!;
             var cLink=live.Invoke(browser,[identities[2].Mailbox])!;
             var engine=(BrowserTransfers)cLink.GetType().GetField("Engine")!.GetValue(cLink)!;
@@ -123,6 +124,65 @@ internal static partial class Program
         }
         finally { foreach (var window in windows) if (window is not null) Dispose(window); }
 
+        async Task VerifyDelivery(BrowserWorkspace browser)
+        {
+            var names=new[] { "课程安排.txt","讲义.pdf" };
+            var sources=names.Select(name=>new Source(Path.Combine(root.FullName,name),name)).ToArray();
+            foreach (var source in sources) File.WriteAllText(source.Local,source.Relative+" 版本 2");
+            var target=windows[1].WidgetWorkspace;
+            target.Open();
+            var original=Path.Combine(target.Root,names[0]);
+            File.WriteAllText(original,"保留的原件");
+            var pending=windows[0].Dispatcher.InvokeAsync(()=>browser.SendToRoom(sources)).Task.Unwrap();
+            var picker=await WaitWindow("发送文件",token);
+            Press(picker,"全选");
+            Press(picker,"发送");
+            await pending.WaitAsync(token);
+            foreach (var window in windows) OpenTransferActivity(window);
+            var feed=browser.ActivityPanel;
+            await Until(()=>Elements<TextBlock>(feed).Count(t=>t.IsVisible && t.Text=="已发送")==4,
+                "two sent files for each recipient must survive subsequent jobs");
+            foreach (var window in windows.Skip(1))
+            {
+                var inbox=(ContentControl)window.FindName("BrowserActivity");
+                await Until(()=>Elements<Button>(inbox).Count(b=>b.IsVisible && Equals(b.Content,"显示文件"))==2,
+                    "both received items should have a locate action");
+                foreach (var name in names)
+                    Require(Directory.EnumerateFiles(window.WidgetWorkspace.Root).Any(f=>File.ReadAllText(f)==name+" 版本 2"),
+                        "The activity feed must point to a completed group transfer.");
+            }
+            Require(File.ReadAllText(original)=="保留的原件" && Elements<TextBlock>(windows[1]).Any(t=>t.IsVisible &&
+                t.Text.StartsWith("已保存为：") && File.Exists(Path.Combine(target.Root,t.Text["已保存为：".Length..]))),
+                "A name collision should leave the original untouched and show the actual saved name.");
+            if (preview is not null) await SaveWindow(windows[1],Path.ChangeExtension(preview,".received.png"));
+            Console.WriteLine("PASS live group transfer, per-recipient send history, verified receive actions and renamed copies");
+
+            // One byte above the confirmation boundary. No payload should leave this profile.
+            var large=new Source(Path.Combine(root.FullName,"确认测试.bin"),"确认测试.bin");
+            using (var file=File.Create(large.Local)) file.SetLength(BrowserTransfers.ConfirmationBytes+1);
+            try
+            {
+                var offer=windows[0].Dispatcher.InvokeAsync(()=>browser.SendToRoom([large])).Task.Unwrap();
+                picker=await WaitWindow("发送文件",token);
+                Elements<ListBox>(picker).Single().SelectedIndex=0;
+                Press(picker,"发送");
+                await Until(()=>windows.Skip(1).Any(w=>FindButton(w,"接收") is not null),"a single selected peer awaits consent");
+                var receiver=windows.Skip(1).Single(w=>FindButton(w,"接收") is not null);
+                Press(windows[0],"暂停发送");
+                await offer.WaitAsync(token);
+                await Until(()=>FindButton(windows[0],"继续发送") is not null && FindButton(receiver,"接收") is null,
+                    "paused offers keep the resume action and retire the old consent buttons");
+                Press(windows[0],"继续发送");
+                await Until(()=>FindButton(receiver,"接收") is not null,"resume must ask again for an unapproved offer");
+                if (preview is not null) await SaveWindow(receiver,Path.ChangeExtension(preview,".waiting.png"));
+                Press(receiver,"拒绝");
+                await Until(()=>Elements<TextBlock>(feed).Any(t=>t.IsVisible && t.Text=="已拒绝"),"rejection should not be counted as a success");
+                Require(windows.Skip(1).All(w=>!File.Exists(Path.Combine(w.WidgetWorkspace.Root,large.Relative))) &&
+                    windows.Skip(1).All(w=>w.Requests.Count==0),"Rejected content must not arrive or leave a pending request.");
+                Console.WriteLine("PASS single-recipient approval, pause, resume without implied consent and refusal in the Windows activity feed");
+            }
+            finally { File.Delete(large.Local); }
+        }
         MainWindow Create(Profile profile)
         {
             var window=new MainWindow(new RelayState(profile),deadService) { ShowInTaskbar=false,ShowActivated=false };

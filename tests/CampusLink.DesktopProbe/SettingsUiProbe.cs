@@ -69,6 +69,7 @@ internal static partial class Program
                 "The toolbar should reach all pairing methods in one action.");
             picker.Close();
             await VerifyWorkspaceFiles(window,output);
+            await VerifyTransferActivity(window,output);
             Navigate("Connect");
             Require(new[] { "新建设备组", "编辑设备组", "添加设备", "加入配对", "创建在线邀请", "附近配对", "离线配对" }.All(HasButtonIcon),
                 "Device group and pairing actions must be distinct and have glyphs.");

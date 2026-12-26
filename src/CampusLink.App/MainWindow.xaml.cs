@@ -87,6 +87,12 @@ public partial class MainWindow : Window
         InitializeGroupWorkspaceWatch();
         _ = Task.Run(() => SharedFiles.PruneAbandonedParts(DateTime.UtcNow.AddDays(-7)));
         BrowserActivity.Content = browser.ActivityPanel;
+        browser.ActivityPanel.ActiveChanged+=(waiting,active,stopped)=>
+        {
+            ActivityTab.Content=waiting>0 ? $"传输活动 · {waiting} 项待确认" : active>0 ? $"传输活动 · {active} 项进行中" :
+                stopped>0 ? $"传输活动 · {stopped} 项需处理" : "传输活动";
+            AutomationProperties.SetName(ActivityTab,ActivityTab.Content.ToString());
+        };
         pages = new() { ["Connect"] = browser.PairingPanel, ["Clipboard"] = ClipboardPage(), ["Usage"] = new UsagePage(Usage), ["Settings"] = OptionsPage() };
         IsVisibleChanged += (_, _) =>
         {
@@ -272,6 +278,9 @@ public partial class MainWindow : Window
         {
             case Key.O: _=PickAsync(false,this); break;
             case Key.N: browser.AddDevice(); break;
+            case Key.F when state.Page=="Workspace" && ActivityTab.IsChecked==true:
+                browser.ActivityPanel.FocusSearch();
+                break;
             case Key.F when state.Page=="Workspace" && GroupsTab.IsChecked==true:
                 if (!browser.FocusFileSearch(localFiles)) ToastMessage("当前工作区还没有可搜索的文件。");
                 break;
