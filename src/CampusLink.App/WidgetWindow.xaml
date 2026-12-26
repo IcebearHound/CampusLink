@@ -4,7 +4,7 @@
  AllowsTransparency="True" Background="Transparent" Foreground="{DynamicResource Ink}" ShowInTaskbar="False" ShowActivated="False" Topmost="{Binding WidgetPinned, Mode=OneWay}"
  WindowStartupLocation="Manual" FontFamily="{StaticResource BodyFont}" UseLayoutRounding="True"
  AllowDrop="True" PreviewDragEnter="Over" PreviewDragOver="Over" PreviewDragLeave="Leave" PreviewDrop="DropIncoming"
- PreviewMouseMove="FileMove" PreviewMouseLeftButtonUp="FileUp">
+ PreviewMouseMove="FileMove" PreviewMouseLeftButtonUp="FileUp" PreviewKeyDown="WidgetKeyDown">
  <Window.Resources>
   <Style x:Key="WidgetScrollPage" TargetType="RepeatButton">
    <Setter Property="Focusable" Value="False"/>
@@ -65,13 +65,13 @@
  </Window.Resources>
  <Border x:Name="WidgetFrame" CornerRadius="{StaticResource PopupCornerRadius}" Background="{DynamicResource Bg}" BorderBrush="{DynamicResource Line}" BorderThickness="1">
   <Grid Margin="15,11,15,13">
-   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
    <Border Background="Transparent" MouseLeftButtonDown="MoveWidget">
     <Grid>
      <StackPanel Orientation="Horizontal" VerticalAlignment="Center" IsHitTestVisible="False">
       <Image Source="Assets/CampusLink.png" Width="26" Height="26" Margin="0,0,8,0" RenderOptions.BitmapScalingMode="HighQuality"/>
       <StackPanel><TextBlock x:Name="WidgetHeading" Text="CampusLink" FontSize="15" FontWeight="SemiBold"/>
-       <TextBlock x:Name="WidgetStatus" Style="{StaticResource Low}" FontSize="11"/></StackPanel>
+       <TextBlock x:Name="WidgetStatus" Style="{StaticResource Low}" FontSize="12"/></StackPanel>
      </StackPanel>
      <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
       <CheckBox x:Name="PinWidget" Content="置顶" IsChecked="{Binding WidgetPinned}" FontSize="12" ToolTip="将小组件保持在其他窗口上方" Margin="0,0,4,0"/>
@@ -79,32 +79,38 @@
      </StackPanel>
     </Grid>
    </Border>
-   <Border x:Name="SendCard" Grid.Row="1" Margin="0,11,0,12" CornerRadius="11" Background="{DynamicResource Tint}"
+   <Border x:Name="SendCard" Grid.Row="1" Margin="0,10,0,7" CornerRadius="12" Background="{DynamicResource Tint}"
     BorderBrush="{DynamicResource Line}" BorderThickness="1" Padding="10">
     <DockPanel>
-     <Button DockPanel.Dock="Right" Style="{StaticResource Primary}" ui:Glyph.Icon="file" Content="选择" Click="Pick" Padding="10,4" MinHeight="29"/>
+     <Button DockPanel.Dock="Right" ui:Glyph.Icon="folder" Click="PickFolder" Padding="8,4" MinHeight="32" Margin="5,0,0,0"
+      ToolTip="选择文件夹" AutomationProperties.Name="选择文件夹"/>
+     <Button DockPanel.Dock="Right" Style="{StaticResource Primary}" ui:Glyph.Icon="plus" Content="文件" Click="Pick" Padding="9,4" MinHeight="32"
+      ToolTip="选择文件" AutomationProperties.Name="选择文件"/>
      <ui:Glyph x:Name="SendIcon" DockPanel.Dock="Left" Kind="upload" Foreground="{DynamicResource Accent}" Margin="0,0,8,0"/>
      <StackPanel VerticalAlignment="Center"><TextBlock x:Name="SendLabel" Text="拖入文件或文件夹" FontWeight="SemiBold" Foreground="{DynamicResource Accent}"/>
-      <TextBlock x:Name="WidgetPeer" Style="{StaticResource Low}" FontSize="11" TextTrimming="CharacterEllipsis" Margin="0,3,7,0"/></StackPanel>
+      <TextBlock x:Name="WidgetPeer" Style="{StaticResource Low}" FontSize="12" TextTrimming="CharacterEllipsis" Margin="0,3,7,0"/></StackPanel>
     </DockPanel>
    </Border>
    <Grid Grid.Row="2">
-    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-    <DockPanel Margin="0,0,0,7">
-     <TextBlock DockPanel.Dock="Right" x:Name="WorkspaceCount" Style="{StaticResource Low}" FontSize="11" VerticalAlignment="Center"/>
+    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+    <DockPanel Margin="0,0,0,4" MinHeight="30">
+     <Button DockPanel.Dock="Right" x:Name="ToggleSearch" Style="{StaticResource Quiet}" ui:Glyph.Icon="search" Click="ToggleWidgetSearch" MinHeight="28" IsEnabled="False"
+      Padding="6,4" Margin="6,0,0,0" ToolTip="搜索文件 · Ctrl+F" AutomationProperties.Name="搜索文件" AutomationProperties.AcceleratorKey="Ctrl+F"/>
+     <TextBlock DockPanel.Dock="Right" x:Name="WorkspaceCount" Style="{StaticResource Low}" FontSize="12" VerticalAlignment="Center"/>
      <ui:Glyph DockPanel.Dock="Left" Kind="folder" Width="16" Height="16" Foreground="{DynamicResource Accent}" Margin="0,0,7,0"/>
-     <TextBlock Text="共享文件" FontSize="14" FontWeight="SemiBold"/>
+     <TextBlock Text="共享文件" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"/>
     </DockPanel>
-    <Border x:Name="EmptyWorkspace" Grid.Row="1" CornerRadius="10" Background="{DynamicResource Inset}" Padding="11">
+    <ContentControl x:Name="SearchHost" Grid.Row="1" Margin="0,0,0,7" Visibility="Collapsed"/>
+    <Border x:Name="EmptyWorkspace" Grid.Row="2" CornerRadius="10" Background="{DynamicResource Inset}" Padding="8">
      <StackPanel VerticalAlignment="Center">
       <Border Style="{StaticResource IconTile}" HorizontalAlignment="Center" Margin="0,0,0,8">
        <ui:Glyph Kind="folder" Width="21" Height="21"/>
       </Border>
       <TextBlock x:Name="EmptyTitle" Text="正在读取共享文件…" HorizontalAlignment="Center" FontWeight="SemiBold"/>
-      <TextBlock x:Name="EmptyDetail" Style="{StaticResource Low}" HorizontalAlignment="Center" FontSize="11" Margin="0,6,0,0"/>
+      <TextBlock x:Name="EmptyDetail" Style="{StaticResource Low}" HorizontalAlignment="Center" FontSize="12" Margin="0,5,0,0"/>
      </StackPanel>
     </Border>
-    <ListBox x:Name="WorkspaceList" Grid.Row="1" Visibility="Collapsed" Background="Transparent" BorderThickness="0"
+    <ListBox x:Name="WorkspaceList" Grid.Row="2" Visibility="Collapsed" Background="Transparent" BorderThickness="0"
      Foreground="{DynamicResource Ink}" SelectionMode="Extended" SelectionChanged="WorkspaceSelectionChanged" PreviewKeyDown="WorkspaceKey" AutomationProperties.Name="共享文件"
      VirtualizingPanel.ScrollUnit="Pixel" VirtualizingPanel.VirtualizationMode="Recycling">
       <ListBox.Template><ControlTemplate TargetType="ListBox">
@@ -121,7 +127,7 @@
         </Border>
         <ControlTemplate.Triggers>
          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Row" Property="Background" Value="{DynamicResource Hover}"/></Trigger>
-         <Trigger Property="IsSelected" Value="True"><Setter TargetName="Row" Property="Background" Value="{DynamicResource Tint}"/></Trigger>
+         <Trigger Property="IsSelected" Value="True"><Setter TargetName="Row" Property="Background" Value="{DynamicResource Tint}"/><Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource HeroLine}"/></Trigger>
          <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource Accent}"/></Trigger>
         </ControlTemplate.Triggers>
        </ControlTemplate></Setter.Value></Setter>
@@ -130,7 +136,7 @@
        <Border Background="Transparent" Padding="9,6" Cursor="Hand"
         ToolTip="{Binding Local}" PreviewMouseLeftButtonDown="FileDown">
         <Border.ContextMenu><ContextMenu Opened="WorkspaceMenuOpened">
-         <MenuItem Header="共享给当前设备" Click="ShareMenu"><MenuItem.Icon><ui:Glyph Kind="transfer" Width="15" Height="15"/></MenuItem.Icon></MenuItem>
+         <MenuItem Header="共享给当前设备" Click="ShareMenu" InputGestureText="Ctrl+Enter"><MenuItem.Icon><ui:Glyph Kind="transfer" Width="15" Height="15"/></MenuItem.Icon></MenuItem>
          <MenuItem Header="在资源管理器中显示" Click="LocateMenu"><MenuItem.Icon><ui:Glyph Kind="folder" Width="15" Height="15"/></MenuItem.Icon></MenuItem>
          <MenuItem Header="复制路径" Click="CopyMenu"><MenuItem.Icon><ui:Glyph Kind="copy" Width="15" Height="15"/></MenuItem.Icon></MenuItem>
          <Separator/>
@@ -143,25 +149,31 @@
          </Border>
          <StackPanel>
           <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold"/>
-          <TextBlock Text="{Binding Detail}" Style="{StaticResource Low}" FontSize="11"/>
+          <TextBlock Text="{Binding Detail}" Style="{StaticResource Low}" FontSize="12"/>
          </StackPanel>
         </DockPanel>
        </Border>
       </DataTemplate></ListBox.ItemTemplate>
     </ListBox>
    </Grid>
-   <Grid Grid.Row="3" Margin="0,9,0,0">
+   <Border x:Name="WidgetNotice" Grid.Row="3" Visibility="Collapsed" CornerRadius="8" Background="{DynamicResource Tint}" Padding="9,6" Margin="0,5,0,0">
+    <TextBlock x:Name="NoticeText" TextWrapping="Wrap" MaxHeight="40" TextTrimming="CharacterEllipsis" FontSize="12" AutomationProperties.LiveSetting="Polite"/>
+   </Border>
+   <Grid Grid.Row="4" Margin="0,6,0,0" MinHeight="30">
     <DockPanel x:Name="WorkspaceFooter">
-     <Button DockPanel.Dock="Right" ui:Glyph.Icon="external" Content="打开共享文件夹" Click="OpenFolder" Style="{StaticResource Quiet}" Padding="5,3" MinHeight="25" FontSize="11"/>
+     <Button DockPanel.Dock="Right" ui:Glyph.Icon="external" Content="打开共享文件夹" Click="OpenFolder" Style="{StaticResource Quiet}" Padding="5,3" MinHeight="28" FontSize="12"/>
      <Button DockPanel.Dock="Right" ui:Glyph.Icon="widget" Click="OpenMain" Style="{StaticResource Quiet}" Padding="5,3" MinHeight="25"
       ToolTip="打开主窗口" AutomationProperties.Name="打开主窗口"/>
-     <TextBlock x:Name="Hint" Text="可拖出文件或文件夹" Style="{StaticResource Low}" FontSize="11" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+     <TextBlock Text="可拖出文件或文件夹" Style="{StaticResource Low}" FontSize="12" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
     </DockPanel>
     <DockPanel x:Name="SelectionFooter" Visibility="Collapsed">
-     <Button DockPanel.Dock="Right" ui:Glyph.Icon="trash" Content="移除" Click="RemoveSelected" Style="{StaticResource Quiet}"
-      Padding="7,3" MinHeight="25" FontSize="11" AutomationProperties.Name="移除所选"/>
-     <Button DockPanel.Dock="Right" Content="清除选择" Click="ClearSelection" Style="{StaticResource Quiet}" Padding="7,3" MinHeight="25" FontSize="11"/>
-     <TextBlock x:Name="SelectionCount" Style="{StaticResource Low}" FontSize="11" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+     <Button x:Name="SendSelection" DockPanel.Dock="Right" Style="{StaticResource Primary}" ui:Glyph.Icon="send" Content="发送" Click="ShareMenu"
+      Padding="9,4" MinHeight="30" Margin="5,0,0,0" AutomationProperties.Name="发送所选" AutomationProperties.AcceleratorKey="Ctrl+Enter" ToolTipService.ShowOnDisabled="True"/>
+     <Button DockPanel.Dock="Right" x:Name="RemoveSelection" ui:Glyph.Icon="trash" Content="移除" Click="RemoveSelected" Style="{StaticResource Quiet}" ToolTipService.ShowOnDisabled="True"
+      Padding="7,3" MinHeight="28" FontSize="12" AutomationProperties.Name="移除所选"/>
+     <Button DockPanel.Dock="Left" ui:Glyph.Icon="close" Click="ClearSelection" Style="{StaticResource Quiet}" Padding="5,3" MinHeight="28"
+      ToolTip="清除选择 · Esc" AutomationProperties.Name="清除选择"/>
+     <TextBlock x:Name="SelectionCount" Style="{StaticResource Low}" FontSize="12" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
     </DockPanel>
    </Grid>
   </Grid>

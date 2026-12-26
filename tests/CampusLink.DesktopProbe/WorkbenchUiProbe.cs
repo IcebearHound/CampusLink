@@ -186,6 +186,70 @@ internal static partial class Program
         finally { view.Close(); }
         Console.WriteLine("PASS current-folder navigation, search, natural and size order, cross-page batch send, cancel and recoverable removal");
 
+        var widget=new WidgetWindow((RelayState)main.DataContext,main) { Topmost=false };
+        try
+        {
+            widget.Show();
+            var list=(ListBox)widget.FindName("WorkspaceList");
+            await Until(()=>list.Items.Count==16);
+            Require(FindButton(widget,"选择文件") is not null && FindButton(widget,"选择文件夹") is not null,
+                "The widget should support both native pickers.");
+            Require(Elements<TextBlock>(widget).Any(t=>t.IsVisible && t.Text=="报告 2.pdf"),"File names should use the same natural sort order as the main workspace.");
+            if (output is not null) await SaveWindow(widget,Path.Combine(output,"widget-files.png"));
+            Press(widget,"搜索文件");
+            widget.UpdateLayout();
+            var filter=Elements<TextBox>(widget).Single(t=>AutomationProperties.GetName(t)=="搜索小组件文件");
+            filter.Text="报告 1";
+            list.SelectAll();
+            widget.UpdateLayout();
+            Require(list.SelectedItems.Count==6 && FindButton(widget,"发送所选") is { IsEnabled:false } &&
+                FindButton(widget,"移除所选") is { IsEnabled:true },"Widget selection includes visible matches only and requires an online destination to send.");
+            filter.Text="没有这种文件";
+            widget.UpdateLayout();
+            Require(list.SelectedItems.Count==0 && !list.IsVisible && ((TextBlock)widget.FindName("EmptyTitle")).Text=="没有匹配文件",
+                "Widget filtering should not leave a hidden selection.");
+            if (output is not null) await SaveWindow(widget,Path.Combine(output,"widget-empty.png"));
+            Press(widget,"关闭搜索");
+            widget.UpdateLayout();
+            Require(list.Items.Count==16 && !filter.IsVisible && list.SelectedItems.Count==0,
+                "Closing the widget search should return to all files without selecting anything.");
+        }
+        finally { widget.Close(); }
+
+        sent=null;
+        var target=new RemoteDesktop.FileTarget(()=>files,()=>true,items=>{ sent=items.ToArray(); return Task.CompletedTask; });
+        var remote=main.CreateRemoteTransferWidget(new("实验室电脑",false,target,()=>true));
+        try
+        {
+            remote.Topmost=false;
+            remote.Show();
+            var list=(ListBox)remote.FindName("WorkspaceList");
+            await Until(()=>list.Items.Count==16);
+            Press(remote,"搜索文件");
+            remote.UpdateLayout();
+            var filter=Elements<TextBox>(remote).Single(t=>t.IsVisible && AutomationProperties.GetName(t)=="搜索小组件文件");
+            filter.Text="报告 1.PDF";
+            list.SelectAll();
+            filter.Text="报告 1";
+            Require(list.Items.Count==6 && list.SelectedItems.Count==0,"A broader search must also clear the existing selection.");
+            list.SelectAll();
+            list.SelectedItems.Remove(list.Items[0]);
+            remote.UpdateLayout();
+            Require(((TextBlock)remote.FindName("WidgetPeer")).Text=="发送给 实验室电脑","Missing peer in the widget.");
+            if (output is not null) await SaveWindow(remote,Path.Combine(output,"widget-selected.png"));
+            Press(remote,"发送所选");
+            await Until(()=>sent is not null);
+            Require(sent is { Length:5 } && sent.All(s=>s.Relative.StartsWith("报告 1") && s.Relative!="报告 1.pdf") &&
+                files.Browse("").Count==16,"The remote widget should send only checked matches without duplicating workspace files.");
+            Require(((TextBlock)remote.FindName("NoticeText")).IsVisible && ((TextBlock)remote.FindName("SelectionCount")).Text=="已选 5 项",
+                "Transfer feedback should coexist with the selection.");
+            if (output is not null) await SaveWindow(remote,Path.Combine(output,"widget-sent.png"));
+            Press(remote,"清除选择");
+            Require(list.SelectedItems.Count==0 && list.Items.Count==6,"Clearing widget selection should preserve the filter.");
+        }
+        finally { remote.Close(); }
+        Console.WriteLine("PASS widget search, clear, offline safeguards and selective remote batch send");
+
         async Task Until(Func<bool> condition)
         {
             do

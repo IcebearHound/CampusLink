@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Windows.Automation;
 using CampusLink.UI;
 
@@ -7,8 +6,6 @@ namespace CampusLink.App;
 /// <summary>A file browser bound to one directory; navigation never follows the selected device group.</summary>
 internal sealed class WorkspaceBrowser : StackPanel
 {
-    private static readonly StringComparer Names=StringComparer.Create(CultureInfo.CurrentCulture,
-        CompareOptions.IgnoreCase | CompareOptions.NumericOrdering);
     private readonly int pageSize;
     private readonly MainWindow main;
     private readonly WorkspaceFiles files;
@@ -228,7 +225,9 @@ internal sealed class WorkspaceBrowser : StackPanel
         ClearRows();
         string query=search.Query;
         var filtered=entries.Where(e=>e.Name.Contains(query,StringComparison.CurrentCultureIgnoreCase));
-        matches=filtered.OrderBy(e=>e.Size.HasValue).ThenByDescending(e=>bySize ? e.Size : null).ThenBy(e=>e.Name,Names).ToArray();
+        // Browse already returns directories first and natural name order, including for equal sizes.
+        if (bySize) filtered=filtered.OrderBy(e=>e.Size.HasValue).ThenByDescending(e=>e.Size);
+        matches=filtered.ToArray();
         fileCount=matches.Count(e=>e.Size.HasValue);
         tools.Visibility=entries.Count>0 || query.Length>0 ? Visibility.Visible : Visibility.Collapsed;
         count.Text=entries.Count==0 ? "" : query.Length>0 ? $"{matches.Length} / {entries.Count} 项" : $"{entries.Count} 项";

@@ -1,8 +1,12 @@
+using System.Globalization;
+
 namespace CampusLink.Core;
 
 /// <summary>Durable workspace files. Incomplete copies stay out of the visible folder.</summary>
 public sealed class WorkspaceFiles(string root)
 {
+    private static readonly StringComparer Names=StringComparer.Create(CultureInfo.CurrentCulture,
+        CompareOptions.IgnoreCase | CompareOptions.NumericOrdering);
     public string Root { get; } = Path.GetFullPath(root);
     public string RemovedRoot => Root + "-removed";
     internal string StagingRoot => Root + "-parts";
@@ -39,7 +43,7 @@ public sealed class WorkspaceFiles(string root)
             catch (FileNotFoundException) { } // Renamed or deleted during enumeration.
             catch (DirectoryNotFoundException) { }
         }
-        return entries.OrderBy(e => e.Size.HasValue).ThenBy(e => e.Name, StringComparer.CurrentCultureIgnoreCase).ToArray();
+        return entries.OrderBy(e=>e.Size.HasValue).ThenBy(e=>e.Name,Names).ToArray();
     }
 
     public Source BrowseFile(string relative)

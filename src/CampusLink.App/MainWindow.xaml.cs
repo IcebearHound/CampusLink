@@ -33,6 +33,7 @@ public partial class MainWindow : Window
     internal string GroupWorkspaceRoot => Path.Combine(state.DataDirectory,"group-workspaces");
     internal IReadOnlyList<SavedWorkbenchGroup> SavedGroups => state.Options.WorkbenchGroups;
     internal WorkspaceFiles WidgetWorkspace => browser.SelectedWorkspace;
+    internal string? WidgetGroupName => browser.SelectedGroup is null ? null : browser.PeerName;
     internal void StoreGroups(List<SavedWorkbenchGroup> groups)
     {
         state.Options.WorkbenchGroups=groups;
@@ -276,7 +277,7 @@ public partial class MainWindow : Window
         if (Keyboard.Modifiers != ModifierKeys.Control) return;
         switch (e.Key)
         {
-            case Key.O: _=PickAsync(false,this); break;
+            case Key.O: _=PickForGroupAsync(false,this,browser.SelectedGroup,reveal:true); break;
             case Key.N: browser.AddDevice(); break;
             case Key.F when state.Page=="Workspace" && ActivityTab.IsChecked==true:
                 browser.ActivityPanel.FocusSearch();
@@ -333,27 +334,25 @@ public partial class MainWindow : Window
 
     private async void PickLocalFiles(object sender,RoutedEventArgs e) => await PickForGroupAsync(false,this,null);
     private async void PickLocalFolder(object sender,RoutedEventArgs e) => await PickForGroupAsync(true,this,null);
-    internal Task PickAsync(bool folder,Window owner) => PickForGroupAsync(folder,owner,browser.SelectedGroup,reveal:true);
+    internal static string[]? PickWorkspacePaths(bool folder,Window owner,WorkspaceFiles files,string? peer=null)
+    {
+        string kind=folder ? "文件夹" : "文件";
+        string title=peer is null ? $"添加{kind}到共享工作区" : $"选择发给 {peer} 的{kind}";
+        if (folder)
+        {
+            var folders=new OpenFolderDialog { Title=title,Multiselect=true,InitialDirectory=files.Root };
+            return folders.ShowDialog(owner)==true ? folders.FolderNames : null;
+        }
+        var dialog=new OpenFileDialog { Title=title,Multiselect=true,InitialDirectory=files.Root };
+        return dialog.ShowDialog(owner)==true ? dialog.FileNames : null;
+    }
+
     internal async Task PickForGroupAsync(bool folder,Window owner,object? group,bool reveal=false)
     {
         if (ChangingWorkspace) { state.Say("共享工作区正在处理文件，请稍候。"); return; }
-        var files=browser.WorkspaceFor(group);
-        if (files is null) return;
-        if (folder)
-        {
-            var dialog = new OpenFolderDialog { Title = "添加文件夹到共享工作区", Multiselect = true, InitialDirectory = files.Root };
-            if (dialog.ShowDialog(owner) == true) await ImportSelection(dialog.FolderNames);
-        }
-        else
-        {
-            var dialog = new OpenFileDialog { Title = "添加文件到共享工作区", Multiselect = true, InitialDirectory = files.Root };
-            if (dialog.ShowDialog(owner) == true) await ImportSelection(dialog.FileNames);
-        }
-        Task ImportSelection(string[] paths)
-        {
-            if (reveal) Switch("Workspace");
-            return ImportIntoAsync(paths,group,owner);
-        }
+        if (browser.WorkspaceFor(group) is not { } files || PickWorkspacePaths(folder,owner,files) is not { } paths) return;
+        if (reveal) Switch("Workspace");
+        await ImportIntoAsync(paths,group,owner);
     }
 
     internal Task SendSelectedPathsAsync(string[] paths,Window? sendOwner = null) =>
@@ -361,7 +360,8 @@ public partial class MainWindow : Window
 
     private Task ImportIntoAsync(string[] paths,object? group,Window? owner=null) =>
         browser.WorkspaceFor(group) is { } files
-            ? ImportIntoAsync(paths,files,browser.WorkspaceName(group),browser.CaptureGroupSender(group,owner))
+            ? ImportIntoAsync(paths,files,browser.WorkspaceName(group),browser.CaptureGroupSender(group,owner),
+                notice:owner is WidgetWindow widget ? widget.Notice : null)
             : Task.CompletedTask;
 
     internal WidgetWindow CreateRemoteTransferWidget(WidgetWindow.RemoteTransfer transfer) => new(state,this,transfer);

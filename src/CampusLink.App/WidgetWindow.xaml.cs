@@ -1,7 +1,9 @@
 using System.Runtime.InteropServices;
+using System.Windows.Automation;
+using System.Windows.Automation.Peers;
 using System.Windows.Interop;
 using System.Windows.Threading;
-using Microsoft.Win32;
+using CampusLink.UI;
 using Forms = System.Windows.Forms;
 
 namespace CampusLink.App;
@@ -16,9 +18,10 @@ public partial class WidgetWindow : Window
     private bool CanSend => transfer?.Available() ?? main.DeviceConnected;
     private string TransferAccent => transfer?.Hosting==true ? "RemoteHostAccent" : "Accent";
     private readonly DispatcherTimer hintClock = new() { Interval = TimeSpan.FromSeconds(4) };
-    private IReadOnlyList<WorkspaceEntry>? visibleEntries;
+    private readonly SearchField search=new("搜索小组件文件","搜索文件或文件夹");
+    private IReadOnlyList<WorkspaceEntry>? workspaceEntries;
     private WorkspaceFiles? displayedFiles;
-    private bool refreshingWorkspace, workspacePending, restoringSelection;
+    private bool refreshingWorkspace, workspacePending, restoringSelection, sending;
     private enum DropState { None, Ready, Busy, CopyUnavailable, Disconnected }
     private DropState dropState;
     private Point start;
@@ -35,6 +38,8 @@ public partial class WidgetWindow : Window
         this.transfer = transfer;
         InitializeComponent();
         DataContext = state;
+        SearchHost.Content=search;
+        search.Changed+=()=>ApplyWorkspaceFilter(keepSelection:false);
         if (transfer is not null)
         {
             string role=transfer.Hosting ? "被控端" : "控制端";
@@ -68,9 +73,7 @@ public partial class WidgetWindow : Window
         Top = Math.Max(SystemParameters.WorkArea.Top, SystemParameters.WorkArea.Bottom - Height - 22);
         hintClock.Tick += (_, _) =>
         {
-            Hint.Text = "可拖出文件或文件夹";
-            Hint.ToolTip = SelectionCount.ToolTip = null;
-            UpdateSelectionFooter();
+            WidgetNotice.Visibility=Visibility.Collapsed;
             hintClock.Stop();
         };
     }
@@ -109,8 +112,10 @@ public partial class WidgetWindow : Window
 
     public void Notice(string text)
     {
-        Hint.Text = SelectionCount.Text = text;
-        Hint.ToolTip = SelectionCount.ToolTip = text;
+        NoticeText.Text=text;
+        NoticeText.ToolTip=text;
+        WidgetNotice.Visibility=Visibility.Visible;
+        if (UIElementAutomationPeer.FromElement(NoticeText) is { } peer) peer.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
         hintClock.Stop();
         hintClock.Start();
     }
@@ -122,13 +127,16 @@ public partial class WidgetWindow : Window
         if (transfer is null) ((App)Application.Current).HideWidget();
         else Close();
     }
-    private async void Pick(object sender, RoutedEventArgs e)
+    private async void Pick(object sender,RoutedEventArgs e) => await PickAsync(false);
+    private async void PickFolder(object sender,RoutedEventArgs e) => await PickAsync(true);
+    private async Task PickAsync(bool folder)
     {
-        if (transfer is null) { await main.PickAsync(false,this); return; }
-        if (!CanSend) { Notice("远程设备已断开。"); return; }
+        if (transfer is not null && !CanSend) { Notice("远程设备已断开。"); return; }
         if (main.ChangingWorkspace) { Notice("共享工作区正在处理文件，请稍候。"); return; }
-        var dialog=new OpenFileDialog { Title="选择发给 "+transfer.PeerName+" 的文件",Multiselect=true,InitialDirectory=Files.Root };
-        if (dialog.ShowDialog(this)==true) await SendPaths(dialog.FileNames);
+        var files=Files;
+        if (MainWindow.PickWorkspacePaths(folder,this,files,transfer?.PeerName) is not { } paths) return;
+        if (!ReferenceEquals(files,Files)) { Notice("工作区已切换，请重新选择。"); return; }
+        await SendPaths(paths);
     }
 
     internal Task SendPaths(string[] paths)
@@ -161,42 +169,102 @@ public partial class WidgetWindow : Window
 
     private void UpdateWorkspaceList(WorkspaceFiles files,IReadOnlyList<WorkspaceEntry>? entries)
     {
-        if (!ReferenceEquals(displayedFiles,files) || visibleEntries is null || entries is null || !visibleEntries.SequenceEqual(entries))
+        bool same=ReferenceEquals(displayedFiles,files);
+        if (same && workspaceEntries is not null && entries is not null && workspaceEntries.SequenceEqual(entries))
         {
-            var selection = SelectedRows().Select(x => x.Local).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var scroll = WorkspaceList.Template?.FindName("PART_ScrollViewer", WorkspaceList) as ScrollViewer;
-            double offset = scroll?.VerticalOffset ?? 0;
-            displayedFiles=files;
-            visibleEntries = entries;
-            var rows = entries?.Select(entry => new WorkspaceRow(entry, Path.Combine(files.Root, entry.Name))).ToArray();
-            restoringSelection = true;
-            try
-            {
-                WorkspaceList.ItemsSource = rows;
-                if (rows is not null && selection.Count > 0)
-                    foreach (var row in rows)
-                        if (selection.Contains(row.Local)) WorkspaceList.SelectedItems.Add(row);
-            }
-            finally { restoringSelection = false; }
             UpdateSelectionFooter();
-            if (offset > 0) scroll?.ScrollToVerticalOffset(offset);
+            return;
         }
-        bool hasEntries = entries is { Count: > 0 };
-        WorkspaceList.Visibility = hasEntries ? Visibility.Visible : Visibility.Collapsed;
-        EmptyWorkspace.Visibility = hasEntries ? Visibility.Collapsed : Visibility.Visible;
-        WorkspaceCount.Text = entries is null ? "不可用" : $"{entries.Count} 项";
-        EmptyTitle.Text = entries is null ? "暂时无法读取共享文件夹" : "共享文件区是空的";
-        EmptyDetail.Text = entries is null ? "可打开共享文件夹查看。" : "把文件拖到这里，本机就能看到。";
+        displayedFiles=files;
+        workspaceEntries=entries;
+        ToggleSearch.IsEnabled=entries is { Count: > 0 };
+        if (!same || !ToggleSearch.IsEnabled) ShowSearch(false);
+        ApplyWorkspaceFilter(keepSelection:same);
+    }
+
+    private void ApplyWorkspaceFilter(bool keepSelection)
+    {
+        if (displayedFiles is not { } files) return;
+        ClearDrag();
+        string query=search.Query;
+        var selection=keepSelection ? SelectedRows().Select(r=>r.Entry).ToHashSet() : [];
+        var scroll=WorkspaceList.Template?.FindName("PART_ScrollViewer",WorkspaceList) as ScrollViewer;
+        double offset=keepSelection ? scroll?.VerticalOffset ?? 0 : 0;
+        var rows=workspaceEntries?.Where(e=>e.Name.Contains(query,StringComparison.CurrentCultureIgnoreCase))
+            .Select(e=>new WorkspaceRow(e,Path.Combine(files.Root,e.Name))).ToArray() ?? [];
+        restoringSelection=true;
+        try
+        {
+            WorkspaceList.UnselectAll(); // WPF can reselect equal records after an ItemsSource change.
+            WorkspaceList.ItemsSource=rows;
+            if (selection.Count>0)
+                foreach (var row in rows)
+                    if (selection.Contains(row.Entry)) WorkspaceList.SelectedItems.Add(row);
+        }
+        finally { restoringSelection=false; }
+        UpdateSelectionFooter();
+        scroll?.ScrollToVerticalOffset(offset);
+        WorkspaceList.Visibility=rows.Length>0 ? Visibility.Visible : Visibility.Collapsed;
+        EmptyWorkspace.Visibility=rows.Length>0 ? Visibility.Collapsed : Visibility.Visible;
+        WorkspaceCount.Text=workspaceEntries is null ? "不可用" : query.Length==0 ? $"{rows.Length} 项" : $"{rows.Length} / {workspaceEntries.Count} 项";
+        EmptyTitle.Text=workspaceEntries is null ? "暂时无法读取共享文件夹" : query.Length>0 ? "没有匹配文件" : "共享文件区是空的";
+        EmptyDetail.Text=workspaceEntries is null ? "可打开共享文件夹查看。" : query.Length>0 ? "换个关键词，或按 Esc 清除搜索。" : "拖入文件或文件夹，或点击上方添加。";
+    }
+
+    private void ToggleWidgetSearch(object sender,RoutedEventArgs e) => ShowSearch(!SearchHost.IsVisible);
+    private void ShowSearch(bool show)
+    {
+        SearchHost.Visibility=show ? Visibility.Visible : Visibility.Collapsed;
+        Glyph.SetIcon(ToggleSearch,show ? "close" : "search");
+        ToggleSearch.Content=show ? "收起" : null;
+        AutomationProperties.SetName(ToggleSearch,show ? "关闭搜索" : "搜索文件");
+        ToggleSearch.ToolTip=show ? "关闭搜索 · Esc" : "搜索文件 · Ctrl+F";
+        if (show) search.FocusSearch();
+        else search.Clear();
+    }
+
+    private void WidgetKeyDown(object sender,KeyEventArgs e)
+    {
+        if (Keyboard.Modifiers==ModifierKeys.Control && e.Key==Key.F && ToggleSearch.IsEnabled) ShowSearch(true);
+        else if (Keyboard.Modifiers==ModifierKeys.Control && e.Key==Key.Enter)
+        {
+            if (!e.IsRepeat && SendSelection.IsEnabled) ShareMenu(sender,e);
+        }
+        else if (Keyboard.Modifiers==ModifierKeys.None && e.Key==Key.Enter && search.IsKeyboardFocusWithin && WorkspaceList.Items.Count>0)
+        {
+            WorkspaceList.SelectedIndex=0;
+            WorkspaceList.ScrollIntoView(WorkspaceList.SelectedItem);
+            WorkspaceList.UpdateLayout();
+            (WorkspaceList.ItemContainerGenerator.ContainerFromIndex(0) as ListBoxItem)?.Focus();
+        }
+        else if (e.Key==Key.Escape && WorkspaceList.SelectedItems.Count>0 && !search.IsKeyboardFocusWithin) WorkspaceList.UnselectAll();
+        else if (e.Key==Key.Escape && SearchHost.IsVisible && (!search.IsKeyboardFocusWithin || search.Query.Length==0))
+        {
+            ShowSearch(false);
+            ToggleSearch.Focus();
+        }
+        else return;
+        e.Handled=true;
     }
 
     private void RefreshDropCard()
     {
-        if (!ReferenceEquals(displayedFiles,Files)) RefreshWorkspace();
-        if (transfer is null) WidgetStatus.Text = main.DeviceConnectionStatus;
-        WidgetPeer.Text = transfer is not null ? CanSend ? $"发送给 {transfer.PeerName}" : "远程设备已断开" :
-            main.HasMultipleRecipients ? "可选择接收设备" : main.DeviceConnected
-            ? (string.IsNullOrWhiteSpace(main.DeviceDisplayName) ? "与当前设备共享新文件" : $"与 {main.DeviceDisplayName} 共享新文件")
-            : "未连接 · 添加后保存在本机";
+        if (!ReferenceEquals(displayedFiles,Files))
+        {
+            if (displayedFiles is not null)
+            {
+                UpdateWorkspaceList(Files,null);
+                EmptyTitle.Text="正在读取共享文件…";
+                EmptyDetail.Text=WorkspaceCount.Text="";
+            }
+            RefreshWorkspace();
+        }
+        if (transfer is null) WidgetStatus.Text=main.DeviceConnectionStatus;
+        WidgetPeer.Text=transfer is not null ? CanSend ? $"发送给 {transfer.PeerName}" : "远程设备已断开" :
+            main.DeviceConnected ? main.HasMultipleRecipients ? $"选择接收设备 · {main.DeviceDisplayName}" : $"共享到 {main.DeviceDisplayName}"
+            : main.WidgetGroupName is { } group ? $"本机保存 · {group}" : "仅添加到本机";
+        WidgetPeer.ToolTip=WidgetPeer.Text;
+        UpdateSelectionFooter();
         SendLabel.Text = dropState switch
         {
             DropState.Ready => transfer is not null ? "松开发送" : main.HasMultipleRecipients ? "松开后选择接收设备" :
@@ -304,6 +372,8 @@ public partial class WidgetWindow : Window
     }
 
     private WorkspaceRow[] SelectedRows() => WorkspaceList.SelectedItems.OfType<WorkspaceRow>().ToArray();
+    private bool CanShareSelection => !sending && !main.ChangingWorkspace && ReferenceEquals(displayedFiles,Files) && CanSend;
+    private bool CanRemoveSelection => !sending && main.CanRemoveWorkspaceItems && ReferenceEquals(displayedFiles,Files);
     private void SelectOnly(WorkspaceRow row)
     {
         WorkspaceList.UnselectAll();
@@ -319,6 +389,11 @@ public partial class WidgetWindow : Window
         SelectionFooter.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
         WorkspaceFooter.Visibility = count == 0 ? Visibility.Visible : Visibility.Collapsed;
         SelectionCount.Text = $"已选 {count} 项";
+        SendSelection.IsEnabled=count>0 && CanShareSelection;
+        SendSelection.ToolTip=!CanSend ? "先连接设备，再发送文件" : SendSelection.IsEnabled
+            ? WidgetPeer.Text+" · Ctrl+Enter" : "正在处理文件，请稍候";
+        RemoveSelection.IsEnabled=count>0 && CanRemoveSelection;
+        RemoveSelection.ToolTip=RemoveSelection.IsEnabled ? "移出共享区 · Delete" : "请在连接和文件操作结束后移除";
     }
     private void ClearSelection(object sender, RoutedEventArgs e)
     {
@@ -337,28 +412,34 @@ public partial class WidgetWindow : Window
     {
         if (sender is not ContextMenu { PlacementTarget: FrameworkElement { DataContext: WorkspaceRow row } } menu) return;
         if (!WorkspaceList.SelectedItems.Contains(row)) SelectOnly(row);
-        if (menu.Items is [MenuItem share, MenuItem locate, ..])
+        if (menu.Items is [MenuItem share, MenuItem locate, .., MenuItem remove])
         {
             if (transfer is not null) share.Header="发送给远程设备";
-            share.IsEnabled = ReferenceEquals(displayedFiles,Files) && CanSend && !main.ChangingWorkspace;
+            share.IsEnabled=CanShareSelection;
+            remove.IsEnabled=CanRemoveSelection;
             locate.IsEnabled = WorkspaceList.SelectedItems.Count == 1;
         }
     }
     private async void ShareMenu(object sender, RoutedEventArgs e)
     {
         var selected = SelectedRows();
-        if (selected.Length > 0 && ReferenceEquals(displayedFiles,Files) && CanSend)
-            await SendPaths(selected.Select(x => x.Local).ToArray());
+        if (selected.Length==0 || !CanShareSelection) return;
+        sending=true;
+        UpdateSelectionFooter();
+        try { await SendPaths(selected.Select(x=>x.Local).ToArray()); }
+        finally { sending=false; UpdateSelectionFooter(); }
     }
 
     private async void RemoveSelected(object sender, RoutedEventArgs e)
     {
         var selected = SelectedRows();
         if (selected.Length == 0 || displayedFiles is not { } files) return;
+        if (!CanRemoveSelection) { Notice("请在连接和文件操作结束后移除。"); return; }
         string target = selected.Length == 1 ? $"「{selected[0].Name}」" : $"所选的 {selected.Length} 项";
         if (main.Prompt("移出本机共享区？",
             $"{target}将移到「已移除文件」，不会永久删除，也不会影响对端已收到的副本。可在工作区文件夹旁的 -removed 文件夹找回。",
             [("取消", 0), ("移除", 1)], owner: this) != 1) return;
+        if (!ReferenceEquals(files,Files)) { Notice("工作区已切换，未移除文件。"); return; }
         var result = await main.RemoveWorkspaceItemsAsync(files,selected.Select(row => row.Entry).ToArray());
         if (result is null) { Notice("工作区正在处理文件，请稍后移除。"); return; }
         WorkspaceList.UnselectAll();
@@ -370,11 +451,9 @@ public partial class WidgetWindow : Window
     {
         if (e.Key == Key.A && Keyboard.Modifiers == ModifierKeys.Control)
         { e.Handled = true; WorkspaceList.SelectAll(); }
-        else if (e.Key == Key.Escape && WorkspaceList.SelectedItems.Count > 0)
-        { e.Handled = true; WorkspaceList.UnselectAll(); }
         else if (e.Key == Key.Delete && WorkspaceList.SelectedItems.Count > 0)
         { e.Handled = true; RemoveSelected(sender, e); }
-        else if (e.Key == Key.Enter && SelectedRows() is [var row])
+        else if (e.Key == Key.Enter && Keyboard.Modifiers==ModifierKeys.None && SelectedRows() is [var row])
         { e.Handled = true; main.RevealWorkspaceEntry(row.Local, row.IsFolder); }
     }
 
