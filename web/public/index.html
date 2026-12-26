@@ -288,14 +288,18 @@
     <section class="card desktop-app" id="desktop-app" aria-labelledby="desktop-title" tabindex="-1">
       <div class="desktop-heading"><h2 id="desktop-title">下载与安装</h2><img src="./campuslink.svg" alt="" width="36" height="36"></div>
       <div class="web-install" id="web-install">
-        <h3>安装网页应用</h3>
+        <h3>网页应用 <small>__VERSION__</small></h3>
         <p data-install-guide="desktop">在 Chrome 或 Edge 的地址栏或浏览器菜单中，选择「安装此应用」。</p>
         <p data-install-guide="mac" hidden>Safari：选「文件 → 添加到程序坞」。Chrome 或 Edge：使用地址栏或浏览器菜单里的「安装」。</p>
         <p data-install-guide="ios" hidden>用 Safari 打开本页，点「共享 → 添加到主屏幕」。如果看到「作为网页 App 打开」，保持开启，再点「添加」。</p>
         <p data-install-guide="android" hidden>用 Chrome 打开本页，点右上角 ⋮ →「添加到主屏幕」或「安装应用」。出现「安装」时选它。</p>
         <p id="install-ready" hidden>安装后可从系统应用列表打开，在独立窗口使用。</p>
-        <button type="button" class="primary" id="install-web-app" hidden><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>安装网页应用</button>
         <p id="install-status" role="status"></p>
+        <div class="actions">
+          <button type="button" class="primary" id="install-web-app" hidden><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>安装网页应用</button>
+          <button type="button" id="check-web-update" hidden><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg>检查更新</button>
+        </div>
+        <p id="web-update-status" role="status"></p>
       </div>
       <div class="native-download">
         <h3>Windows 原生客户端 <small>x64</small></h3>

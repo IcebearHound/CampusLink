@@ -51,3 +51,51 @@ export function setupWebInstall() {
   });
   render();
 }
+
+// A new worker must wait for every open tab. Never reload a live connection
+// or discard an unfinished transfer to apply an update.
+export async function setupWebUpdates() {
+  const workers = navigator.serviceWorker;
+  let registration;
+  try {
+    await workers.register("./sw.js");
+    registration = await workers.ready;
+  } catch { return; }
+  const check = document.getElementById("check-web-update");
+  const status = document.getElementById("web-update-status");
+  const link = document.querySelector(".nav-download");
+  const failed = "暂时无法检查更新，请联网后重试。";
+  let checking = false;
+
+  function show(message = "") {
+    const ready = Boolean(registration.waiting);
+    check.hidden = ready;
+    check.disabled = checking || Boolean(registration.installing);
+    link.toggleAttribute("data-update",ready);
+    if (ready) link.setAttribute("aria-describedby",status.id);
+    else link.removeAttribute("aria-describedby");
+    status.classList.toggle("ready",ready);
+    status.textContent = ready ? "新版已就绪。请等传输完成，关闭所有 CampusLink 网页和网页应用窗口，再重新打开。" :
+      registration.installing ? "正在准备新版…" : checking ? "正在检查更新…" : message;
+  }
+
+  function observe() {
+    const next = registration.installing;
+    next?.addEventListener("statechange",() => show(next.state === "redundant" ? failed : ""));
+    show();
+  }
+  registration.addEventListener("updatefound",observe);
+  observe();
+  check.addEventListener("click",async () => {
+    if (!navigator.onLine) { show(failed); return; }
+    checking = true;
+    show();
+    let result;
+    try {
+      await registration.update();
+      result = "当前已是最新版。";
+    } catch { result = failed; }
+    checking = false;
+    show(result);
+  });
+}

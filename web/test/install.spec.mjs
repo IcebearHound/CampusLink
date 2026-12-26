@@ -7,6 +7,8 @@ for (const [device, text] of [["iPhone 13","共享 → 添加到主屏幕"],["Pi
       await page.goto("./");
       await page.getByRole("link",{name:"下载与安装"}).click();
       await expect(page).toHaveURL(/#desktop-app$/);
+      await expect(page.locator(".nav-download")).toHaveAttribute("aria-current","true");
+      await expect(page.locator(".shortcuts [aria-current]")).toHaveCount(0);
       const area = page.locator("#desktop-app");
       const guide = area.locator("[data-install-guide]:visible");
       await expect(guide).toHaveCount(1);
@@ -68,4 +70,51 @@ test("iPad with desktop Safari identification still gets the home screen steps",
     await expect(page.locator("[data-install-guide=ios]")).toBeVisible();
     await expect(page.locator("[data-install-guide=mac]")).toBeHidden();
   } finally { await page.close(); }
+});
+
+test("Check for updates without losing a session, then switch when the last tab closes", async ({ page, context }, info) => {
+  test.skip(!!process.env.CAMPUSLINK_WEB_TEST_ORIGIN, "Installs a local test worker");
+  await page.setViewportSize({ width:320, height:568 });
+  await page.goto("./#desktop-app");
+  const check = page.getByRole("button",{ name:"检查更新" });
+  const status = page.locator("#web-update-status");
+  const link = page.getByRole("link",{ name:"下载与安装" });
+  await expect(check).toBeEnabled();
+  await expect(page.locator("#web-install h3 small")).toHaveText(await page.locator(".version").innerText());
+  await expect(status).toBeEmpty();
+  await expect(link).not.toHaveAttribute("data-update","");
+  await check.click();
+  await expect(status).toHaveText("当前已是最新版。");
+  await context.setOffline(true);
+  try {
+    await check.click();
+    await expect(status).toContainText("请联网后重试");
+  } finally { await context.setOffline(false); }
+  await expect(check).toBeEnabled();
+
+  const other = await context.newPage();
+  await other.goto("./");
+  await expect(other.locator("#check-web-update")).toBeEnabled();
+  await other.locator("#join-open").click();
+  await other.locator("#code").fill("ABC23456");
+  // Same scope, different script URL: the browser installs a replacement
+  // worker and keeps the current worker in control until both clients leave.
+  await page.evaluate(async () => { await navigator.serviceWorker.register("./sw.js?next"); });
+  for (const tab of [page,other]) {
+    await expect(tab.locator("#web-update-status")).toContainText("新版已就绪");
+    await expect(tab.locator(".nav-download")).toHaveAttribute("data-update","");
+    await expect(tab.locator("#check-web-update")).toBeHidden();
+  }
+  await link.click();
+  await expect(status).toBeInViewport();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+  await page.screenshot({path:info.outputPath("update-ready.png")});
+  await page.close();
+  await expect(other.locator("#pair-dialog")).toBeVisible();
+  await expect(other.locator("#code")).toHaveValue("ABC23456");
+  expect(await other.evaluate(() => new URL(navigator.serviceWorker.controller.scriptURL).search)).toBe("");
+  await other.close();
+  const reopened = await context.newPage();
+  await reopened.goto("./theme.js");
+  await expect.poll(() => reopened.evaluate(() => new URL(navigator.serviceWorker.controller.scriptURL).search)).toBe("?next");
 });

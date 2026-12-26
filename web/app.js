@@ -1,5 +1,5 @@
 import qrcode from "qrcode-generator";
-import { setupWebInstall } from "./install.js";
+import { setupWebInstall, setupWebUpdates } from "./install.js";
 import { icon } from "./icons.js";
 import { confirmAction } from "./confirm.js";
 import { checkPairingService, Pairing } from "./pairing.js";
@@ -839,4 +839,4 @@ document.addEventListener("visibilitychange",()=>{
   if (!document.hidden) void refreshCloudAvailability();
 });
 setInterval(()=>{ if (!document.hidden) void refreshCloudAvailability(); },25_000);
-if ("serviceWorker" in navigator) void navigator.serviceWorker.register("./sw.js").catch(() => {});
+if ("serviceWorker" in navigator) void setupWebUpdates();

@@ -111,6 +111,11 @@ button .icon, .action-link .icon { width: 18px; height: 18px; }
 .header-inner .icon { width: 18px; height: 18px; color: var(--soft); }
 .utilities { border-left: 1px solid var(--line); padding-left: 14px; }
 .nav-download, .nav-download .icon { color: var(--accent); }
+.nav-download[data-update] { position: relative; }
+.nav-download[data-update]::after {
+  content: ""; position: absolute; top: 3px; right: 4px; width: 8px; height: 8px;
+  border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--panel);
+}
 .theme-control { padding: 0; position: relative; background: var(--inset); border: 1px solid var(--line); }
 .theme-control .icon { position: absolute; pointer-events: none; }
 .theme-icon { left: 10px; }
@@ -363,10 +368,12 @@ button .icon, .action-link .icon { width: 18px; height: 18px; }
 .desktop-heading { flex-direction: row-reverse; align-self: start; }
 .web-install, .native-download { font-size: .9rem; min-width: 0; }
 .web-install p, .native-download p { color: var(--soft); margin-top: 4px; }
-.web-install button { margin-top: 9px; }
-#install-status:empty { margin: 0; }
+.web-install p:empty { margin: 0; }
+.web-install .actions:has(button:not([hidden])) { margin-top: 12px; }
+#web-update-status:not(:empty) { margin-top: 9px; }
+#web-update-status.ready { color: var(--accent); font-weight: 600; }
 .native-download { border-left: 1px solid var(--utility-line); padding-left: 28px; }
-.native-download small { font-size: .77rem; font-weight: 550; color: var(--soft); margin-left: 5px; }
+.desktop-app small { font-size: .8rem; font-weight: 550; color: var(--soft); margin-left: 5px; }
 .download-actions { margin-top: 12px; gap: 16px; }
 .text-link { font-size: .9rem; font-weight: 630; }
 .help { padding: 12px 0; border-bottom: 1px solid var(--line); color: var(--soft); font-size: .91rem; }
@@ -583,7 +590,7 @@ footer a { display: inline-flex; align-items: center; gap: 5px; color: var(--sof
     color: var(--soft); font-size: .79rem; min-height: 55px; font-weight: 570;
   }
   .shortcuts .icon { width: 21px; height: 21px; color: inherit; }
-  .shortcuts a[aria-current] { color: var(--accent); background: var(--tint); }
+  .shortcuts a[aria-current], .nav-download[aria-current] { color: var(--accent); background: var(--tint); }
   #activity-badge { position: absolute; top: 1px; left: calc(50% + 6px); }
   #incoming-alert { right: 12px; bottom: calc(var(--bottom-space) + 10px); }
   [id] { scroll-margin-top: 75px; }

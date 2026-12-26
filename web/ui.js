@@ -33,7 +33,7 @@ export function addButton(parent,label,fn,primary = false,glyph) {
 // Use real fragment links so back/forward navigation and the install deep link
 // keep working. On phones the same links form a compact bottom bar.
 export function trackNavigation() {
-  const links = [...document.querySelectorAll(".shortcuts a")];
+  const links = [...document.querySelectorAll(".shortcuts a, .nav-download")];
   const mobile = matchMedia("(max-width: 820px)");
   let queued = false;
   function paint() {
