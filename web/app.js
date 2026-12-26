@@ -229,10 +229,11 @@ const workspace = workspacePanel({
   send:openRoomSend,
   inUse(batch) {
     const sources = new Set(batch.map(file=>file.blob).filter(Boolean));
-    return engines().some(engine=>[...engine.rows.values()].some(row=>row.dir === "out" &&
-      sources.has(row.blob) && (!["canceled","skipped","done"].includes(row.status) ||
-        row.status === "canceled" && row.group && [...engine.rows.values()].some(next=>
-          next.group?.id === row.group.id && next.status === "queued"))));
+    return engines().some(engine=>{
+      const blocked = engine.folderBlockers();
+      return [...engine.rows.values()].some(row=>row.dir === "out" && sources.has(row.blob) &&
+        (!["canceled","skipped","done"].includes(row.status) || blocked.has(row)));
+    });
   },
   onRemove(batch) {
     const removed = new Set(batch);
@@ -248,7 +249,7 @@ const workspace = workspacePanel({
     paint();
   }
 });
-const paint = activityPanel(engines,{copy,copyImage,reveal:workspace.reveal});
+const paint = activityPanel(engines,{copy,copyImage,reveal:workspace.reveal,afterClear:pruneHistory});
 mesh = new Mesh(renderRoom,paint,commitFile,receiveStore,clipboard);
 primaryTransfers = directEngine(()=>{});
 let roomFiles = [], roomOpener, roomSendScope, recipientSnapshot, recipientSignature;
@@ -668,11 +669,10 @@ handle("workspace",e => {
 window.addEventListener("dragover",e => { if (e.dataTransfer.types.includes("Files")) e.preventDefault(); });
 window.addEventListener("drop",e => { if (e.dataTransfer.types.includes("Files")) e.preventDefault(); });
 
-handle("clear-history",async () => {
-  await Promise.all(engines().map(engine=>engine.clear()));
+function pruneHistory() {
   for (const engine of mesh.history)
     if (!engine.link && !engine.rows.size && ![...mesh.rooms].some(r=>[...r.peers.values()].some(p=>p.engine===engine))) mesh.history.delete(engine);
-});
+}
 function beginRoom(code, target) {
   if (pairing?.active && !pairing.active.connected) throw new Error("请先完成或取消正在进行的配对。");
   error("");

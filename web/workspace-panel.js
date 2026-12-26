@@ -137,7 +137,7 @@ export function workspacePanel({send,inUse,onRemove}) {
     finally { removing = false; paintSelection(); }
   }
 
-  function fileRow({name,file}) {
+  function fileRow({name,file},index) {
     const li = document.createElement("li");
     if (!file) {
       li.className = "folder-row";
@@ -147,10 +147,12 @@ export function workspacePanel({send,inUse,onRemove}) {
       return li;
     }
     li.className = "transfer";
+    const body = document.createElement(selecting && file.blob ? "label" : "div");
     if (selecting && file.blob) {
       const check = document.createElement("input"), label = document.createElement("label");
       label.className = "file-check";
       check.type = "checkbox";
+      body.htmlFor = check.id = "workspace-check-" + index;
       check.checked = selected.has(file);
       check.setAttribute("aria-label","选择 " + name);
       check.onchange = () => {
@@ -165,8 +167,8 @@ export function workspacePanel({send,inUse,onRemove}) {
       tile.append(icon(file.blob ? "file" : "alert"));
       li.append(tile);
     }
-    const title = document.createElement("strong"), body = document.createElement("div");
-    const size = document.createElement("p"), actions = document.createElement("div");
+    const title = document.createElement("strong"), size = document.createElement("span"), actions = document.createElement("div");
+    size.className = "file-size";
     actions.className = "actions";
     title.textContent = name;
     size.textContent = file.blob ? bytes(file.blob.size) : "本机文件已丢失，可移除此记录。";

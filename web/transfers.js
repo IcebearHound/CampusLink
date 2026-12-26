@@ -101,6 +101,7 @@ export class Transfers {
   }
 
   set(row, status, detail = "") {
+    row.revision = (row.revision ?? 0) + 1;
     row.status = status;
     row.detail = detail;
     this.update(row);
@@ -134,7 +135,7 @@ export class Transfers {
     const blocked = new Set();
     const row = [...this.rows.values()].find(r => {
       if (r.dir !== "out" || r.peer !== link.peer) return false;
-      if (r.group && ["paused","interrupted","canceled"].includes(r.status)) blocked.add(r.group.id);
+      if (r.group && (["paused","interrupted"].includes(r.status) || r.status === "canceled" && r.blob)) blocked.add(r.group.id);
       return r.status === "queued" && !blocked.has(r.group?.id);
     });
     if (!row) return;
@@ -177,7 +178,11 @@ export class Transfers {
       this.set(row,"done");
       row.blob = null;
       const finished = [...this.rows.values()].filter(r => r.dir === "out" && ["done","canceled","skipped"].includes(r.status));
-      if (finished.length > 200) { this.rows.delete(finished[0].id); this.update(); }
+      if (finished.length > 200) {
+        const blocked = this.folderBlockers();
+        const oldest = finished.find(r=>!blocked.has(r));
+        if (oldest) { this.rows.delete(oldest.id); this.update(); }
+      }
     } catch (e) {
       if (!row.stopped) {
         if (!e.remoteStatus) try { this.send(link,{type:"interrupt",id:row.id}); } catch {}
@@ -486,7 +491,7 @@ export class Transfers {
 
   canRetry(row) {
     const link = this.link;
-    return link?.peer === row.peer && ["paused","interrupted","canceled"].includes(row.status) &&
+    return this.rows.get(row.id) === row && link?.peer === row.peer && ["paused","interrupted","canceled"].includes(row.status) &&
       (row.status !== "canceled" || link.controls) &&
       (row.dir === "out" ? !!row.blob && link.out !== row : link.controls) &&
       (!largeClipboard(row.kind) || link.clipboard?.active && row.binding === link.clipboard[row.dir === "out" ? "local" : "remote"]);
@@ -502,9 +507,22 @@ export class Transfers {
     void this.pump();
   }
 
+  // A canceled file can still hold the rest of a folder in the queue. Never
+  // remove that decision point through history cleanup or the automatic cap.
+  folderBlockers() {
+    const pending = new Set(), blocked = new Set();
+    for (const row of [...this.rows.values()].reverse()) {
+      if (row.dir !== "out" || !row.group) continue;
+      if (row.status === "queued") pending.add(row.group.id);
+      if (row.status === "canceled" && row.blob && pending.has(row.group.id)) blocked.add(row);
+    }
+    return blocked;
+  }
+
   abandonFolder(row) {
-    if (row.dir !== "out" || !row.group || row.status !== "canceled") return;
-    for (const next of this.rows.values()) if (next.dir === "out" && next.group?.id === row.group.id && next.status === "queued") {
+    if (!this.folderBlockers().has(row)) return;
+    for (const next of this.rows.values()) if (next.dir === "out" && next.group?.id === row.group.id &&
+        next.sequence > row.sequence && next.status === "queued") {
       next.blob = null;
       this.set(next,"skipped","文件夹发送已取消。");
     }
@@ -512,15 +530,18 @@ export class Transfers {
     this.update();
   }
 
-  clear() {
+  clear(snapshot = new Map([...this.rows.values()].map(row=>[row,row.revision]))) {
     return this.act(async () => {
-      for (const [id,r] of this.rows) {
-        if (!["done","canceled","skipped"].includes(r.status)) continue;
-        this.abandonFolder(r);
-        await this.discard(r);
-        this.rows.delete(id);
+      const blocked = this.folderBlockers(), removed = [];
+      for (const [row,revision] of snapshot) {
+        if (this.rows.get(row.id) !== row || row.revision !== revision || blocked.has(row) ||
+            row === this.link?.in || row === this.link?.out || !["done","canceled","skipped"].includes(row.status)) continue;
+        this.rows.delete(row.id);
+        removed.push(row);
       }
       this.update();
+      for (const row of removed) await this.discard(row);
+      return removed.length;
     });
   }
 }

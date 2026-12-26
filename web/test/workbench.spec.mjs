@@ -60,7 +60,8 @@ test("search and sort files; select across pages without removing hidden matches
   await page.locator("#workspace-more").click();
   await expect(rows).toHaveCount(63);
   await expect(rows.last().getByRole("checkbox")).toBeChecked();
-  await rows.last().getByRole("checkbox").uncheck();
+  await rows.last().locator("strong").click();
+  await expect(rows.last().getByRole("checkbox")).not.toBeChecked();
   await expect(page.locator("#select-all-files")).toHaveJSProperty("indeterminate",true);
   await search.fill("查不到");
   await expect(page.locator("#selection-count")).toContainText("已选 0 个");

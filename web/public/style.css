@@ -286,8 +286,10 @@ button .icon, .action-link .icon { width: 18px; height: 18px; }
 .transfer .actions { justify-content: flex-end; gap: 6px; }
 .transfer .actions:empty { display: none; }
 .transfer .actions span { flex: 1 0 100%; font-size: .85rem; }
-.file-check:has(input:checked) + div strong { color: var(--accent); }
-.transfer p { color: var(--soft); font-size: .86rem; font-variant-numeric: tabular-nums; }
+.file-check + label { cursor: pointer; color: var(--ink); }
+.file-check:has(input:checked) + label strong { color: var(--accent); }
+#workspace-files .transfer:has(.file-check input:checked) { background: var(--tint); border-radius: 9px; }
+.transfer p, .file-size { display: block; color: var(--soft); font-size: .86rem; font-weight: 400; font-variant-numeric: tabular-nums; }
 .transfer progress { grid-column: 1/-1; width: 100%; height: 7px; accent-color: var(--accent); }
 .transfer pre { max-height: 160px; overflow: auto; background: var(--inset); padding: 8px; border-radius: 8px; white-space: pre-wrap; margin: 7px 0; overflow-wrap: anywhere; }
 .transfer[data-status="done"] .tile { background: var(--status-bg); color: var(--status-on); }
@@ -299,7 +301,10 @@ button .icon, .action-link .icon { width: 18px; height: 18px; }
 .notice:not(:empty), .no-results { margin: 10px 0; }
 .notice:not(:empty) { color: var(--accent); }
 #workspace-more, #activity-more, .no-results button { color: var(--accent); }
-.filters { display: flex; margin: 14px 0 8px; gap: 4px; flex-wrap: wrap; }
+.activity-query { display: flex; gap: 8px; margin-top: 14px; }
+.activity-query .search-field { flex: 1 1 0; }
+.activity-query .select-field { flex: none; }
+.filters { display: flex; margin: 9px 0 8px; gap: 4px; flex-wrap: wrap; }
 .filters button { border: none; padding: 7px 13px; min-height: 36px; font-weight: 550; font-size: .86rem; color: var(--soft); }
 .filters button[aria-pressed="true"] { color: var(--accent); background: var(--tint); font-weight: 650; }
 @container (min-width: 481px) {
@@ -503,6 +508,8 @@ footer a { display: inline-flex; align-items: center; gap: 5px; color: var(--sof
   .select-field select, .search-field input { font-size: 1rem; }
 }
 @container (max-width: 330px) {
+  .activity-query .select-field .icon { display: none; }
+  .activity-query .select-field select { padding-left: 7px; }
   .transfer .actions { grid-column: 1/-1; }
   .filters button { padding-inline: 5px; font-size: .83rem; }
   #drop { padding-inline: 6px; }

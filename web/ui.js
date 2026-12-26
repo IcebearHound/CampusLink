@@ -7,10 +7,16 @@ export const text = (id, value) => {
   if (node.textContent !== value) node.textContent = value;
 };
 let feedbackTimer;
+function dismissFeedback() {
+  clearTimeout(feedbackTimer);
+  text("feedback","");
+  for (const event of ["input","keydown","pointerdown"]) document.removeEventListener(event,dismissFeedback,true);
+}
 export function toast(message) {
   text("feedback",message);
   clearTimeout(feedbackTimer);
-  feedbackTimer = setTimeout(()=>text("feedback",""),3100);
+  for (const event of ["input","keydown","pointerdown"]) document.addEventListener(event,dismissFeedback,true);
+  feedbackTimer = setTimeout(dismissFeedback,3100);
 }
 
 export function addButton(parent,label,fn,primary = false,glyph) {

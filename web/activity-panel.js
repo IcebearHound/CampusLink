@@ -1,5 +1,6 @@
 import { icon } from "./icons.js";
-import { $, addButton, hidden, text } from "./ui.js";
+import { confirmAction } from "./confirm.js";
+import { $, addButton, hidden, text, toast } from "./ui.js";
 import { largeClipboard } from "./protocol.js";
 import { bytes } from "./transfers.js";
 
@@ -9,14 +10,15 @@ const names = {
 };
 
 const pageSize = 50;
-function category(status) {
+function category(status,blocked) {
+  if (blocked) return "action";
   if (["done","canceled","skipped"].includes(status)) return "ended";
   return ["waiting","paused","interrupted"].includes(status) ? "action" : "active";
 }
-function priority({row}) {
+function priority({row,group}) {
   if (row.status === "waiting") return 0;
   if (row.status === "queued") return 2;
-  return category(row.status) === "ended" ? 3 : 1;
+  return group === "ended" ? 3 : 1;
 }
 function addLink(parent,row,url) {
   const link = document.createElement("a");
@@ -27,8 +29,9 @@ function addLink(parent,row,url) {
   parent.append(link);
 }
 
-export function activityPanel(engines,{copy,copyImage,reveal}) {
+export function activityPanel(engines,{copy,copyImage,reveal,afterClear}) {
   const rows = new Map(), list = $("transfers");
+  const search = $("activity-search"), direction = $("activity-direction");
   const filters = [...$("activity-filters").querySelectorAll("button")];
   let filter = "all", limit = pageSize, queued = false;
 
@@ -38,8 +41,38 @@ export function activityPanel(engines,{copy,copyImage,reveal}) {
     for (const button of filters) button.setAttribute("aria-pressed",String(button.dataset.filter === filter));
     schedule();
   }
+  function reset() {
+    direction.value = search.value = "";
+    select("all");
+  }
+  function query() {
+    const term = search.value.trim().toLowerCase();
+    const counts = {all:0,active:0,action:0,ended:0}, entries = [];
+    let total = 0, open = 0, waiting = false, waitingFile = false;
+    for (const engine of engines()) {
+      const blocked = engine.folderBlockers();
+      for (const row of engine.rows.values()) {
+        total++;
+        if (row.status === "waiting") {
+          waiting = true;
+          if (row.kind === "file") waitingFile = true;
+        }
+        const held = blocked.has(row), group = category(row.status,held);
+        if (group !== "ended") open++;
+        if (direction.value && row.dir !== direction.value) continue;
+        if (term && ![row.recipient,row.name,row.relative,row.savedPath].some(s=>s?.toLowerCase().includes(term))) continue;
+        counts.all++;
+        counts[group]++;
+        if (filter !== "all" && filter !== group) continue;
+        entries.push({row,engine,group,held});
+      }
+    }
+    const ended = filter === "all" || filter === "ended" ? counts.ended : 0;
+    return {counts,entries,total,open,waiting,waitingFile,ended};
+  }
+  search.oninput = direction.onchange = () => select(filter);
   for (const button of filters) button.onclick = () => select(button.dataset.filter);
-  $("activity-reset").onclick = () => { select("all"); filters[0].focus(); };
+  $("activity-reset").onclick = () => { reset(); search.focus(); };
   $("activity-more").onclick = () => {
     const first = limit;
     limit += pageSize;
@@ -47,8 +80,28 @@ export function activityPanel(engines,{copy,copyImage,reveal}) {
     requestAnimationFrame(()=>list.children[first]?.querySelector("button, a")?.focus());
   };
   $("incoming-link").onclick = () => {
-    select("all");
+    reset();
     requestAnimationFrame(()=>$("activity-title").focus());
+  };
+  $("clear-history").onclick = async () => {
+    const {entries,ended} = query();
+    if (!ended) return;
+    const selected = new Map();
+    let clipboard = false;
+    for (const {row,engine,group} of entries) {
+      if (group !== "ended") continue;
+      if (row.dir === "in" && row.kind !== "file" && row.status === "done") clipboard = true;
+      if (!selected.has(engine)) selected.set(engine,new Map());
+      selected.get(engine).set(row,row.revision);
+    }
+    if (!await confirmAction("清除 " + ended + " 条已结束记录？",
+      "只清除当前筛选范围内的记录，工作区文件会保留。清除后不能从记录重试。" +
+      (clipboard ? "请先保存需要的剪贴板内容。" : ""),"清除记录")) return;
+    const results = await Promise.all([...selected].map(([engine,snapshot])=>engine.clear(snapshot)));
+    afterClear();
+    requestAnimationFrame(()=>$("activity-title").focus({preventScroll:true}));
+    const cleared = results.reduce((n,value)=>n + (value ?? 0),0);
+    toast("已清除 " + cleared + " 条记录。" + (cleared < ended ? "已跳过状态变化的项目。" : ""));
   };
 
   // A folder can enqueue thousands of files synchronously. Reconcile only the
@@ -59,11 +112,8 @@ export function activityPanel(engines,{copy,copyImage,reveal}) {
   }
   function render() {
     queued = false;
-    const recent = engines().flatMap(engine=>[...engine.rows.values()].map(row=>({row,engine})));
-    const counts = {all:recent.length,active:0,action:0,ended:0};
-    for (const {row} of recent) counts[category(row.status)]++;
-    if (!recent.length && filter !== "all") select("all");
-    const entries = filter === "all" ? recent : recent.filter(({row})=>category(row.status) === filter);
+    const {counts,entries,total,open,waiting,waitingFile,ended} = query();
+    if (!total && (filter !== "all" || search.value || direction.value)) reset();
     entries.sort((a,b)=>priority(a)-priority(b) || b.row.sequence-a.row.sequence);
     const visible = entries.slice(0,limit), displayed = new Set(visible.map(entry=>entry.row));
     for (const [row,ui] of rows) {
@@ -73,24 +123,22 @@ export function activityPanel(engines,{copy,copyImage,reveal}) {
       rows.delete(row);
     }
     visible.forEach(paintRow);
-    const waiting = recent.filter(({row})=>row.status === "waiting");
-    text("incoming-link",waiting.some(({row})=>row.kind==="file") ? "有文件等待接收" : "有剪贴板等待接收");
-    hidden("incoming-link",!waiting.length);
-    const open = counts.active + counts.action;
+    text("incoming-link",waitingFile ? "有文件等待接收" : "有剪贴板等待接收");
+    hidden("incoming-link",!waiting);
     text("activity-badge",open > 99 ? "99+" : String(open));
     hidden("activity-badge",!open);
-    hidden("empty",!!recent.length);
-    hidden("activity-filters",!recent.length);
+    hidden("empty",!!total);
+    hidden("activity-tools",!total);
     hidden("activity-more",entries.length <= limit);
-    hidden("activity-empty",!recent.length || !!entries.length);
-    hidden("clear-history",!counts.ended);
+    hidden("activity-empty",!total || !!entries.length);
+    hidden("clear-history",!ended);
     for (const button of filters) {
       const n = counts[button.dataset.filter];
       if (button.dataset.count !== String(n)) button.dataset.count = n;
     }
   }
 
-  function paintRow({row,engine},index) {
+  function paintRow({row,engine,held},index) {
     let ui = rows.get(row);
     if (!ui) {
       const li = document.createElement("li"), body = document.createElement("div"), title = document.createElement("strong"),
@@ -116,15 +164,15 @@ export function activityPanel(engines,{copy,copyImage,reveal}) {
       " · " + bytes(speed) + "/s · 约 " + Math.ceil((row.size-row.count)/speed) + " 秒" : "";
     const details = (row.dir === "in" ? "接收" : "发送") + " · " + (row.recipient ? row.recipient + " · " : "") + names[row.status] + " · " +
       (folderOffer ? "整个文件夹 · " + bytes(row.group.size) : (row.count > 0 && row.count < row.size ? bytes(row.count) + " / " : "") + bytes(row.size))
-      + info + (row.detail ? " · " + row.detail : "") + (row.savedPath && !row.savedFile ? " · 已从本机移除" : "");
+      + info + (row.detail ? " · " + row.detail : "") + (held ? " · 文件夹后续项目等待处理" : "")
+      + (row.savedPath && !row.savedFile ? " · 已从本机移除" : "");
     if (ui.sub.textContent !== details) ui.sub.textContent = details;
     ui.progress.max = Math.max(1,row.size);
     ui.progress.value = row.status === "done" ? ui.progress.max : row.count;
     ui.progress.hidden = !["sending","receiving","checking","paused","interrupted"].includes(row.status);
     const current = row.peer === engine.link?.peer && engine.link?.channel.readyState === "open";
     const canRetry = current && engine.canRetry(row);
-    const canAbandon = row.dir === "out" && row.status === "canceled" && !!row.group && !!row.blob;
-    const key = row.status + current + canRetry + canAbandon + !!row.savedFile;
+    const key = row.status + current + canRetry + held + !!row.savedFile;
     if (ui.key === key) return;
     ui.key = key;
     ui.actions.replaceChildren();
@@ -143,7 +191,11 @@ export function activityPanel(engines,{copy,copyImage,reveal}) {
       addButton(ui.actions,"暂停",() => engine.pause(row),false,"pause");
     if (["queued","hashing","offered","sending","receiving","paused","interrupted"].includes(row.status))
       addButton(ui.actions,"取消",() => engine.cancel(row),false,"close");
-    if (canAbandon) addButton(ui.actions,"放弃文件夹",() => engine.abandonFolder(row));
+    if (held) addButton(ui.actions,"放弃文件夹",async () => {
+      const revision = row.revision;
+      if (await confirmAction("放弃文件夹发送？","不再发送这个文件夹后续排队的文件。已发送的文件不受影响。","放弃发送")
+          && row.revision === revision) engine.abandonFolder(row);
+    });
     if (row.dir !== "in" || row.status !== "done") return;
     if (row.kind === "file" && row.savedFile) {
       addButton(ui.actions,"定位文件",()=>reveal(row.savedFile),false,"folder");

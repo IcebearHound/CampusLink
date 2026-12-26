@@ -338,6 +338,38 @@ test("either side can pause and resume; cancellation discards the partial and re
   } finally { x.close(); }
 });
 
+test("clearing history neither abandons queued folder members nor clears a retried record", async () => {
+  const make = () => new Transfers(()=>{},()=>{},store,null,async ()=>{});
+  const a = make(), b = make();
+  const [x] = attach(a,b);
+  try {
+    await until(()=>a.link.peer && b.link.peer);
+    const group = {id:crypto.randomUUID(),size:100_000_001};
+    a.queue(["first","next"].map(name=>({name,blob:new Blob([name]),relative:"project/"+name,group})));
+    const [first,next] = a.rows.values();
+    await until(()=>row(b)?.status==="waiting");
+    a.cancel(first);
+    await until(()=>row(b).status==="canceled" && a.canRetry(first));
+    a.queue([{name:"other",blob:new Blob(["other"])}]);
+    await until(()=>row(a).status==="done" && !a.link.out);
+    assert.equal(await a.clear(),1);
+    assert.deepEqual([...a.rows.values()],[first,next]);
+    assert.ok(a.folderBlockers().has(first) && a.canRetry(first));
+    assert.equal(next.status,"queued");
+    assert.equal(await next.blob.text(),"next");
+    const stale = new Map([[first,first.revision]]);
+    a.retry(first);
+    await until(()=>b.rows.get(first.id).status==="waiting");
+    a.cancel(first);
+    await until(()=>b.rows.get(first.id).status==="canceled" && a.canRetry(first));
+    a.abandonFolder(first);
+    assert.equal(next.status,"skipped");
+    assert.equal(await a.clear(stale),0);
+    assert.equal(await a.clear(),2);
+    assert.equal(a.rows.size,0);
+  } finally { x.close(); }
+});
+
 test("folder confirmation covers only the recorded root and byte budget", async () => {
   const b = new Transfers(() => {},() => {},store,null,async () => {});
   const a = new Transfers(() => {},() => {},store,null,async () => {});
