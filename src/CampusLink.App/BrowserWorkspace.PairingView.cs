@@ -15,9 +15,9 @@ internal sealed partial class BrowserWorkspace
     private DispatcherTimer? codeClock;
     private string dialogScene = "";
 
-    internal void GuideCreate() => _ = StartOnline();
-    internal void GuideJoin() => OpenJoin();
-    internal void GuideOffline() => _ = ManualOffer();
+    internal void GuideCreate() => _=StartOnlineFor(null);
+    internal void GuideJoin() => OpenJoinFor(null);
+    internal void GuideOffline() => _=ManualOffer();
 
     private readonly TextBlock pairScope=new() { TextTrimming=TextTrimming.CharacterEllipsis, Margin=new(1,0,0,9) };
     private Button inviteShortcut=null!;
@@ -58,17 +58,24 @@ internal sealed partial class BrowserWorkspace
         pairScope.SetResourceReference(FrameworkElement.StyleProperty,"Low");
         pair.Children.Add(pairScope);
 
-        var shortcuts=new System.Windows.Controls.Primitives.UniformGrid { Columns=2,Margin=new(-4,0,-4,-5) };
-        pair.Children.Add(shortcuts);
-        (inviteShortcut,inviteHint)=PairChoice(shortcuts,"qr","创建在线邀请","分享配对码、链接或二维码",CreatePair,featured:true);
-        PairChoice(shortcuts,"enter","加入配对","输入配对码或粘贴邀请链接",JoinPair);
-        PairChoice(shortcuts,"radar","附近配对","用局域网或蓝牙查找电脑",()=>{ if (CanPair()) _=OpenNearby(room); });
-        PairChoice(shortcuts,"link","离线配对","手动交换邀请和应答链接",()=>{ if (CanPair()) _=ManualOffer(room); });
-        foreach (Button button in shortcuts.Children) button.Margin=new(4,0,4,8);
-        PaintInviteShortcut();
+        (inviteShortcut,inviteHint)=AddPairShortcuts(pair,guide:false);
         AddRoomDetails(Card(root,"设备组","devices"));
         AddKnownDevices(root);
         return root;
+    }
+
+    internal (Button,TextBlock) AddPairShortcuts(Panel parent,bool guide)
+    {
+        // A guide invitation starts a new group. The device page follows the user's current group.
+        var choices=new System.Windows.Controls.Primitives.UniformGrid { Columns=2,Margin=new(-4,0,-4,-5) };
+        parent.Children.Add(choices);
+        var (invite,hint)=PairChoice(choices,"qr","创建在线邀请","",guide ? GuideCreate : CreatePair,featured:true);
+        PairChoice(choices,"enter","加入配对","输入配对码或链接",guide ? GuideJoin : JoinPair);
+        PairChoice(choices,"radar","附近配对","用局域网或蓝牙查找",()=>{ if (CanPair()) _=OpenNearby(guide ? null : room); });
+        PairChoice(choices,"link","离线配对","手动交换邀请和应答",guide ? GuideOffline : ()=>{ if (CanPair()) _=ManualOffer(room); });
+        foreach (Button button in choices.Children) button.Margin=new(4,0,4,8);
+        PaintInviteShortcut(invite,hint);
+        return (invite,hint);
     }
 
     internal void AddDevice() => OpenAddDevice(room);
@@ -217,8 +224,6 @@ internal sealed partial class BrowserWorkspace
         dialogFeedback.SetResourceReference(TextBlock.ForegroundProperty,isError?"Warn":"Soft");
         Show(dialogFeedback,message.Length>0);
     }
-
-    private void OpenJoin() => OpenJoinFor(null);
 
     private void OpenJoinFor(Room? target)
     {

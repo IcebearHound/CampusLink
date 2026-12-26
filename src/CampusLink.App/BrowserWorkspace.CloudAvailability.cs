@@ -13,15 +13,15 @@ internal sealed partial class BrowserWorkspace
 
     private void RefreshCloudPairing()
     {
-        PaintInviteShortcut();
+        PaintInviteShortcut(inviteShortcut,inviteHint);
         if (dialogScene=="add-device") PaintCloudChoice(addDeviceTarget);
         main.RefreshConnectionView();
     }
 
-    private void PaintInviteShortcut()
+    internal void PaintInviteShortcut(Button button,TextBlock hint)
     {
-        ApplyCloudAppearance(inviteShortcut,featured:true);
-        inviteHint.Text=CloudUnavailable ? "配对服务不可用 · 点击查看" : "分享配对码、链接或二维码";
+        ApplyCloudAppearance(button,featured:true);
+        hint.Text=CloudUnavailable ? "服务不可用 · 查看" : "配对码、链接或二维码";
     }
 
     private Room? addDeviceTarget;
@@ -57,8 +57,6 @@ internal sealed partial class BrowserWorkspace
             glyph.SetResourceReference(Control.ForegroundProperty,CloudUnavailable ? "Soft" : "AccentInk");
         }
     }
-
-    private Task StartOnline() => StartOnlineFor(null);
 
     private Task StartOnlineFor(Room? target)
     {

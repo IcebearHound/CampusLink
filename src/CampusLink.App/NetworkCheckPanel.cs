@@ -16,14 +16,13 @@ internal sealed class NetworkCheckPanel : StackPanel
     private CancellationTokenSource? scan;
     private bool repairing;
     internal NetworkCheckResult? Result { get; private set; }
-    internal event Action? Changed;
 
     internal NetworkCheckPanel(NetworkDiagnostics diagnostics, Func<bool> sessionBusy, bool primaryCheck = false)
     {
         this.diagnostics = diagnostics;
         this.sessionBusy = sessionBusy;
-        (v6Mark, v6Detail) = Row("IPv6 直连", "公网", "link");
-        (cloudMark, cloudDetail) = Row("Cloudflare 配对服务", "提醒", "qr");
+        (v6Mark, v6Detail) = Row("公网 IPv6 直连", "检测本机能否不经代理访问公网 IPv6。", "link");
+        (cloudMark, cloudDetail) = Row("Cloudflare 配对服务", "检测在线配对服务。不可用时仍可使用离线链接。", "qr");
         progress = new() { Visibility = Visibility.Collapsed, Margin = new(0, 0, 0, 6) };
         AutomationProperties.SetName(progress, "正在检测网络");
         Children.Add(progress);
@@ -61,7 +60,7 @@ internal sealed class NetworkCheckPanel : StackPanel
         Unloaded += (_, _) => scan?.Cancel();
     }
 
-    private (TextBlock mark, TextBlock detail) Row(string title, string tag, string icon)
+    private (TextBlock mark, TextBlock detail) Row(string title, string description, string icon)
     {
         var box = new Border { Margin = new(0, 0, 0, 8), Padding = new(11, 9, 11, 9), CornerRadius = new(10), BorderThickness = new(1) };
         box.SetResourceReference(Border.BorderBrushProperty, "Line");
@@ -78,9 +77,9 @@ internal sealed class NetworkCheckPanel : StackPanel
         DockPanel.SetDock(mark, Dock.Right);
         mark.Margin = new(7, 1, 0, 0);
         heading.Children.Add(mark);
-        heading.Children.Add(Copy(title + " · " + tag, 13, "Ink", true));
+        heading.Children.Add(Copy(title, 14, "Ink", true));
         body.Children.Add(heading);
-        var detail = Copy(title == "IPv6 直连" ? "检测本机能否不经代理访问公网 IPv6。" : "检测在线配对服务；失败时仍可用离线链接。", 12, "Soft");
+        var detail = Copy(description, 13, "Soft");
         detail.Margin = new(0, 3, 0, 0);
         AutomationProperties.SetLiveSetting(detail, AutomationLiveSetting.Polite);
         body.Children.Add(detail);
@@ -100,7 +99,6 @@ internal sealed class NetworkCheckPanel : StackPanel
         v6Detail.Text = "正在测试公网 IPv6，并读取 Windows 网卡状态…";
         cloudDetail.Text = "正在访问 CampusLink 的在线配对服务…";
         ShowFeedback(afterRepair ?? "");
-        Changed?.Invoke();
         try
         {
             Result = await diagnostics.CheckAsync(current.Token);
@@ -117,13 +115,12 @@ internal sealed class NetworkCheckPanel : StackPanel
         {
             scan = null;
             Busy(false);
-            Changed?.Invoke();
         }
     }
 
     private void Render(NetworkCheckResult result)
     {
-        Mark(v6Mark, result.Ipv6Reachable ? "已通过" : "需处理", result.Ipv6Reachable ? "Success" : "Warn");
+        Mark(v6Mark, result.Ipv6Reachable ? "已通过" : "不可达", result.Ipv6Reachable ? "Success" : "Warn");
         Mark(cloudMark, result.CloudReachable ? "可达" : "不可达", result.CloudReachable ? "Success" : "Warn");
         v6Detail.Text = result.Issue switch
         {
@@ -180,12 +177,10 @@ internal sealed class NetworkCheckPanel : StackPanel
         Result = null;
         Busy(true);
         ShowFeedback("正在修复所选网卡并等待新的 IPv6 地址…");
-        Changed?.Invoke();
         var message = await diagnostics.RenewAsync(chosen);
         repairing = false;
         Busy(false);
         if (IsLoaded) await RunAsync(message + " 已重新发起检测。");
-        else Changed?.Invoke();
     }
 
     private void Busy(bool on)

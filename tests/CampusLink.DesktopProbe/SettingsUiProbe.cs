@@ -39,7 +39,7 @@ internal static partial class Program
     {
         var sandbox = Directory.CreateTempSubdirectory("campuslink-settings-");
         var profile = new Profile(sandbox.FullName);
-        profile.Settings.FirstRunGuideCompleted = true;
+        profile.Settings.FirstRunGuideCompleted = false;
         profile.Settings.ShowWorkspaceInThisPc = false;
         profile.Settings.AutoCheckUpdates = false;
         profile.Save();
@@ -49,6 +49,18 @@ internal static partial class Program
         try
         {
             window.Show();
+            Layout();
+            Require(window.GuideVisible && HasButtonIcon("直接进入工作台"),"First use must not force a network check or all four guide steps.");
+            await CaptureGuide("welcome");
+            Press(window,"收起到托盘");
+            Require(!window.IsVisible && new Profile(sandbox.FullName).Settings.FirstRunGuideCompleted==false,
+                "A temporary hide must leave the guide unfinished.");
+            window.Show();
+            Layout();
+            Press(window,"直接进入工作台");
+            Layout();
+            Require(!window.GuideVisible && state.Page=="Workspace" && new Profile(sandbox.FullName).Settings.FirstRunGuideCompleted==true,
+                "Skipping the guide must open the workbench and persist across launches.");
             Navigate("Workspace");
             Require(new[] { "新建设备组", "远程访问", "添加文件", "添加文件夹", "打开文件夹", "刷新文件" }.All(HasButtonIcon),
                 "The workbench and local-file actions need distinct labels or accessible names and glyphs.");
@@ -162,6 +174,34 @@ internal static partial class Program
                 "Dark still uses the crescent artwork.");
             Application.Current.Resources.MergedDictionaries[0] = SettingsResource("Palettes/Dark.xaml");
             await Capture("general-dark");
+            Press(window,"重看使用导览");
+            Layout();
+            Require(window.GuideVisible && FindButton(window,"直接进入工作台") is null && FindButton(window,"退出导览") is not null,
+                "A replay should let users return to the settings page.");
+            var guide=Elements<FirstRunGuide>(window).Single();
+            void Jump(string title)
+            {
+                var nav=Elements<RadioButton>(guide).Single(b=>b.GroupName=="GuideStep" && Equals(b.Content,title));
+                nav.IsChecked=true;
+                Layout();
+                Require(((TextBlock)guide.FindName("StepTitle")).Text==title && nav.IsVisible,"Guide navigation did not reach "+title);
+            }
+            Jump("配对设备");
+            Require(new[] { "创建在线邀请","加入配对","附近配对","离线配对" }.All(HasButtonIcon),"All pairing paths must remain available without waiting for diagnostics.");
+            await CaptureGuide("guide-pair");
+            Jump("启动与小组件");
+            Require(FindButton(window,"进入工作台") is not null && FindButton(window,"应用显示小组件快捷键") is not null,
+                "Guide step navigation must open the complete preferences without progressing through the demo.");
+            await CaptureGuide("guide-preferences");
+            Press(window,"上一步");
+            Layout();
+            Require(HasButtonIcon("播放拖拽演示") && HasButtonIcon("重置练习"),"Back should restore the drag practice.");
+            await CaptureGuide("guide-drag");
+            Jump("检查网络");
+            Press(window,"退出导览");
+            Layout();
+            Require(!window.GuideVisible && state.Page=="Settings" && tabs.IsVisible,"Leaving a replay must restore the settings page.");
+            Console.WriteLine("PASS optional first-run guide, remembered skip, direct step navigation and replay from settings");
 
             Select(1);
             var pin = Toggle("小组件保持置顶");
@@ -219,6 +259,12 @@ internal static partial class Program
             Glyph.GetIcon(b).Length > 0);
         bool HasButtonIcon(string label) => FindButton(window,label) is { } b &&
             (!string.IsNullOrEmpty(Glyph.GetIcon(b)) || Elements<Glyph>(b).Any(g => g.IsVisible && g.Kind is not null));
+        async Task CaptureGuide(string name)
+        {
+            if (output is null) return;
+            if (SystemParameters.ClientAreaAnimation) await Task.Delay(310); // Let the guide's 240 ms entrance settle.
+            await Capture(name);
+        }
         async Task Capture(string name)
         {
             if (output is null) return;

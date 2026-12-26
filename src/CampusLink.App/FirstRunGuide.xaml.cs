@@ -1,21 +1,24 @@
 using System.Windows.Automation;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
+using CampusLink.UI;
 using static CampusLink.App.NetworkCheckPanel;
 
 namespace CampusLink.App;
 
 public partial class FirstRunGuide : UserControl
 {
-    private static readonly string[] StepsLabel = ["检查网络", "连接另一台设备", "试一次拖拽", "设置桌面习惯"];
+    private static readonly (string Title,string Icon)[] Sections =
+        [("检查网络","radar"), ("配对设备","devices"), ("练习拖放","upload"), ("启动与小组件","widget")];
     private readonly MainWindow main;
     private readonly BrowserWorkspace browser;
     private readonly NetworkCheckPanel network;
     private readonly StackPanel preferences;
     private readonly DragPractice practice = new();
     private readonly TextBlock pairStatus = Copy("", 13, "Soft", true);
-    private readonly WrapPanel pairActions = new();
-    private Button? createPair;
+    private readonly StackPanel pairActions = new();
+    private readonly Button createPair, proxy;
+    private readonly TextBlock inviteHint;
     private readonly bool replay;
     private int step;
 
@@ -26,10 +29,27 @@ public partial class FirstRunGuide : UserControl
         this.preferences = preferences;
         this.replay = replay;
         InitializeComponent();
-        Later.Content = replay ? "退出导览" : "稍后继续";
+        Later.Content = replay ? "退出导览" : "收起到托盘";
         if (!replay) Later.ToolTip = "暂时收起到托盘，重新打开 CampusLink 即可继续";
+        for (int i=0;i<Sections.Length;i++)
+        {
+            int index=i;
+            var section=new RadioButton { Content=Sections[i].Title, GroupName="GuideStep" };
+            section.SetResourceReference(StyleProperty,"Nav");
+            Glyph.SetIcon(section,Sections[i].Icon);
+            section.Checked+=(_,_)=>GoTo(index);
+            Steps.Children.Add(section);
+        }
+        (createPair,inviteHint)=browser.AddPairShortcuts(pairActions,guide:true);
+        pairStatus.Margin=new(0,12,0,0);
+        AutomationProperties.SetLiveSetting(pairStatus,AutomationLiveSetting.Polite);
+        proxy=Button(pairActions,"打开代理设置","external",()=>
+        {
+            if (!NetworkDiagnostics.OpenSettings(true)) pairStatus.Text="请手动打开 Windows 设置 → 网络和 Internet → 代理。";
+        });
+        proxy.Margin=new(0,9,0,0);
+        proxy.HorizontalAlignment=HorizontalAlignment.Left;
         network = new(diagnostics, () => browser.SessionBusy);
-        network.Changed += RefreshButtons;
         main.ConnectionViewChanged += RefreshPair;
         Unloaded += (_, _) => main.ConnectionViewChanged -= RefreshPair;
         IsVisibleChanged+=(_,_)=>CheckPairingService();
@@ -40,41 +60,33 @@ public partial class FirstRunGuide : UserControl
     private void ShowStep()
     {
         StepBody.Children.Clear();
-        createPair=null;
-        ArtTitle.Text = step switch { 0 => "先通路，再连接", 1 => "两端建立直连", 2 => "拖进来，就位", _ => "把常用操作放在手边" };
-        StepCounter.Text = $"STEP 0{step + 1} / 04";
-        StepTitle.Text = StepsLabel[step];
-        StepIntro.Text = step switch
+        ((RadioButton)Steps.Children[step]).IsChecked=true;
+        bool welcome=step==0;
+        Illustration.SetResourceReference(Border.BackgroundProperty,welcome ? "ConnectBanner" : "Hero");
+        if (welcome) ArtTitle.Foreground=Brushes.White;
+        else ArtTitle.SetResourceReference(TextBlock.ForegroundProperty,"Ink");
+        WelcomeArt.Visibility=welcome ? Visibility.Visible : Visibility.Collapsed;
+        ArtHost.Visibility=welcome ? Visibility.Collapsed : Visibility.Visible;
+        ArtTitle.Text=step switch { 0=>"欢迎使用 CampusLink", 1=>"手机和电脑直接互传", 2=>"拖动下方的练习文件", _=>"随手打开小组件" };
+        StepCounter.Text=$"第 {step+1} 步 / 共 {Sections.Length} 步";
+        StepTitle.Text=Sections[step].Title;
+        StepIntro.Text=step switch
         {
-            0 => "检测公网直连和在线配对服务。用蓝牙或局域网进行附近配对不需要公网。",
-            1 => "在手机或另一台电脑上打开 CampusLink，选择一端发起。",
-            2 => "把文件拖进目标设备组的工作区，或拖到小组件。文件先保存在本机，再发送给组内选定的设备。",
-            _ => "现在就选好；之后可在设置中更改。"
+            0=>"无需等待检测结果。Windows 电脑也能用蓝牙或局域网配对。",
+            1=>"创建邀请后，用手机相机扫码，或在另一端输入 8 位配对码。核对设备名称后再允许连接。",
+            2=>"把文件拖进设备组或小组件，文件会先保存到本机。组内有多台设备在线时，可选择接收方。",
+            _=>"按自己的习惯设置。之后可以在「设置 → 常规」和「小组件」中修改。"
         };
-        Steps.Children.Clear();
-        for (int i = 0; i < StepsLabel.Length; i++)
-        {
-            var current = i == step;
-            var row = new Border { CornerRadius = new(9), Padding = new(8, 5, 8, 5), Margin = new(0, 1, 0, 1) };
-            if (current) row.SetResourceReference(Border.BackgroundProperty, "Panel");
-            var dock = new DockPanel();
-            var index = Copy(i < step ? "✓" : $"0{i + 1}", 12, i <= step ? "Accent" : "Soft", true);
-            index.Width = 29;
-            dock.Children.Add(index);
-            dock.Children.Add(Copy(StepsLabel[i], 13, current ? "Ink" : "Soft", current));
-            row.Child = dock;
-            Steps.Children.Add(row);
-        }
-
-        UIElement art;
+        UIElement? art=null;
         switch (step)
         {
             case 0:
                 StepBody.Children.Add(network);
-                art = GuideArt.Scene(0);
                 break;
             case 1:
-                AddPairing();
+                StepBody.Children.Add(pairActions);
+                StepBody.Children.Add(pairStatus);
+                RefreshPair();
                 art = GuideArt.Scene(1);
                 break;
             case 2:
@@ -97,7 +109,7 @@ public partial class FirstRunGuide : UserControl
             slide.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(8, 0, TimeSpan.FromMilliseconds(220))
                 { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }, FillBehavior = FillBehavior.Stop });
             StepBody.BeginAnimation(OpacityProperty, new DoubleAnimation(.32, 1, TimeSpan.FromMilliseconds(200)) { FillBehavior = FillBehavior.Stop });
-            art.BeginAnimation(OpacityProperty, new DoubleAnimation(.35, 1, TimeSpan.FromMilliseconds(240)) { FillBehavior = FillBehavior.Stop });
+            art?.BeginAnimation(OpacityProperty, new DoubleAnimation(.35, 1, TimeSpan.FromMilliseconds(240)) { FillBehavior = FillBehavior.Stop });
         }
     }
 
@@ -106,73 +118,51 @@ public partial class FirstRunGuide : UserControl
         if (step==1 && IsVisible) _=browser.CloudStatus.CheckAsync();
     }
 
-    private void AddPairing()
-    {
-        var route = network.Result?.CloudReachable == true;
-        var lead = new Border { CornerRadius = new(12), Padding = new(13), Margin = new(0, 0, 0, 12) };
-        lead.SetResourceReference(Border.BackgroundProperty, "Tint");
-        var body = new StackPanel();
-        lead.Child = body;
-        body.Children.Add(Copy(route ? "扫码或输入配对码" : "在同一网络下离线配对", 17, "Accent", true));
-        var explanation = Copy(route ? "发起方出示二维码或分享 8 位配对码，另一端扫码或粘贴。发起方核对名称后允许连接。" :
-            "两台 Windows 电脑可通过蓝牙或局域网使用「附近配对」。手机网页仍可通过离线链接交换邀请和应答。",
-            13, "Ink");
-        explanation.Margin = new(0, 5, 0, 0);
-        body.Children.Add(explanation);
-        StepBody.Children.Add(lead);
-        pairActions.Children.Clear();
-        StepBody.Children.Add(pairActions);
-        createPair=Button(pairActions, "创建配对", "qr", browser.GuideCreate, route);
-        Button(pairActions, "附近配对", "radar", () => _ = browser.OpenNearby(), !route);
-        Button(pairActions, "加入配对", "enter", browser.GuideJoin);
-        Button(pairActions, "离线配对", "link", browser.GuideOffline);
-        if (!route) Button(pairActions, "打开代理设置", "external", () =>
-        {
-            if (!NetworkDiagnostics.OpenSettings(true)) pairStatus.Text = "请手动打开 Windows 设置 → 网络和 Internet → 代理。";
-        });
-        pairStatus.Margin = new(0, 8, 0, 0);
-        AutomationProperties.SetLiveSetting(pairStatus, AutomationLiveSetting.Polite);
-        StepBody.Children.Add(pairStatus);
-        RefreshPair();
-    }
-
     private void RefreshPair()
     {
-        if (createPair is not null) browser.ApplyCloudAppearance(createPair);
-        pairActions.Visibility = browser.SessionBusy ? Visibility.Collapsed : Visibility.Visible;
-        pairStatus.Text = browser.Connected ? $"已连接 · {browser.PeerName}" : browser.Pairing ?
-            "正在配对，在配对窗口内继续。" : "身边没有第二台设备？可以先学习拖拽，之后再配对。";
-        pairStatus.SetResourceReference(TextBlock.ForegroundProperty, browser.Connected ? "Success" : "Soft");
+        if (step!=1) return;
+        bool offline=browser.CloudStatus.Available==false;
+        browser.PaintInviteShortcut(createPair,inviteHint);
+        pairActions.Visibility=browser.SessionBusy ? Visibility.Collapsed : Visibility.Visible;
+        proxy.Visibility=offline ? Visibility.Visible : Visibility.Collapsed;
+        pairStatus.Text=browser.Connected ? $"已连接 · {browser.PeerName}" :
+            browser.Pairing ? "正在配对，请在配对窗口中继续。" :
+            offline ? "在线配对暂不可用。两台 Windows 电脑可用蓝牙或局域网配对，手机可用离线链接。" :
+            "没有第二台设备？可以先练习拖放，稍后在工作台配对。";
+        pairStatus.SetResourceReference(TextBlock.ForegroundProperty,browser.Connected ? "Success" : "Soft");
         RefreshButtons();
     }
 
     private void RefreshButtons()
     {
-        Previous.Visibility = step == 0 ? Visibility.Collapsed : Visibility.Visible;
-        Next.Content = step switch
+        bool last=step==Sections.Length-1;
+        Skip.Visibility=!replay && !last ? Visibility.Visible : Visibility.Collapsed;
+        Previous.Visibility=step==0 ? Visibility.Collapsed : Visibility.Visible;
+        Next.Content=step switch
         {
-            0 when network.Result?.Ipv6Reachable != true => "先继续，稍后检查",
+            0 => "选择配对方式",
             1 when !browser.Connected => "稍后配对，继续",
             3 => "进入工作台",
             _ => "下一步"
         };
     }
 
-    private void Advance(object sender, RoutedEventArgs e)
+    private void GoTo(int index)
     {
-        if (step == StepsLabel.Length - 1) { main.EndGuide(true); return; }
-        step++;
+        if (index==step || index<0 || index>=Sections.Length) return;
+        step=index;
         ShowStep();
+        if (step==0 && network.Result is null) _=network.RunAsync();
     }
 
-    private async void Back(object sender, RoutedEventArgs e)
+    private void Advance(object sender,RoutedEventArgs e)
     {
-        if (step == 0) return;
-        step--;
-        ShowStep();
-        if (step == 0) await network.RunAsync();
+        if (step==Sections.Length-1) main.EndGuide(true);
+        else GoTo(step+1);
     }
 
+    private void EnterWorkspace(object sender,RoutedEventArgs e) => main.EndGuide(true);
+    private void Back(object sender,RoutedEventArgs e) => GoTo(step-1);
     private void Leave(object sender, RoutedEventArgs e) => main.EndGuide(false);
     private void CloseWindow(object sender, RoutedEventArgs e) => main.Close();
     private void Minimize(object sender, RoutedEventArgs e) => main.WindowState = WindowState.Minimized;
@@ -194,7 +184,6 @@ public partial class MainWindow
         if (GuideHost.Content is not null) return;
         initialGuidePresented = true;
         var preferences = new StackPanel();
-        preferences.Children.Add(CardHeading("启动与小组件", "widget"));
         Toggle(preferences, "登录 Windows 时启动到托盘", nameof(state.Startup));
         Toggle(preferences, "小组件保持置顶", nameof(state.WidgetPinned));
         Toggle(preferences, "拖动文件时自动弹出小组件", nameof(state.WidgetOnDrag));

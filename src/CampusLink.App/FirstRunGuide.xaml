@@ -8,6 +8,8 @@
   <Border Grid.Row="0" Background="{DynamicResource Rail}" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1" MouseLeftButtonDown="MoveWindow">
    <DockPanel Margin="22,0,8,0">
     <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+     <Button x:Name="Skip" Content="直接进入工作台" ui:Glyph.Icon="workspace" Click="EnterWorkspace" Margin="0,0,12,0"
+      ToolTip="跳过导览，之后可在设置中重看" Padding="12,6" Foreground="{DynamicResource Accent}" FontWeight="SemiBold"/>
      <Button Style="{StaticResource Chrome}" ui:Glyph.Icon="minimize" Click="Minimize" ToolTip="最小化" AutomationProperties.Name="最小化"/>
      <Button Style="{StaticResource CloseChrome}" ui:Glyph.Icon="close" Click="CloseWindow" ToolTip="关闭窗口" AutomationProperties.Name="关闭窗口"/>
     </StackPanel>
@@ -20,31 +22,35 @@
   </Border>
   <Grid Grid.Row="1" Margin="24,22,24,22" MaxWidth="1210">
    <Grid.ColumnDefinitions><ColumnDefinition Width="34*" MinWidth="260"/><ColumnDefinition Width="22"/><ColumnDefinition Width="66*"/></Grid.ColumnDefinitions>
-   <Border CornerRadius="20" BorderThickness="1" BorderBrush="{DynamicResource HeroLine}" Background="{DynamicResource Hero}" Padding="21,18" ClipToBounds="True">
+   <Border CornerRadius="18" Style="{StaticResource Card}" Padding="0">
     <Grid>
-     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-     <StackPanel>
-      <TextBlock Text="CAMPUSLINK / QUICK START" Style="{StaticResource Eyebrow}" Foreground="{DynamicResource Accent}"/>
-      <TextBlock x:Name="ArtTitle" FontSize="22" TextWrapping="Wrap" FontWeight="SemiBold" Margin="0,7,0,0"/>
-     </StackPanel>
-     <ContentControl Grid.Row="1" x:Name="ArtHost" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Center"/>
-     <StackPanel Grid.Row="2" x:Name="Steps" Margin="0,8,0,0" IsHitTestVisible="False"/>
+     <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+     <Border x:Name="Illustration" CornerRadius="17,17,0,0" Padding="16,20,16,12">
+      <DockPanel>
+       <TextBlock x:Name="ArtTitle" DockPanel.Dock="Top" FontSize="20" TextWrapping="Wrap" FontWeight="SemiBold" TextAlignment="Center" Margin="0,0,0,6"/>
+       <Grid>
+        <Control x:Name="WelcomeArt" Template="{DynamicResource DeviceIllustration}" Focusable="False" IsHitTestVisible="False" MaxWidth="310"/>
+        <ContentControl x:Name="ArtHost" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Center"/>
+       </Grid>
+      </DockPanel>
+     </Border>
+     <StackPanel Grid.Row="1" x:Name="Steps" Margin="12,12,12,7" KeyboardNavigation.DirectionalNavigation="Cycle" AutomationProperties.Name="导览步骤"/>
     </Grid>
    </Border>
    <Border Grid.Column="2" Style="{StaticResource Card}" CornerRadius="20" Padding="0">
     <Grid>
      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
      <StackPanel Margin="25,20,25,10">
-      <TextBlock x:Name="StepCounter" Style="{StaticResource Eyebrow}" Foreground="{DynamicResource Accent}" AutomationProperties.LiveSetting="Polite"/>
+      <TextBlock x:Name="StepCounter" FontWeight="SemiBold" Foreground="{DynamicResource Accent}" AutomationProperties.LiveSetting="Polite"/>
       <TextBlock x:Name="StepTitle" FontSize="30" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,5,0,0" AutomationProperties.HeadingLevel="Level1"/>
       <TextBlock x:Name="StepIntro" Style="{StaticResource Low}" FontSize="14" TextWrapping="Wrap" Margin="0,5,0,0"/>
      </StackPanel>
-     <ScrollViewer Grid.Row="1" x:Name="StepScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+     <ScrollViewer Grid.Row="1" x:Name="StepScroll" Style="{StaticResource PageScroller}">
       <StackPanel x:Name="StepBody" Margin="25,3,25,10"/>
      </ScrollViewer>
      <Border Grid.Row="2" BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Padding="19,11,19,11">
       <DockPanel LastChildFill="False">
-       <Button x:Name="Later" DockPanel.Dock="Left" Style="{StaticResource Quiet}" Content="稍后继续" Click="Leave"/>
+       <Button x:Name="Later" DockPanel.Dock="Left" Style="{StaticResource Quiet}" Click="Leave"/>
        <Button x:Name="Next" DockPanel.Dock="Right" Style="{StaticResource Primary}" Content="下一步" ui:Glyph.Icon="arrow" Click="Advance"/>
        <Button x:Name="Previous" DockPanel.Dock="Right" Content="上一步" Margin="0,0,8,0" Click="Back"/>
       </DockPanel>

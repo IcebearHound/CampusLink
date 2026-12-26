@@ -459,6 +459,37 @@
   <Setter Property="Background" Value="{DynamicResource Line}"/>
   <Setter Property="Height" Value="5"/>
   <Style.Triggers>
+   <Trigger Property="IsIndeterminate" Value="True">
+    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ProgressBar">
+     <Grid>
+      <Border Background="{TemplateBinding Background}" CornerRadius="3"/>
+      <Viewbox Stretch="Fill">
+       <Canvas Width="100" Height="5">
+        <Rectangle x:Name="Runner" Canvas.Left="32" Width="36" Height="5" RadiusX="1" RadiusY="3" Fill="{TemplateBinding Foreground}">
+         <Rectangle.RenderTransform><TranslateTransform/></Rectangle.RenderTransform>
+        </Rectangle>
+       </Canvas>
+      </Viewbox>
+     </Grid>
+     <ControlTemplate.Triggers>
+      <MultiDataTrigger>
+       <MultiDataTrigger.Conditions>
+        <Condition Binding="{Binding IsVisible, RelativeSource={RelativeSource Self}}" Value="True"/>
+        <Condition Binding="{Binding Source={x:Static SystemParameters.ClientAreaAnimation}}" Value="True"/>
+       </MultiDataTrigger.Conditions>
+       <MultiDataTrigger.EnterActions>
+        <BeginStoryboard Name="Pulse">
+         <Storyboard RepeatBehavior="Forever" AutoReverse="True">
+          <DoubleAnimation Storyboard.TargetName="Runner" Storyboard.TargetProperty="(UIElement.RenderTransform).(TranslateTransform.X)"
+           From="-32" To="32" Duration="0:0:0.85" AccelerationRatio=".4" DecelerationRatio=".4"/>
+         </Storyboard>
+        </BeginStoryboard>
+       </MultiDataTrigger.EnterActions>
+       <MultiDataTrigger.ExitActions><RemoveStoryboard BeginStoryboardName="Pulse"/></MultiDataTrigger.ExitActions>
+      </MultiDataTrigger>
+     </ControlTemplate.Triggers>
+    </ControlTemplate></Setter.Value></Setter>
+   </Trigger>
    <Trigger Property="IsIndeterminate" Value="False">
     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ProgressBar">
      <Grid>

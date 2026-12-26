@@ -12,19 +12,11 @@ internal static class GuideArt
     internal static FrameworkElement Scene(int step)
     {
         var canvas = Field();
-        if (step == 0)
-        {
-            Trail(canvas, "M 44,140 C 91,140 88,84 131,84 C 179,84 178,140 221,140");
-            Node(canvas, 43, 140, "monitor", "本机");
-            Node(canvas, 132, 84, "link", "IPv6", true);
-            Node(canvas, 221, 140, "external", "公网");
-            Text(canvas, "DIRECT ROUTE", 132, 232, 11, "Accent");
-        }
-        else if (step == 1)
+        if (step == 1)
         {
             Trail(canvas, "M 63,109 L 202,109");
             Node(canvas, 48, 109, "monitor", "这台电脑");
-            Node(canvas, 132, 109, "qr", "扫码／链接", true);
+            Node(canvas, 132, 109, "qr", "配对码", true);
             Node(canvas, 217, 109, "phone", "另一台设备");
             Pill(canvas, "check", "配对后加密直连", 56, 184, 152, 34);
         }
@@ -166,7 +158,7 @@ internal sealed class DragPractice
         Controls.Children.Add(actions);
         run = Button(actions, "播放拖拽演示", "transfer", Demo);
         Button(actions, "重置练习", "history", () => Paint(false));
-        var footer = Copy("传出已收到的文件：打开小组件，从收件列表拖到资源管理器或桌面。", 13, "Soft");
+        var footer = Copy("要取出收到的文件，打开小组件，按 Ctrl+F 找到文件，再拖到桌面或文件夹。", 13, "Soft");
         footer.Margin = new(0, 9, 0, 0);
         Controls.Children.Add(footer);
         EnableDrop(target);

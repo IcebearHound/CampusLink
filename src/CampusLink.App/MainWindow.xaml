@@ -22,7 +22,8 @@
   <LinearGradientBrush x:Key="Display" StartPoint="0,0" EndPoint="1,1">
    <GradientStop Color="#779FFF" Offset="0"/><GradientStop Color="#2957DB" Offset="1"/>
   </LinearGradientBrush>
-  <Viewbox x:Key="DeviceIllustration" Width="182" Height="115">
+  <ControlTemplate x:Key="DeviceIllustration" TargetType="Control">
+   <Viewbox>
    <Canvas Width="186" Height="118">
     <Ellipse Canvas.Left="18" Canvas.Top="88" Width="152" Height="16" Fill="#39102493"/>
     <Path Data="M48 44C38 1 151-2 150 44" Stroke="#BEEDFF" StrokeThickness="1.6" StrokeDashArray="2 3"/>
@@ -52,7 +53,8 @@
     <Path Data="M90 15H105L102 12M106 21H91L94 24" Stroke="#2A61DE" StrokeThickness="2.3" StrokeLineJoin="Round"/>
     <Path Data="M24 15v8m-4-4h8m143 52v6m-3-3h6" Stroke="#8CE7FF" StrokeThickness="1.8"/>
    </Canvas>
-  </Viewbox>
+   </Viewbox>
+  </ControlTemplate>
   <Style x:Key="TitleStatusButton" TargetType="Button" BasedOn="{StaticResource Quiet}">
    <Setter Property="Margin" Value="0,0,1,0"/><Setter Property="Padding" Value="4,4"/><Setter Property="MinHeight" Value="0"/>
    <Setter Property="VerticalAlignment" Value="Center"/><Setter Property="IsEnabled" Value="False"/>
@@ -180,7 +182,8 @@
       <StackPanel x:Name="WorkbenchGroups">
        <Border x:Name="NoGroups" CornerRadius="16" Padding="21,16" Margin="0,0,0,14" Background="{DynamicResource ConnectBanner}">
         <DockPanel>
-         <ContentControl Content="{StaticResource DeviceIllustration}" DockPanel.Dock="Right" Margin="8,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
+         <Control Template="{StaticResource DeviceIllustration}" DockPanel.Dock="Right" Margin="8,0,0,0" Width="182" Height="115"
+          VerticalAlignment="Center" Focusable="False" IsHitTestVisible="False"/>
          <StackPanel VerticalAlignment="Center">
           <TextBlock Text="还没有设备组" Foreground="White" FontSize="20" FontWeight="SemiBold"/>
           <TextBlock Text="连接手机或电脑后，就能互传文件、共享剪贴板。" Foreground="#EEF5FF" FontSize="13" TextWrapping="Wrap" Margin="0,4,0,13"/>
