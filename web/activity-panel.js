@@ -83,7 +83,7 @@ export function activityPanel(engines,{copy,copyImage,reveal,afterClear}) {
     reset();
     requestAnimationFrame(()=>$("activity-title").focus());
   };
-  $("clear-history").onclick = async () => {
+  $("clear-history").onclick = async e => {
     const {entries,ended} = query();
     if (!ended) return;
     const selected = new Map();
@@ -96,7 +96,7 @@ export function activityPanel(engines,{copy,copyImage,reveal,afterClear}) {
     }
     if (!await confirmAction("清除 " + ended + " 条已结束记录？",
       "只清除当前筛选范围内的记录，工作区文件会保留。清除后不能从记录重试。" +
-      (clipboard ? "请先保存需要的剪贴板内容。" : ""),"清除记录")) return;
+      (clipboard ? "请先保存需要的剪贴板内容。" : ""),"清除记录",e.currentTarget)) return;
     const results = await Promise.all([...selected].map(([engine,snapshot])=>engine.clear(snapshot)));
     afterClear();
     requestAnimationFrame(()=>$("activity-title").focus({preventScroll:true}));
@@ -191,9 +191,9 @@ export function activityPanel(engines,{copy,copyImage,reveal,afterClear}) {
       addButton(ui.actions,"暂停",() => engine.pause(row),false,"pause");
     if (["queued","hashing","offered","sending","receiving","paused","interrupted"].includes(row.status))
       addButton(ui.actions,"取消",() => engine.cancel(row),false,"close");
-    if (held) addButton(ui.actions,"放弃文件夹",async () => {
+    if (held) addButton(ui.actions,"放弃文件夹",async e => {
       const revision = row.revision;
-      if (await confirmAction("放弃文件夹发送？","不再发送这个文件夹后续排队的文件。已发送的文件不受影响。","放弃发送")
+      if (await confirmAction("放弃文件夹发送？","不再发送这个文件夹后续排队的文件。已发送的文件不受影响。","放弃发送",e.currentTarget)
           && row.revision === revision) engine.abandonFolder(row);
     });
     if (row.dir !== "in" || row.status !== "done") return;

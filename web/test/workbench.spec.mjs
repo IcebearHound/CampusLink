@@ -13,11 +13,11 @@ test("phone shortcuts keep pairing and import within reach, including a short vi
       const [button,bar] = await Promise.all([page.locator("#choose-folder").boundingBox(),nav.boundingBox()]);
       return button.y + button.height <= bar.y;
     };
-    await expect.poll(aboveNav).toBe(true);
     await page.screenshot({path:info.outputPath("first-screen.png")});
-    await page.setViewportSize({width:320,height:568});
     await expect.poll(aboveNav).toBe(true);
+    await page.setViewportSize({width:320,height:568});
     await page.screenshot({path:info.outputPath("compact.png")});
+    await expect.poll(aboveNav).toBe(true);
     for (const [label,id] of [["文件","workspace"],["剪贴板","clipboard-tool"],["传输记录","activity-title"],["配对","devices"]]) {
       const link = nav.getByRole("link",{name:label});
       await link.click();
@@ -105,6 +105,67 @@ test("a stale tab cannot remove a new file under a reused name or part of a batc
     await expect(page.locator("#workspace-count")).toHaveText("2 项");
     await expect(page.locator("#workspace-files")).toContainText("7 B");
   } finally { await other.close(); }
+});
+
+test("small files persist when neither OPFS nor IndexedDB Blob writes are available",async ({page})=>{
+  await page.addInitScript(()=>{
+    if (navigator.storage) Object.defineProperty(navigator.storage,"getDirectory",{value:undefined});
+    const add = IDBObjectStore.prototype.add;
+    IDBObjectStore.prototype.add = function(value,...args) {
+      if (value?.blob instanceof Blob) { this.transaction.abort(); return; }
+      return add.call(this,value,...args);
+    };
+  });
+  await page.goto("./");
+  const payload = [0,255,3,65,226,154,161];
+  const input = {name:"样本.bin",mimeType:"application/octet-stream",buffer:Buffer.from(payload)};
+  await page.locator("#files").setInputFiles([input,{...input,buffer:Buffer.alloc(0)}]);
+  await expect(page.locator("#workspace-count")).toHaveText("2 项");
+  const contents = name=>page.locator('#workspace-files a[download="'+name+'"]').evaluate(async link=>
+    [...new Uint8Array(await (await fetch(link.href)).arrayBuffer())]);
+  expect(await contents("样本.bin")).toEqual(payload);
+  await page.reload();
+  await expect(page.locator("#workspace-count")).toHaveText("2 项");
+  expect(await contents("样本.bin")).toEqual(payload);
+  expect(await contents("样本 (2).bin")).toEqual([]);
+  await page.locator("#file-select").click();
+  await page.locator("#select-all-files").check();
+  await page.locator("#remove-selected").click();
+  await page.locator("#confirm-action").click();
+  await expect(page.locator("#workspace-count")).toHaveText("0 项");
+  await page.reload();
+  await expect(page.locator("#workspace-state")).toContainText("工作区还没有文件");
+});
+
+test("a storage permission change keeps other downloads usable and allows retry",async ({page},info)=>{
+  await page.goto("./");
+  await page.locator("#files").setInputFiles(file("磁盘.txt",7));
+  await expect(page.locator("#workspace-count")).toHaveText("1 项");
+  const blockDisk = ()=>Object.defineProperty(navigator.storage,"getDirectory",{configurable:true,value:undefined});
+  await page.evaluate(blockDisk);
+  await page.locator("#files").setInputFiles(file("备用.txt",4));
+  await expect(page.locator("#workspace-count")).toHaveText("2 项");
+  await page.addInitScript(blockDisk);
+  await page.reload();
+  await expect(page.locator("#workspace-state")).toContainText("有文件暂时无法读取");
+  await expect(page.locator("#workspace-total")).toHaveText("1 个可用文件 · 4 B");
+  const disk = page.locator("#workspace-files li").filter({hasText:"磁盘.txt"});
+  await expect(disk).toContainText("暂时无法读取");
+  await expect(disk.locator("a, button")).toHaveCount(0);
+  const read = name=>page.locator('#workspace-files a[download="'+name+'"]').evaluate(async a=>(await fetch(a.href)).text());
+  expect(await read("备用.txt")).toBe("AAAA");
+  await page.locator("#workspace").screenshot({path:info.outputPath("storage-retry.png")});
+  await page.locator("#file-select").click();
+  await page.locator("#select-all-files").check();
+  await expect(page.locator("#selection-count")).toContainText("已选 1 个");
+  await page.evaluate(()=>delete navigator.storage.getDirectory);
+  await page.locator("#workspace-retry").click();
+  await expect(page.locator("#workspace-state")).toBeHidden();
+  await expect(page.locator("#workspace-total")).toHaveText("2 个文件 · 11 B");
+  expect(await read("磁盘.txt")).toBe("AAAAAAA");
+  await expect(disk.getByRole("checkbox")).not.toBeChecked();
+  await expect(page.locator("#select-all-files")).toHaveJSProperty("indeterminate",true);
+  await expect(page.locator("#selection-count")).toContainText("已选 1 个");
 });
 
 test("a missing local payload does not block the other downloads",async ({page})=>{

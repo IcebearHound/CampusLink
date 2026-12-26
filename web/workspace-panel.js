@@ -47,21 +47,32 @@ export function workspacePanel({send,inUse,onRemove}) {
     phase = "loading";
     paintState();
     try {
-      for (const file of await listFiles()) if (!files.has(file.pathKey)) files.set(file.pathKey,file);
-      phase = "ready";
+      const existing = new Set(files.keys());
+      const loaded = await listFiles();
+      // Replace inaccessible placeholders, but don't lose live selections
+      // or restore a file the user removed while a retry was in progress.
+      for (const [key,file] of files) if (file.unavailable) {
+        files.delete(key);
+        existing.delete(key);
+      }
+      for (const file of loaded) {
+        if (!existing.has(file.pathKey) && !files.has(file.pathKey)) files.set(file.pathKey,file);
+      }
+      phase = [...files.values()].some(file=>file.unavailable) ? "partial" : "ready";
     } catch { phase = "error"; }
     schedule();
   }
-  function paintState() {
+  function paintState(readable = 0) {
     if (phase === "ready" && files.size) { hidden("workspace-state",true); return; }
     const messages = {
-      loading:["正在加载工作区","读取保存在本机的文件。"],
-      ready:["工作区还没有文件","添加或收到的文件会显示在这里，刷新后仍可下载。"],
-      error:["暂时无法读取工作区","检查浏览器的站点存储权限后重试。"]
+      loading:["loading","正在加载工作区","读取保存在本机的文件。"],
+      ready:["empty","工作区还没有文件","添加或收到的文件会显示在这里，刷新后仍可下载。"],
+      partial:["error","有文件暂时无法读取",(readable ? "可先下载其他文件。" : "") + "检查站点存储权限后重试。"],
+      error:["error","暂时无法读取工作区","检查浏览器的站点存储权限后重试。"]
     };
-    workspaceFeedback("workspace-state",phase === "ready" ? "empty" : phase,...messages[phase]);
+    workspaceFeedback("workspace-state",...messages[phase]);
     hidden("workspace-loading",phase !== "loading");
-    hidden("workspace-retry",phase !== "error");
+    hidden("workspace-retry",phase !== "error" && phase !== "partial");
   }
   function enter(path) {
     folder = path;
@@ -113,13 +124,13 @@ export function workspacePanel({send,inUse,onRemove}) {
     $("send-selected").disabled = !hasFiles || removing;
   }
 
-  async function requestRemoval(batch) {
+  async function requestRemoval(batch,opener) {
     if (removing || !batch.length) return;
     const single = batch.length === 1;
     const names = batch.slice(0,4).map(f=>"「" + f.path + "」").join("、");
     if (!await confirmAction(single ? "移除文件？" : "移除 " + batch.length + " 个文件？",
       "从本机工作区移除" + names + (batch.length > 4 ? "等 " + batch.length + " 个文件" : "") +
-      "。不会删除对方保存的副本。","移除")) return;
+      "。不会删除对方保存的副本。","移除",opener)) return;
     if (inUse(batch)) { note("所选文件正在传输或等待续传，请先完成或取消传输。"); return; }
     removing = true;
     paintSelection();
@@ -171,7 +182,8 @@ export function workspacePanel({send,inUse,onRemove}) {
     size.className = "file-size";
     actions.className = "actions";
     title.textContent = name;
-    size.textContent = file.blob ? bytes(file.blob.size) : "本机文件已丢失，可移除此记录。";
+    size.textContent = file.blob ? bytes(file.blob.size) :
+      file.unavailable ? "暂时无法读取" : "本机文件已丢失，可移除此记录。";
     if (file.blob) {
       const download = document.createElement("a");
       download.className = "action-link";
@@ -183,8 +195,8 @@ export function workspacePanel({send,inUse,onRemove}) {
       if (recipients && !selecting) addButton(actions,recipients.includes(",") ? "发送…" : "发送",
         e=>sendBatch([file],e.currentTarget),false,"send");
     }
-    if (!selecting || !file.blob) {
-      const remove = addButton(actions,"",()=>requestRemoval([file]),false,"trash");
+    if (!file.unavailable && (!selecting || !file.blob)) {
+      const remove = addButton(actions,"",e=>requestRemoval([file],e.currentTarget),false,"trash");
       remove.title = "移除 " + name;
       remove.setAttribute("aria-label",remove.title);
       remove.className = "flat remove-file";
@@ -223,13 +235,14 @@ export function workspacePanel({send,inUse,onRemove}) {
     if (target >= 0) shown = Math.max(shown,target + 1);
     available = entries.filter(entry=>entry.file?.blob).map(entry=>entry.file);
     const count = library.filter(f=>f.blob).length;
-    text("workspace-total",count + " 个文件 · " + bytes(library.reduce((n,f)=>n + (f.blob?.size ?? 0),0)));
+    const total = bytes(library.reduce((n,f)=>n + (f.blob?.size ?? 0),0));
+    text("workspace-total",count + (count < library.length ? " 个可用文件 · " : " 个文件 · ") + total);
     hidden("workspace-total",!count);
     text("workspace-count",entries.length + " 项");
     hidden("workspace-toolbar",!files.size);
     hidden("file-empty",!!entries.length);
     paintLocation();
-    paintState();
+    paintState(count);
     paintSelection();
     hidden("workspace-more",shown >= entries.length);
     for (const url of urls) URL.revokeObjectURL(url);
@@ -268,7 +281,7 @@ export function workspacePanel({send,inUse,onRemove}) {
     if (all.checked) for (const file of available) selected.add(file);
     schedule();
   };
-  $("remove-selected").onclick = () => requestRemoval([...selected]);
+  $("remove-selected").onclick = e => requestRemoval([...selected],e.currentTarget);
   $("send-selected").onclick = e => sendBatch([...selected],e.currentTarget);
   $("workspace-retry").onclick = load;
   void load();

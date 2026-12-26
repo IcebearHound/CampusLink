@@ -6,7 +6,7 @@ import { checkPairingService, Pairing } from "./pairing.js";
 import { pairingScanner } from "./qr-scanner.js";
 import { pairCodeField } from "./pair-code.js";
 import { cleanName, codePattern, confirmationBytes, inviteUrl, maxFile, packFolder, pairingTarget, parseInvite } from "./protocol.js";
-import { droppedFiles, localPath, saveFile } from "./workspace.js";
+import { droppedFiles, localPath, saveFile, saveFiles } from "./workspace.js";
 import { workspaceFeedback, workspacePanel } from "./workspace-panel.js";
 import { activityPanel } from "./activity-panel.js";
 import { $, addButton, hidden, text, toast, trackNavigation } from "./ui.js";
@@ -622,8 +622,8 @@ async function importFiles(read) {
     if (entries.length > 5000 || entries.some(f => f.blob.size > maxFile))
       throw new Error("一次最多添加 5000 个文件，单个文件最多 1 GiB。");
     meter.max = entries.length;
-    for (const {blob,relative} of entries) {
-      const file = await saveFile(relative,blob);
+    text("import-detail","共 " + entries.length + " 项，正在保存…");
+    for await (const file of saveFiles(entries)) {
       files.push(file);
       meter.value = files.length;
       text("import-detail",files.length + " / " + entries.length + " 项");
@@ -711,10 +711,10 @@ function renderGroupEditor(selected = selectedGroups()) {
   }
   syncGroupActions();
 }
-async function deleteGroups(groups) {
+async function deleteGroups(groups,opener) {
   groups = groups.filter(r=>mesh.rooms.has(r));
   if (!groups.length || !await confirmAction(groups.length === 1 ? "删除「"+groups[0].name+"」？" : "删除所选的 "+groups.length+" 个设备组？",
-    "这些组的连接和邀请会结束，已保存的文件不受影响。","删除")) return;
+    "这些组的连接和邀请会结束，已保存的文件不受影响。","删除",opener)) return;
   for (const group of groups) mesh.stop(group);
   if (groupEditor.open) renderGroupEditor(new Set());
 }
@@ -733,7 +733,7 @@ handle("group-options",syncGroupActions,"change");
 handle("group-new",()=>{ const room=mesh.local(); renderGroupEditor(new Set([room.id])); });
 handle("group-rename-one",()=>renameGroup([...mesh.rooms].find(r=>selectedGroups().has(r.id))));
 handle("room-rename",()=>renameGroup(mesh.room));
-handle("group-delete",()=>deleteGroups([...mesh.rooms].filter(r=>selectedGroups().has(r.id))));
+handle("group-delete",e=>deleteGroups([...mesh.rooms].filter(r=>selectedGroups().has(r.id)),e.currentTarget));
 handle("group-name-form",e=>{
   if (e.submitter?.formMethod === "dialog") return;
   e.preventDefault();
@@ -745,15 +745,15 @@ handle("group-name-form",e=>{
   renderRoom();
 },"submit");
 groupNameDialog.addEventListener("close",()=>{ naming = undefined; });
-handle("room-leave",()=>deleteGroups([mesh.room]));
+handle("room-leave",e=>deleteGroups([mesh.room],e.currentTarget));
 handle("room-add",async ()=>{
   const room=mesh.room;
   if (room?.ticket) await mesh.invite(room);
   else if (room) await beginRoom(undefined,room);
 });
-handle("room-renew",async ()=>{
+handle("room-renew",async e=>{
   const room = mesh.room;
-  if (await confirmAction("换新邀请码？","原链接和二维码将失效，已连接的设备不受影响。","换新邀请码"))
+  if (await confirmAction("换新邀请码？","原链接和二维码将失效，已连接的设备不受影响。","换新邀请码",e.currentTarget))
     await mesh.invite(room,true);
 });
 handle("room-import-send",e=>openRoomSend(lastImported,e.currentTarget));

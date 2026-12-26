@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 
-test("Appearance follows the system until overridden and persists across pages", async ({ page, context }) => {
+test("Appearance follows the system until overridden and persists across pages", async ({ page, context }, info) => {
   await page.emulateMedia({ colorScheme: "light" });
   await page.goto("./");
   const theme = page.getByRole("combobox", { name: "外观主题" });
@@ -10,6 +10,9 @@ test("Appearance follows the system until overridden and persists across pages",
   await name.fill("保留当前表单");
   await expect(theme).toHaveValue("system");
   await expect(root).toHaveAttribute("data-theme", "light");
+  // Force a paint before sampling computed styles. Headless WebKit can report
+  // the unstyled body until it has actually painted the first frame.
+  await page.screenshot({path:info.outputPath("system-light.png")});
   await expect(page.locator("body")).toHaveCSS("background-color", "rgb(244, 247, 252)");
   await expect(page.locator("#create .tile")).toHaveCSS("background-color", "rgb(35, 89, 214)");
   await page.emulateMedia({ colorScheme: "dark" });
@@ -29,6 +32,7 @@ test("Appearance follows the system until overridden and persists across pages",
   await page.reload();
   await expect(theme).toHaveValue("dark");
   await expect(glyph).toHaveAttribute("href", "#i-moon");
+  await page.screenshot({path:info.outputPath("restored-dark.png")});
   await expect(page.locator("body")).toHaveCSS("background-color", "rgb(11, 20, 37)");
   await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute("content", "#0b1425");
   await theme.selectOption("system");

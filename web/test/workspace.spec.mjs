@@ -111,6 +111,7 @@ test("Cloud pair, two-way verified transfers, clipboard, folder, mobile layout",
     await clear.click();
     await expect(clearDialog).toContainText("系统剪贴板不受影响");
     await clearDialog.getByRole("button",{name:"取消"}).click();
+    await expect(clear).toBeFocused();
     await expect(a.locator("#clip-records li")).toHaveCount(2);
     await clear.click();
     await clearDialog.getByRole("button",{name:"清空记录"}).click();
@@ -186,6 +187,7 @@ test("Cloud pair, two-way verified transfers, clipboard, folder, mobile layout",
     await b.locator("#clear-history").click();
     await expect(b.locator("#confirm-title")).toHaveText("清除 1 条已结束记录？");
     await b.keyboard.press("Escape");
+    await expect(b.locator("#clear-history")).toBeFocused();
     await expect(second).toBeVisible();
     await b.locator("#clear-history").click();
     await b.locator("#confirm-action").click();
@@ -302,10 +304,10 @@ test("Browse folders offline and return to a parent when the last file is remove
 test("Dark blue appearance uses the vector mark in the header", async ({page}, info) => {
   await page.emulateMedia({colorScheme:"dark"});
   await page.goto("./");
+  await page.screenshot({path:info.outputPath("dark.png"),fullPage:true});
   await expect(page.locator("body")).toHaveCSS("background-color","rgb(11, 20, 37)");
   await expect(page.locator("#create .tile")).toHaveCSS("background-color","rgb(138, 184, 255)");
   await expect(page.locator(".brand img")).toHaveJSProperty("naturalWidth",64);
-  await page.screenshot({path:info.outputPath("dark.png"),fullPage:true});
 });
 
 test("Manual invitations connect without signaling", async ({browser,baseURL}, info) => {

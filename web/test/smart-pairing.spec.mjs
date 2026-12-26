@@ -75,6 +75,11 @@ test("offline invites add peers to the same group without a server; selection fo
     await host.setViewportSize({width:390,height:844});
     await host.locator("#group-editor").screenshot({path:info.outputPath("group-editor-mobile.png")});
     await host.locator("#group-delete").click();
+    await expect(host.locator("#confirm-dialog")).toBeVisible();
+    await host.keyboard.press("Escape");
+    await expect(host.locator("#group-delete")).toBeFocused();
+    await expect(host.locator("#group-options input:checked")).toHaveCount(2);
+    await host.locator("#group-delete").click();
     await host.getByRole("dialog",{name:"删除所选的 2 个设备组？"}).getByRole("button",{name:"删除",exact:true}).click();
     await expect(host.locator("#group-options").getByRole("checkbox")).toHaveCount(1);
     await host.locator("#group-editor").getByRole("button",{name:"完成"}).click();

@@ -1,8 +1,15 @@
-import { fileName, maxMemory, validRelative } from "./protocol.js";
+import { fileName, maxMemory, MiB, validRelative } from "./protocol.js";
 
 async function payloads() {
   const root = await navigator.storage.getDirectory();
   return root.getDirectoryHandle("campuslink-shared-files",{create:true});
+}
+
+// Some WebKit storage modes allow IndexedDB but abort writes containing
+// a Blob. Own the bytes in the same transaction as the file's identity.
+async function memoryData(blob) {
+  if (blob.size > maxMemory) throw new Error("此浏览器无法保存超过 64 MiB 的工作区文件。");
+  return {recordId:crypto.randomUUID(),bytes:await blob.arrayBuffer()};
 }
 
 // An IndexedDB Blob can still reference the original file, including an OPFS
@@ -16,8 +23,7 @@ async function storePayload(blob) {
   } catch { /* Older browsers can keep small, materialized files in IndexedDB. */ }
   if (typeof file?.createWritable !== "function") {
     if (file) await folder.removeEntry(dataId).catch(() => {});
-    if (blob.size > maxMemory) throw new Error("此浏览器无法保存超过 64 MiB 的工作区文件。");
-    return {data:{recordId:dataId,blob:new Blob([await blob.arrayBuffer()])}};
+    return {data:await memoryData(blob)};
   }
   try {
     const writable = await file.createWritable();
@@ -27,6 +33,14 @@ async function storePayload(blob) {
     await folder.removeEntry(dataId).catch(() => {});
     throw new Error("无法写入浏览器工作区，请检查站点存储容量。");
   }
+}
+
+// Older workspaces can already contain Blob records. Return the same object
+// shape for both formats without retaining an extra copy of the byte buffer.
+function storedFile(entry) {
+  if (!(entry.bytes instanceof ArrayBuffer)) return entry;
+  const {bytes,...metadata} = entry;
+  return {...metadata,blob:new Blob([bytes])};
 }
 
 let database;
@@ -45,37 +59,68 @@ export async function saveFile(relative, blob) {
   const db = await open();
   const {data,file,folder: payloadFolder} = await storePayload(blob);
   try {
-    const saved = file ? await file.getFile() : data.blob;
-    const entry = await commit(db,relative,data);
-    return {...entry,blob:saved};
+    const saved = await file?.getFile();
+    const [entry] = await commit(db,[{relative,data}]);
+    return file ? {...entry,blob:saved} : storedFile(entry);
   } catch (error) {
     if (payloadFolder) await payloadFolder.removeEntry(data.dataId).catch(() => {});
     throw error;
   }
 }
 
-function commit(db,relative,data) {
+export async function* saveFiles(entries) {
+  // Without OPFS, reading and committing one file at a time can dominate
+  // folder imports. Bound both the concurrent reads and the byte budget.
+  const disk = typeof navigator.storage?.getDirectory === "function";
+  for (let i = 0; i < entries.length;) {
+    const start = i++;
+    const {relative,blob} = entries[start];
+    let size = blob.size;
+    while (!disk && i < entries.length && i - start < 64 && size + entries[i].blob.size <= 4 * MiB)
+      size += entries[i++].blob.size;
+    if (i === start + 1) {
+      yield await saveFile(relative,blob);
+      continue;
+    }
+    const db = await open();
+    const batch = await Promise.all(entries.slice(start,i).map(async ({relative,blob})=>{
+      if (!validRelative(relative)) throw new Error("文件路径无效。");
+      return {relative,data:await memoryData(blob)};
+    }));
+    for (const entry of await commit(db,batch)) yield storedFile(entry);
+  }
+}
+
+function commit(db,batch) {
   return new Promise((resolve,reject) => {
     const tx = db.transaction("files","readwrite");
     const files = tx.objectStore("files");
-    const slash = relative.lastIndexOf("/");
-    const folder = relative.slice(0,slash+1), name = relative.slice(slash+1);
-    const dot = name.lastIndexOf(".");
-    const [stem,ext] = dot > 0 ? [name.slice(0,dot),name.slice(dot)] : [name,""];
-    let entry;
-    const tryPath = n => {
-      const path = n === 1 ? relative : folder + stem + " (" + n + ")" + ext;
-      const pathKey = path.toLowerCase();
-      const check = files.getKey(pathKey);
-      check.onsuccess = () => {
-        if (check.result !== undefined) { tryPath(n+1); return; }
-        entry = {pathKey,path,...data};
-        files.add(entry);
+    const saved = [];
+    // Queue each name check after the preceding insert. Repeated names are
+    // resolved in selection order even when reading the files in parallel.
+    const insert = () => {
+      const {relative,data} = batch[saved.length];
+      const slash = relative.lastIndexOf("/");
+      const folder = relative.slice(0,slash+1), name = relative.slice(slash+1);
+      const dot = name.lastIndexOf(".");
+      const [stem,ext] = dot > 0 ? [name.slice(0,dot),name.slice(dot)] : [name,""];
+      const tryPath = n => {
+        const path = n === 1 ? relative : folder + stem + " (" + n + ")" + ext;
+        const pathKey = path.toLowerCase();
+        const check = files.getKey(pathKey);
+        check.onsuccess = () => {
+          if (check.result !== undefined) { tryPath(n+1); return; }
+          const entry = {pathKey,path,...data};
+          files.add(entry);
+          saved.push(entry);
+          if (saved.length < batch.length) insert();
+        };
       };
+      tryPath(1);
     };
-    tx.oncomplete = () => resolve(entry);
+    tx.oncomplete = () => resolve(saved);
     tx.onabort = () => reject(new Error("无法保存到浏览器工作区。请检查站点存储容量和权限。"));
-    tryPath(1);
+    insert();
   });
 }
 
@@ -86,14 +131,15 @@ export async function listFiles() {
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
   });
-  const folder = entries.some(entry => entry.dataId) ? await payloads() : null;
+  // A change in storage permissions may hide OPFS while IndexedDB still
+  // works. Don't mistake that for a deleted file or hide readable copies.
+  const folder = entries.some(entry => entry.dataId) ? await payloads().catch(()=>null) : null;
   return Promise.all(entries.map(async entry => {
-    if (!entry.dataId) return entry;
+    if (!entry.dataId) return storedFile(entry);
+    if (!folder) return {...entry,unavailable:true};
     try { return {...entry,blob:await (await folder.getFileHandle(entry.dataId)).getFile()}; }
     catch (error) {
-      // A single evicted payload must not block export of the other files.
-      if (error.name === "NotFoundError") return entry;
-      throw error;
+      return error.name === "NotFoundError" ? entry : {...entry,unavailable:true};
     }
   }));
 }

@@ -278,8 +278,8 @@ export function clipboardPanel(link, peerName, sendLarge, peerCount) {
     else publish(row,true);
   });
   $("clip-apply").onclick = () => { if (pending) void apply(pending,true); };
-  $("clip-clear").onclick = async () => {
-    if (!await confirmAction("清空剪贴板记录？", "清空当前页面的剪贴板记录。系统剪贴板不受影响。", "清空记录")) return;
+  $("clip-clear").onclick = async e => {
+    if (!await confirmAction("清空剪贴板记录？", "清空当前页面的剪贴板记录。系统剪贴板不受影响。", "清空记录",e.currentTarget)) return;
     rows.length = 0;
     paint();
   };
