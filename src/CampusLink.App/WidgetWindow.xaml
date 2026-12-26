@@ -110,7 +110,7 @@
       <TextBlock x:Name="EmptyDetail" Style="{StaticResource Low}" HorizontalAlignment="Center" FontSize="12" Margin="0,5,0,0"/>
      </StackPanel>
     </Border>
-    <ListBox x:Name="WorkspaceList" Grid.Row="2" Visibility="Collapsed" Background="Transparent" BorderThickness="0"
+    <ListBox x:Name="WorkspaceList" ItemContainerStyle="{StaticResource CompactFileItem}" Grid.Row="2" Visibility="Collapsed" Background="Transparent" BorderThickness="0"
      Foreground="{DynamicResource Ink}" SelectionMode="Extended" SelectionChanged="WorkspaceSelectionChanged" PreviewKeyDown="WorkspaceKey" AutomationProperties.Name="共享文件"
      VirtualizingPanel.ScrollUnit="Pixel" VirtualizingPanel.VirtualizationMode="Recycling">
       <ListBox.Template><ControlTemplate TargetType="ListBox">
@@ -119,19 +119,6 @@
         <ItemsPresenter/>
        </ScrollViewer>
       </ControlTemplate></ListBox.Template>
-      <ListBox.ItemContainerStyle><Style TargetType="ListBoxItem">
-       <Setter Property="Margin" Value="0,0,0,4"/>
-       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
-        <Border x:Name="Row" Background="{DynamicResource Panel}" BorderThickness="1" BorderBrush="Transparent" CornerRadius="8">
-         <ContentPresenter/>
-        </Border>
-        <ControlTemplate.Triggers>
-         <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Row" Property="Background" Value="{DynamicResource Hover}"/></Trigger>
-         <Trigger Property="IsSelected" Value="True"><Setter TargetName="Row" Property="Background" Value="{DynamicResource Tint}"/><Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource HeroLine}"/></Trigger>
-         <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource Accent}"/></Trigger>
-        </ControlTemplate.Triggers>
-       </ControlTemplate></Setter.Value></Setter>
-      </Style></ListBox.ItemContainerStyle>
       <ListBox.ItemTemplate><DataTemplate>
        <Border Background="Transparent" Padding="9,6" Cursor="Hand"
         ToolTip="{Binding Local}" PreviewMouseLeftButtonDown="FileDown">

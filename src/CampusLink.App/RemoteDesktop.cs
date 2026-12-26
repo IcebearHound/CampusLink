@@ -236,7 +236,9 @@ internal sealed partial class RemoteDesktop : IDisposable
             return;
         }
         var viewer=new DesktopViewer(peer.Name,input=>SendInput(s,input),text=>SendText(s,text),()=>End(s),
-            folder=>RequestWorkspace(s,folder),path=>RequestFile(s,path),enabled=>SetClipboard(s,enabled),
+            page=>_=SendWorkspaceRequest(s,DesktopMessage.WorkspaceList,page.Encode()),
+            path=>_=SendWorkspaceRequest(s,DesktopMessage.WorkspaceGet,WorkspacePathEncoding.GetBytes(path)),
+            enabled=>SetClipboard(s,enabled),
             openApps:peer.Wire.SupportsRemoteAppWindows ? ()=>OpenAppPicker(s) : null,shortcut:peer.Shortcut,openTransfer:TransferAction(s));
         s.Window=s.Viewer=viewer;
         viewer.DisplayPowerChanged+=awake=>

@@ -107,9 +107,11 @@ internal static partial class Program
     private static void ViewerPreview(string? destination)
     {
         DesktopLinkPolicy();
-        string? viewedPath=null, pulledFile=null;
+        CheckWorkspacePages();
+        RemoteDesktop.WorkspaceRequest? viewed=null;
+        string? pulledFile=null;
         bool? sync=null;
-        var viewer=new DesktopViewer("实验室电脑",_=>{},_=>true,()=>{},path=>viewedPath=path,path=>pulledFile=path,on=>sync=on);
+        var viewer=new DesktopViewer("实验室电脑",_=>{},_=>true,()=>{},request=>viewed=request,path=>pulledFile=path,on=>sync=on);
         var root=(FrameworkElement)viewer.Content;
         viewer.Measure(new Size(1050,650));
         viewer.Arrange(new Rect(0,0,1050,650));
@@ -125,13 +127,9 @@ internal static partial class Program
         viewer.Accepted(true,true);
         viewer.ShowFrame(new DesktopRegion(960,540,0,0,960,540),new byte[960*540*4]);
         viewer.Features(true,true);
-        if (viewedPath is null) Press("显示目标文件");
-        if (viewedPath!="") throw new IOException("The integrated file pane did not request the target root.");
-        viewer.ReceiveWorkspace(new("",[new("项目资料",null),new("说明.txt",256)],false,null));
-        var list=Elements<ListBox>(root).Single();
-        list.SelectedIndex=1;
-        Elements<Button>(root).Single(x=>Equals(x.Content,"接收")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        if (pulledFile!="说明.txt") throw new IOException("Taking a file did not use the target selection.");
+        if (viewed is null) Press("显示目标文件");
+        if (viewed is not { Folder:"", After:"" }) throw new IOException("The integrated file pane did not request the target root.");
+        CheckWorkspacePane(viewer,root,()=>viewed,()=>pulledFile);
         Press("暂停剪贴板同步");
         if (sync!=false) throw new IOException("The remote clipboard could not be paused.");
         var signal=Elements<StackPanel>(root).Single(x=>AutomationProperties.GetName(x).StartsWith("网络质量：",StringComparison.Ordinal));
@@ -164,16 +162,25 @@ internal static partial class Program
         if (Action("结束会话").Visibility!=Visibility.Visible || Action("全屏").Visibility!=Visibility.Visible)
             throw new IOException("Active session commands are missing from the HUD menu.");
         root.UpdateLayout();
-        if (destination is not null)
+        void Snapshot(string? target,int width,int height)
         {
-            var image=new RenderTargetBitmap(1050,650,96,96,PixelFormats.Pbgra32);
+            if (target is null) return;
+            var image=new RenderTargetBitmap(width,height,96,96,PixelFormats.Pbgra32);
             image.Render(root);
             var png=new PngBitmapEncoder();
             png.Frames.Add(BitmapFrame.Create(image));
-            using var file=File.Create(destination);
+            using var file=File.Create(target);
             png.Save(file);
         }
-        Console.WriteLine("PASS remote viewer HUD, target workspace selection and clipboard controls");
+        Snapshot(destination,1050,650);
+        root.Measure(new Size(424,240));
+        root.Arrange(new Rect(0,0,424,240));
+        root.UpdateLayout();
+        var fileList=Elements<ListBox>(root).Single();
+        if (fileList.ActualHeight<38 || fileList.ActualWidth<130 || fileList.TranslatePoint(new Point(0,0),root).X<260)
+            throw new IOException("The compact viewer must fit a file row and keep room for remote controls.");
+        Snapshot(Path.ChangeExtension(destination,".compact.png"),424,240);
+        Console.WriteLine("PASS remote viewer HUD, paged target workspace, local search and clipboard controls");
     }
 
     private static async Task TestAsync(string? preview,bool statusOnly,CancellationToken token)

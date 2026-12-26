@@ -10,7 +10,33 @@ internal sealed partial class RemoteDesktop
     private const byte ClipboardFeature=1, ClipboardPauseFeature=1<<5;
     private static readonly UTF8Encoding WorkspacePathEncoding=new(false,true);
     internal sealed record RemoteFile(string Name,long? Size);
-    internal sealed record RemoteListing(string Folder,RemoteFile[] Entries,bool More,string? Error);
+    // A first request is still the original UTF-8 folder. Only an upgraded host echoes
+    // After ("" for the first page); subsequent requests use NUL, invalid in file names.
+    internal sealed record RemoteListing(string Folder,RemoteFile[] Entries,bool More,string? Error,string? After=null);
+    internal readonly record struct WorkspaceRequest(string Folder,string After="")
+    {
+        internal byte[] Encode() => WorkspacePathEncoding.GetBytes(After.Length==0 ? Folder : Folder+'\0'+After);
+
+        internal static WorkspaceRequest? Decode(ReadOnlySpan<byte> data)
+        {
+            if (data.Length>4096) return null;
+            try
+            {
+                var value=WorkspacePathEncoding.GetString(data);
+                int split=value.IndexOf('\0');
+                var folder=split<0 ? value : value[..split];
+                var after=split<0 ? "" : value[(split+1)..];
+                if (folder.Length!=0) ReceivePaths.Validate(folder);
+                if (split>=0)
+                {
+                    if (after.Contains('/')) return null;
+                    ReceivePaths.Validate(after);
+                }
+                return new(folder,after);
+            }
+            catch (Exception e) when (e is DecoderFallbackException or IOException) { return null; }
+        }
+    }
 
     private void SetClipboard(Session s,bool enabled)
     {
@@ -64,27 +90,37 @@ internal sealed partial class RemoteDesktop
                 try
                 {
                     var list=JsonSerializer.Deserialize<RemoteListing>(body.Span);
-                    if (list is { Entries.Length: <= RemoteItemLimit } &&
-                        list.Entries.All(x=> x is not null && (x.Size is null or >=0) && x.Name is { Length: >0 and <=255 } &&
-                            x.Name is not ("." or "..") && !x.Name.Contains('/') && !x.Name.Contains('\\')))
-                        s.Viewer?.ReceiveWorkspace(list);
+                    if (list is not { Folder.Length: <=850, Entries.Length: <= RemoteItemLimit } ||
+                        list.After is { Length: >240 }) return true;
+                    foreach (var entry in list.Entries)
+                    {
+                        if (entry is not { Name: not null, Size: null or >=0 } || entry.Name.Contains('/')) return true;
+                        ReceivePaths.Validate(list.Folder.Length==0 ? entry.Name : list.Folder+"/"+entry.Name);
+                    }
+                    s.Viewer?.ReceiveWorkspace(list);
                 }
-                catch (JsonException) { }
+                catch (Exception e) when (e is JsonException or IOException) { }
         }
         else return false;
         return true;
     }
 
-    private void RequestWorkspace(Session s,string folder)
+    // Both operations share the host's 200 ms limit. Pace quick local clicks too,
+    // especially when a folder arrives almost immediately over the LAN.
+    private async Task SendWorkspaceRequest(Session s,DesktopMessage kind,byte[] data)
     {
-        if (session==s && s.Phase==Phase.Viewing && s.Workspace && folder.Length<=1024)
-            TrySend(s.Peer,s.Id,DesktopMessage.WorkspaceList,WorkspacePathEncoding.GetBytes(folder));
-    }
-
-    private void RequestFile(Session s,string path)
-    {
-        if (session==s && s.Phase==Phase.Viewing && s.Workspace && path.Length<=850)
-            TrySend(s.Peer,s.Id,DesktopMessage.WorkspaceGet,WorkspacePathEncoding.GetBytes(path));
+        while (session==s && s.Phase==Phase.Viewing && s.Workspace && !s.Life.IsCancellationRequested)
+        {
+            double wait=260-Stopwatch.GetElapsedTime(s.LastWorkspaceRequest).TotalMilliseconds;
+            if (s.LastWorkspaceRequest==0 || wait<=0)
+            {
+                s.LastWorkspaceRequest=Stopwatch.GetTimestamp();
+                TrySend(s.Peer,s.Id,kind,data);
+                return;
+            }
+            try { await Task.Delay((int)Math.Ceiling(wait),s.Life.Token); }
+            catch (OperationCanceledException) { return; }
+        }
     }
 
     private async Task OfferWorkspaceFile(Session s,ReadOnlyMemory<byte> request)
@@ -116,27 +152,39 @@ internal sealed partial class RemoteDesktop
 
     private async Task ReadWorkspace(Session s,ReadOnlyMemory<byte> request)
     {
-        if (WorkspaceOwner?.SharedFiles is not { } workspace) return;
-        string folder;
-        try { folder=WorkspacePathEncoding.GetString(request.Span); }
-        catch (DecoderFallbackException) { return; }
-        if (folder.Length>1024) return;
+        if (WorkspaceOwner?.SharedFiles is not { } workspace || WorkspaceRequest.Decode(request.Span) is not { } page) return;
+        byte[] packet;
+        try { packet=await Task.Run(()=>WorkspacePage(workspace,page),s.Life.Token); }
+        catch (OperationCanceledException) { return; }
+        if (session==s && s.Workspace && s.Phase==Phase.Hosting && !s.Life.IsCancellationRequested)
+            TrySend(s.Peer,s.Id,DesktopMessage.WorkspaceEntries,packet);
+    }
+
+    internal static byte[] WorkspacePage(WorkspaceFiles workspace,WorkspaceRequest page)
+    {
+        var (folder,after)=page;
         RemoteListing list;
         try
         {
-            var entries=await Task.Run(()=>BrowseVisible(workspace,folder),s.Life.Token);
-            list=new(folder,entries.Take(RemoteItemLimit).Select(e=>new RemoteFile(e.Name,e.Size)).ToArray(),entries.Count>RemoteItemLimit,null);
+            var entries=BrowseVisible(workspace,folder);
+            int start=0;
+            if (after.Length!=0)
+            {
+                while (start<entries.Count && entries[start].Name!=after) start++;
+                if (start==entries.Count) throw new IOException("目录已更改。");
+                start++;
+            }
+            list=new(folder,entries.Skip(start).Take(RemoteItemLimit).Select(e=>new RemoteFile(e.Name,e.Size)).ToArray(),
+                entries.Count-start>RemoteItemLimit,null,after);
         }
-        catch (OperationCanceledException) { return; }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
-        { list=new(folder,[],false,"无法读取目标文件夹。"); }
-        if (session!=s || s.Life.IsCancellationRequested) return;
+        { list=new(folder,[],false,"无法读取目标文件夹。",after); }
         var packet=JsonSerializer.SerializeToUtf8Bytes(list);
         while (packet.Length>DesktopTransport.MessageLimit-DesktopProtocol.HeaderSize && list.Entries.Length>0)
         {
             list=list with { Entries=list.Entries[..(list.Entries.Length/2)],More=true };
             packet=JsonSerializer.SerializeToUtf8Bytes(list);
         }
-        TrySend(s.Peer,s.Id,DesktopMessage.WorkspaceEntries,packet);
+        return packet;
     }
 }

@@ -31,14 +31,10 @@ internal sealed class DesktopViewer : Window
     internal bool AppIsPaused => appPause is not null;
     private readonly Border desktopCover;
     private bool hostPaused, tiled;
-    private readonly TextBlock filesState = new() { TextWrapping=TextWrapping.Wrap };
-    private readonly Border fileDock;
+    private readonly RemoteWorkspacePane fileDock;
     private readonly Border fullscreenChrome;
-    private readonly Button fileUp, takeFile;
-    private readonly ListBox targetFiles = new() { BorderThickness=new(0) };
-    private readonly Action<string> listFiles, getFile;
     private readonly Action<bool> syncClipboard;
-    private string folder="", pending="正在联系对方电脑…";
+    private string pending="正在联系对方电脑…";
     private double? measuredFps;
     private bool clipboardAvailable, clipboardOn, workspaceAvailable;
     private readonly TextBox textInput = new() { MaxLength=DesktopText.MaxCharacters, FontSize=16, MinWidth=100 };
@@ -72,15 +68,13 @@ internal sealed class DesktopViewer : Window
     private readonly System.Windows.Shapes.Path arrow;
 
     internal DesktopViewer(string device, Action<DesktopInput> send, Func<string,bool> sendText, Action stop,
-        Action<string> listFiles,Action<string> getFile,Action<bool> syncClipboard,
+        Action<RemoteDesktop.WorkspaceRequest> listFiles,Action<string> getFile,Action<bool> syncClipboard,
         (string Title,string Id,ImageSource Icon)? app=null,bool streaming=false,Action? openApps=null,Action? focusApp=null,
         RemoteDeviceShortcut? shortcut=null,Action<Window>? openTransfer=null,RemoteAppTaskbar? taskbar=null,
         bool reconnecting=false)
     {
         this.send = send;
         this.focusApp=focusApp;
-        this.listFiles=listFiles;
-        this.getFile=getFile;
         this.syncClipboard=syncClipboard;
         isApp=app is not null;
         Title = app is { } remote ? remote.Title+" · 远程应用" :
@@ -158,40 +152,7 @@ internal sealed class DesktopViewer : Window
         textInput.TextChanged+=(_,_)=>sendButton.IsEnabled=textInput.Text.Length>0;
         InputMethod.SetIsInputMethodEnabled(textInput,true);
         InputMethod.SetIsInputMethodEnabled(stage,false); // Forward physical keys for the host's own IME.
-        var workspaceBar=new StackPanel { Margin=new(12) };
-        workspaceBar.Children.Add(MainWindow.CardHeading("目标共享文件","folder"));
-        filesState.SetResourceReference(StyleProperty,"Low");
-        workspaceBar.Children.Add(filesState);
-        var fileActions=new WrapPanel { Margin=new(0,8,0,8) };
-        workspaceBar.Children.Add(fileActions);
-        fileUp=new Button { Content="上一级",Margin=new(0,0,6,0) };
-        fileUp.Click+=(_,_)=>Navigate(folder.LastIndexOf('/') is >=0 and var cut ? folder[..cut] : "");
-        var fileRefresh=new Button { Content="刷新" };
-        Glyph.SetIcon(fileUp,"arrow");
-        Glyph.SetIcon(fileRefresh,"history");
-        fileRefresh.Click+=(_,_)=>Navigate(folder);
-        takeFile=new Button {Content="接收",IsEnabled=false,Margin=new(12,8,12,12),HorizontalContentAlignment=HorizontalAlignment.Center};
-        takeFile.SetResourceReference(StyleProperty,"Primary");
-        Glyph.SetIcon(takeFile,"download");
-        takeFile.Click+=(_,_)=>OpenTarget(fetch:true);
-        fileActions.Children.Add(fileUp);
-        fileActions.Children.Add(fileRefresh);
-        var column=new DockPanel();
-        DockPanel.SetDock(takeFile,Dock.Bottom);
-        column.Children.Add(takeFile);
-        DockPanel.SetDock(workspaceBar,Dock.Top);
-        column.Children.Add(workspaceBar);
-        targetFiles.Margin=new(8,0,8,10);
-        targetFiles.SetResourceReference(Control.BackgroundProperty,"Inset");
-        targetFiles.SetResourceReference(Control.ForegroundProperty,"Ink");
-        targetFiles.SetResourceReference(ItemsControl.ItemTemplateProperty,"RemoteWorkspaceEntry");
-        AutomationProperties.SetName(targetFiles,"目标共享文件");
-        targetFiles.SelectionChanged+=(_,_)=>takeFile.IsEnabled=targetFiles.SelectedItem is TargetRow {File.Size: not null};
-        targetFiles.MouseDoubleClick+=(_,_)=>OpenTarget(fetch:false);
-        targetFiles.KeyDown+=(_,e)=> { if (e.Key==Key.Enter) { OpenTarget(fetch:true); e.Handled=true; } };
-        column.Children.Add(targetFiles);
-        fileDock=new Border { Width=240,Child=column,Visibility=Visibility.Collapsed };
-        fileDock.SetResourceReference(Border.BackgroundProperty,"Inset");
+        fileDock=new RemoteWorkspacePane(listFiles,getFile,()=>SetFileDock(false));
         DockPanel.SetDock(fileDock,Dock.Right);
         root.Children.Add(fileDock);
         // Keep the HUD and local text input usable beside the files pane in a narrow window.
@@ -314,7 +275,7 @@ internal sealed class DesktopViewer : Window
         PreviewKeyUp += (_,e) => KeyEvent(e,false);
         Deactivated += (_,_) => Release();
         StateChanged += (_,_) => { if (WindowState==WindowState.Normal && bitmap is not null) OpenStage(); };
-        Closed += (_,_) => { displayPower?.Dispose(); keyboard?.Dispose(); moves.Stop(); activity.Stop(); Release(); };
+        Closed += (_,_) => { displayPower?.Dispose(); keyboard?.Dispose(); moves.Stop(); activity.Stop(); fileDock.HidePane(); Release(); };
     }
 
     protected override void OnSourceInitialized(EventArgs e)
@@ -612,50 +573,15 @@ internal sealed class DesktopViewer : Window
 
     private void SetFileDock(bool show)
     {
-        fileDock.Visibility=show ? Visibility.Visible : Visibility.Collapsed;
+        if (show) fileDock.ShowPane();
+        else fileDock.HidePane();
         fileAction.Header=show ? "隐藏目标文件" : "显示目标文件";
-        if (show) Navigate(folder);
     }
 
     private void UpdateClipboardAction() =>
         clipboardAction.Header=clipboardOn ? "暂停剪贴板同步" : "恢复剪贴板同步";
 
-    private sealed record TargetRow(RemoteDesktop.RemoteFile File)
-    {
-        public string Title => File.Name;
-        public string Icon => File.Size.HasValue ? "file" : "folder";
-        public string Detail => File.Size is { } size ? FileSize.Format(size) : "";
-    }
-
-    private void Navigate(string next)
-    {
-        folder=next;
-        targetFiles.ItemsSource=null;
-        fileUp.IsEnabled=next.Length!=0;
-        filesState.Text="正在读取目标文件夹…";
-        listFiles(next);
-    }
-
-    private void OpenTarget(bool fetch)
-    {
-        if (targetFiles.SelectedItem is not TargetRow { File: var entry }) return;
-        string path=folder.Length==0 ? entry.Name : folder+"/"+entry.Name;
-        if (entry.Size is null) Navigate(path);
-        else if (fetch)
-        {
-            getFile(path);
-            filesState.Text="已请求接收「"+entry.Name+"」。进度见传输记录。";
-        }
-    }
-
-    internal void ReceiveWorkspace(RemoteDesktop.RemoteListing listing)
-    {
-        if (!string.Equals(folder,listing.Folder,StringComparison.Ordinal)) return;
-        targetFiles.ItemsSource=listing.Entries.Select(f=>new TargetRow(f)).ToArray();
-        string path=folder.Length==0 ? "根目录" : folder;
-        filesState.Text=listing.Error is not null ? "目标文件夹不可用，请刷新。" :
-            path+(listing.More ? " · 仅显示前 "+listing.Entries.Length+" 项" : " · "+listing.Entries.Length+" 项");
-    }
+    internal void ReceiveWorkspace(RemoteDesktop.RemoteListing listing) => fileDock.Receive(listing);
 
     private void CloseTextPanel()
     {
@@ -723,6 +649,11 @@ internal sealed class DesktopViewer : Window
 
     private void KeyEvent(KeyEventArgs e,bool down)
     {
+        if (down && e.Key==Key.Escape && fileDock.ClearSearch())
+        {
+            e.Handled=true;
+            return;
+        }
         if (e.Key == Key.Escape && textPanel.Visibility==Visibility.Visible)
         {
             if (down && !e.IsRepeat) CloseTextPanel();
