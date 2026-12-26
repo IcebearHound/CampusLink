@@ -170,7 +170,8 @@ public partial class MainWindow
             body.Children.Add(paragraph);
         }
         if (body.Children.Count == 0) body.Children.Add(SettingsText("发行版未提供摘要。", 14, "Soft"));
-        var scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = height, Content = body };
+        var scroll = new ScrollViewer { MaxHeight = height, Content = body };
+        scroll.SetResourceReference(StyleProperty, "PageScroller");
         AutomationProperties.SetName(scroll, $"v{version} 更新摘要");
         var panel = new Border { Child = scroll, CornerRadius = new(10), Margin = new(0, 5, 0, 7) };
         panel.SetResourceReference(Border.BackgroundProperty, "Inset");
