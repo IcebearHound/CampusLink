@@ -54,6 +54,12 @@ internal sealed partial class BrowserWorkspace
         IReadOnlyList<RememberedDevice> items;
         try { items=known.Devices; }
         catch (IOException ex) { Caption(card,ex.Message); return; }
+        if (rooms.Count==0 && items.Count==0)
+        {
+            Caption(card,"配对后可在这里管理自动重连和远程访问权限。");
+            RefreshKnownControls();
+            return;
+        }
         Caption(card,"组信任与单独信任各自生效。组信任只允许自动重连和转发加密连接信令，不授予远程操作权限。");
         var grouped=new HashSet<string>();
         foreach (var group in rooms)
@@ -82,7 +88,6 @@ internal sealed partial class BrowserWorkspace
             card.Children.Add(MainWindow.CardHeading("未分组设备","monitor"));
             foreach (var item in loose) AddSavedRow(card,item,null,null);
         }
-        if (rooms.Count==0 && items.Count==0) Caption(card,"配对后可在此设置设备信任。");
         RefreshKnownControls();
     }
 

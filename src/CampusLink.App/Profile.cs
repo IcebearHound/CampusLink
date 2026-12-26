@@ -11,6 +11,8 @@ public sealed record GroupPairing(string Name, DateTimeOffset At, string? Mailbo
 
 public sealed class Preferences
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DeviceName { get; set; }
     public string ReceiveDirectory { get; set; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "CampusLink");
     // Keep the 0.7.0 setting interoperable with rollback, including an existing opt-out.
     [JsonPropertyName("WorkspaceDrive")] public bool ShowWorkspaceInThisPc { get; set; } = true;

@@ -66,6 +66,13 @@ public partial class MainWindow : Window
     {
         this.state = state;
         InitializeComponent();
+        SizeChanged+=(_,e)=>
+        {
+            WidgetButton.Content=e.NewSize.Width<950 ? null : "小组件";
+            bool compact=e.NewSize.Width<900;
+            ToolbarAppearance.Tag=compact ? "CompactAppearance" : null;
+            ToolbarAppearance.Width=compact ? 57 : 116;
+        };
         Requests = new(this);
         DataContext = state;
         cache = new(state);
@@ -146,7 +153,9 @@ public partial class MainWindow : Window
     private void Navigate(object sender, RoutedEventArgs e)
     { if (sender is FrameworkElement { Tag: string name }) Switch(name); }
     internal void ShowDevicePage() => Switch("Connect");
-    private void GoConnect(object sender, RoutedEventArgs e) => ShowDevicePage();
+    private void GoConnect(object sender, RoutedEventArgs e) => browser.AddDevice();
+    private void CreatePair(object sender, RoutedEventArgs e) => browser.CreatePair();
+    private void JoinPair(object sender, RoutedEventArgs e) => browser.JoinPair();
     private void OpenRemoteAccess(object sender, RoutedEventArgs e) => browser.OpenRemoteAccessSettings();
 
     internal void RefreshConnectionView()
@@ -166,6 +175,8 @@ public partial class MainWindow : Window
         var groups=browser.OnlineGroups;
         bool aggregate=state.Page=="Workspace";
         bool active=aggregate ? groups>0 : DeviceConnected;
+        ConnectionBadge.Visibility=(state.Page is "Workspace" or "Connect" or "Clipboard") && (active || browser.Pairing)
+            ? Visibility.Visible : Visibility.Collapsed;
         ConnectionStatus.Text=aggregate && active ? $"{groups} 个组已连接" : active ? "已连接" : browser.Pairing ? "正在配对" : "未连接";
         ConnectionBadge.SetResourceReference(Border.BackgroundProperty, active ? "SuccessFill" : "Inset");
         ConnectionBadge.SetResourceReference(Border.BorderBrushProperty, active ? "SuccessFill" : "Line");
@@ -247,7 +258,19 @@ public partial class MainWindow : Window
     {
         if (GuideHost.Visibility == Visibility.Visible) return;
         if (e.Key == Key.W && Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift)) { Program.ShowWidget(); e.Handled = true; }
-        if (e.Key == Key.O && Keyboard.Modifiers == ModifierKeys.Control) { _=PickAsync(false, this); e.Handled = true; }
+        if (Keyboard.Modifiers != ModifierKeys.Control) return;
+        switch (e.Key)
+        {
+            case Key.O: _=PickAsync(false,this); break;
+            case Key.N: browser.AddDevice(); break;
+            case Key.D1: Switch("Workspace"); break;
+            case Key.D2: Switch("Connect"); break;
+            case Key.D3: Switch("Clipboard"); break;
+            case Key.D4: Switch("Usage"); break;
+            case Key.D5: Switch("Settings"); break;
+            default: return;
+        }
+        e.Handled=true;
     }
 
     protected override void OnClosing(CancelEventArgs e)

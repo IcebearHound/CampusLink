@@ -13,8 +13,15 @@ internal sealed partial class BrowserWorkspace
 
     private void RefreshCloudPairing()
     {
+        PaintInviteShortcut();
         if (dialogScene=="add-device") PaintCloudChoice(addDeviceTarget);
         main.RefreshConnectionView();
+    }
+
+    private void PaintInviteShortcut()
+    {
+        ApplyCloudAppearance(inviteShortcut,featured:true);
+        inviteHint.Text=CloudUnavailable ? "配对服务不可用 · 点击查看" : "分享配对码、链接或二维码";
     }
 
     private Room? addDeviceTarget;

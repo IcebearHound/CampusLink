@@ -14,4 +14,7 @@
  <LinearGradientBrush x:Key="Hero" StartPoint="0,0" EndPoint="1,1">
   <GradientStop Color="#F2F7FF" Offset="0"/><GradientStop Color="#E1EDFF" Offset="1"/>
  </LinearGradientBrush>
+ <LinearGradientBrush x:Key="ConnectBanner" StartPoint="0,0" EndPoint="1,0.6">
+  <GradientStop Color="#1841B4" Offset="0"/><GradientStop Color="#407BFA" Offset="1"/>
+ </LinearGradientBrush>
 </ResourceDictionary>

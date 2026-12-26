@@ -12,7 +12,7 @@ public sealed class RelayState(Profile profile) : INotifyPropertyChanged
     public event Action<HistoryEntry>? FileReceived;
     public ObservableCollection<HistoryEntry> Received { get; } = new(profile.History.Where(x => File.Exists(x.Local)));
     public Preferences Options => profile.Settings;
-    public string Machine => Environment.MachineName;
+    public string Machine => BrowserInvitation.NameFor(Options.DeviceName ?? Environment.MachineName);
     public string DataDirectory => profile.Root;
     internal UsageStatistics Usage { get; } = new(profile.Root);
     internal WorkspaceFiles Workspace { get; } = new(Path.Combine(profile.Root, "shared-workspace"));
@@ -24,12 +24,27 @@ public sealed class RelayState(Profile profile) : INotifyPropertyChanged
     public string PageTitle => page switch { "Connect" => "设备", "Clipboard" => "剪贴板", "Usage" => "统计", "Settings" => "设置", _ => "工作台" };
     public string PageDescription => page switch
     {
-        "Connect" => "共享配对邀请，或用蓝牙、局域网查找附近的电脑。",
+        "Connect" => "邀请新设备，或重新连接信任的电脑。",
         "Clipboard" => "在已连接的设备之间共享剪贴板。",
         "Usage" => "查看本机的文件传输与远程会话用量。",
         "Settings" => "管理这台电脑的外观、文件、连接和软件更新。",
-        _ => "按组查看共享文件、设备和远程连接。"
+        _ => "拖到设备组发送，或先存入本机文件。"
     };
+    internal void RenameDevice(string value)
+    {
+        string name=BrowserInvitation.NameFor(string.IsNullOrWhiteSpace(value) ? Environment.MachineName : value);
+        if (name==Machine) return;
+        var previous=Options.DeviceName;
+        Options.DeviceName=name==Environment.MachineName ? null : name;
+        try { profile.Save(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Options.DeviceName=previous;
+            Say("无法保存本机名称，请检查本机设置目录的写入权限。");
+            return;
+        }
+        Change(nameof(Machine));
+    }
     public string ReceiveDirectory => Options.ReceiveDirectory;
     public bool TrayOnClose { get => Options.TrayOnClose; set { Options.TrayOnClose = value; Save(); } }
     public bool WidgetPinned { get => Options.WidgetPinned; set { Options.WidgetPinned = value; Save(); Change(nameof(WidgetPinned)); } }

@@ -1,12 +1,14 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Threading;
 using CampusLink.App;
 using CampusLink.UI;
@@ -52,17 +54,39 @@ internal static partial class Program
                 "The workbench and local-file actions need distinct labels or accessible names and glyphs.");
             Require(Elements<TextBlock>(window).Any(t=>t.IsVisible && t.Text=="还没有设备组"),
                 "An unpaired profile must show the workbench empty state.");
+            Require(new[] { "创建配对", "加入配对", "更多方式", "添加快捷访问" }.All(HasButtonIcon),
+                "The default workspace should make pairing and pinning directly accessible.");
             await Capture("workspace");
+            using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            Press(window,"加入配对");
+            var join=await WaitWindow("CampusLink · 配对设备",timeout.Token);
+            Require(Elements<PairCodeInput>(join).Single().Editor.IsVisible && state.Page=="Workspace",
+                "Join on the workbench should open the code field without another menu or a page change.");
+            join.Close();
+            Press(window,"配对设备");
+            var picker=await WaitWindow("CampusLink · 配对设备",timeout.Token);
+            Require(new[] { "创建在线邀请","输入配对码或链接","附近配对","离线配对" }.All(name=>FindButton(picker,name) is not null),
+                "The toolbar should reach all pairing methods in one action.");
+            picker.Close();
             Navigate("Connect");
-            Require(new[] { "新建设备组", "编辑设备组", "添加设备" }.All(HasButtonIcon),
+            Require(new[] { "新建设备组", "编辑设备组", "添加设备", "加入配对", "创建在线邀请", "附近配对", "离线配对" }.All(HasButtonIcon),
                 "Device group and pairing actions must be distinct and have glyphs.");
             Require(!FindButton(window,"编辑设备组")!.IsEnabled, "There is no group to edit initially.");
+            var nameField=Elements<TextBox>(window).Single(t=>AutomationProperties.GetName(t)=="本机名称");
+            nameField.Text="  书房电脑  ";
+            nameField.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(window),0,Key.Enter)
+                { RoutedEvent=Keyboard.KeyDownEvent });
+            Require(nameField.Text=="书房电脑" && new RelayState(new Profile(sandbox.FullName)).Machine==nameField.Text,
+                "Remember a trimmed device name between sessions.");
             await Capture("devices");
             Press(window, "新建设备组");
             Layout();
             Require(FindButton(window,"向设备组添加设备")!.IsEnabled && !FindButton(window,"发送文件…")!.IsEnabled,
                 "An empty device group must invite before it can send.");
             Require(FindButton(window,"编辑设备组")!.IsEnabled, "A new group must be editable.");
+            Require(Elements<TextBlock>(window).Any(t=>t.IsVisible && t.Text=="添加到「新设备组」"),
+                "Direct pairing actions must identify their target group.");
+            await Capture("device-group");
             Navigate("Workspace");
             var card=Elements<Border>(window).Single(b=>b.IsVisible && AutomationProperties.GetName(b)=="设备组 新设备组");
             var actions=Elements<Button>(card).Where(b=>b.IsVisible && !string.IsNullOrEmpty(Glyph.GetIcon(b)))

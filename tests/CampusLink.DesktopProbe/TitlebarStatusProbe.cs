@@ -73,7 +73,8 @@ internal static partial class Program
         {
             var button=indicator.Refresh;
             var corner=button.TranslatePoint(new Point(button.ActualWidth,button.ActualHeight),window);
-            if (!indicator.Label.IsVisible || corner.X>controlsLeft || corner.Y>56)
+            var center=indicator.Label.TranslatePoint(new Point(0,indicator.Label.ActualHeight/2),window);
+            if (!indicator.Label.IsVisible || corner.X>controlsLeft || corner.Y>56 || Math.Abs(center.Y-28)>3)
                 throw new IOException($"{indicator.Name} does not fit the minimum-width title bar: {corner}.");
         }
         if (output is not null)

@@ -19,36 +19,72 @@ internal sealed partial class BrowserWorkspace
     internal void GuideJoin() => OpenJoin();
     internal void GuideOffline() => _ = ManualOffer();
 
-    private FrameworkElement BuildPairingPanel()
+    private readonly TextBlock pairScope=new() { TextTrimming=TextTrimming.CharacterEllipsis, Margin=new(1,0,0,9) };
+    private Button inviteShortcut=null!;
+    private TextBlock inviteHint=null!;
+
+    private FrameworkElement BuildPairingPanel(RelayState state)
     {
-        var root = new StackPanel();
-        var groups = Card(root, "设备组", "devices");
-        AddRoomDetails(groups);
-
-        var pair = Card(root, "配对设备", "link");
-        var identity = new DockPanel { LastChildFill = false, Margin = new(0, 6, 0, 0) };
-        var add = WorkbenchButton("添加设备","plus",()=>OpenAddDevice(room));
-        add.Margin=new(0,0,12,0);
-        identity.Children.Add(add);
-        pair.Children.Add(identity);
-        var symbol = Icon("monitor", 16);
-        symbol.Margin = new(0, 0, 7, 0);
-        identity.Children.Add(symbol);
-        var label = new TextBlock { Text = "本机名称", VerticalAlignment = VerticalAlignment.Center, Margin = new(0, 0, 9, 0) };
-        label.SetResourceReference(FrameworkElement.StyleProperty, "Low");
+        var root=new StackPanel();
+        var pair=Card(root,"配对设备","link");
+        var header=new DockPanel { Margin=new(0,0,0,5) };
+        var identity=new StackPanel { Orientation=Orientation.Horizontal, VerticalAlignment=VerticalAlignment.Center };
+        DockPanel.SetDock(identity,Dock.Right);
+        header.Children.Add(identity);
+        var label=new TextBlock { Text="本机名称",VerticalAlignment=VerticalAlignment.Center,Margin=new(6,0,9,0) };
+        label.SetResourceReference(FrameworkElement.StyleProperty,"Low");
         identity.Children.Add(label);
-        device.Text = BrowserInvitation.NameFor(Environment.MachineName);
-        AutomationProperties.SetName(device, "本机名称");
+        device.Text=state.Machine;
+        device.ToolTip="向其他设备显示的名称。按 Enter 保存，按 Esc 还原，留空恢复电脑名。";
+        AutomationProperties.SetName(device,"本机名称");
+        void SaveName()
+        {
+            state.RenameDevice(device.Text);
+            device.Text=state.Machine;
+        }
+        device.LostKeyboardFocus+=(_,_)=>SaveName();
+        device.KeyDown+=(_,e)=>{
+            if (e.Key==Key.Enter) SaveName();
+            else if (e.Key==Key.Escape) device.Text=state.Machine;
+            else return;
+            device.SelectAll();
+            e.Handled=true;
+        };
         identity.Children.Add(device);
+        var heading=pair.Children[0];
+        pair.Children.RemoveAt(0);
+        header.Children.Add(heading);
+        pair.Children.Add(header);
+        pairScope.SetResourceReference(FrameworkElement.StyleProperty,"Low");
+        pair.Children.Add(pairScope);
 
+        var shortcuts=new System.Windows.Controls.Primitives.UniformGrid { Columns=2,Margin=new(-4,0,-4,-5) };
+        pair.Children.Add(shortcuts);
+        (inviteShortcut,inviteHint)=PairChoice(shortcuts,"qr","创建在线邀请","分享配对码、链接或二维码",CreatePair,featured:true);
+        PairChoice(shortcuts,"enter","加入配对","输入配对码或粘贴邀请链接",JoinPair);
+        PairChoice(shortcuts,"radar","附近配对","用局域网或蓝牙查找电脑",()=>{ if (CanPair()) _=OpenNearby(room); });
+        PairChoice(shortcuts,"link","离线配对","手动交换邀请和应答链接",()=>{ if (CanPair()) _=ManualOffer(room); });
+        foreach (Button button in shortcuts.Children) button.Margin=new(4,0,4,8);
+        PaintInviteShortcut();
+        AddRoomDetails(Card(root,"设备组","devices"));
         AddKnownDevices(root);
         return root;
     }
 
+    internal void AddDevice() => OpenAddDevice(room);
+    internal void CreatePair() { if (CanPair()) _=StartOnlineFor(room); }
+    internal void JoinPair() { if (CanPair()) OpenJoinFor(room); }
+
+    private bool CanPair()
+    {
+        if (!KnownBusy && dialog is null) return true;
+        main.ToastMessage("请先完成当前配对。");
+        return false;
+    }
+
     private void OpenAddDevice(Room? target)
     {
-        if (attempt is not null || nearbyDiscovery is not null)
-        { main.ToastMessage("请先完成当前配对。"); return; }
+        if (!CanPair()) return;
         var body=Present("add-device","添加设备",
             target is null ? "选择一种配对方式。" : $"添加到「{target.Name}」","plus",compact:true);
         (createPairButton,createPairCaption)=PairChoice(body,"qr","创建在线邀请",
@@ -306,13 +342,13 @@ internal sealed partial class BrowserWorkspace
         }).SetResourceReference(FrameworkElement.StyleProperty, "Caution");
     }
 
-    private void ShowFailure(string message,string previousScene)
+    private void ShowFailure(string message,string previousScene,Room? target)
     {
         var body=Present("failure","配对未完成",message,"alert");
         var actions=Actions(body);
         actions.HorizontalAlignment=HorizontalAlignment.Right;
         DialogButton(actions,"返回","rollback",DismissDialog);
-        if(previousScene!="offline") DialogButton(actions,"离线配对","link",async()=>await ManualOffer(),true);
+        if(previousScene!="offline") DialogButton(actions,"离线配对","link",async()=>await ManualOffer(target),true);
     }
 
     private static void Step(Panel body,string n,string title)

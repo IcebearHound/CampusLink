@@ -158,7 +158,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
         });
 
         RestoreGroups();
-        PairingPanel=BuildPairingPanel();
+        PairingPanel=BuildPairingPanel(preferences);
 
         var activity=new StackPanel();
         ActivityPanel=activity;
@@ -386,7 +386,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
                     catch(Exception ex) when(Expected(ex)) { /* The attempt has already ended. */ }
                 }
                 if(current.SwitchOffline && !current.Canceled && !closed && attempt is null && dialog is not null)
-                    await ManualOffer();
+                    await ManualOffer(current.Target);
             }
             else if(!closed && failure is not null) Feedback(failure,true);
         }
@@ -662,7 +662,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
             {
                 Status(failure);
                 if (current.Nearby) ShowNearbyFailure(failure,current.Target);
-                else ShowFailure(failure,current.Offline?"offline":dialogScene);
+                else ShowFailure(failure,current.Offline?"offline":dialogScene,current.Target);
             }
             Refresh();
         }

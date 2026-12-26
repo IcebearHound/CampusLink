@@ -9,47 +9,50 @@ public partial class MainWindow
 
     private void RenderQuickAccess()
     {
+        var empty=state.Options.QuickAccess.Count==0;
+        DockPanel.SetDock(QuickAccessHost,empty ? Dock.Right : Dock.Top);
+        if (empty)
+        {
+            var add=QuickButton("添加快捷访问","pin",ChooseQuickAccess);
+            add.ToolTip="把常用设备、远程桌面或文件区固定到工作台";
+            add.Margin=new(0);
+            add.VerticalAlignment=VerticalAlignment.Center;
+            AutomationProperties.SetName(add,"添加快捷访问");
+            QuickAccessHost.Content=add;
+            return;
+        }
+
         var header=new DockPanel();
         var actions=new StackPanel { Orientation=Orientation.Horizontal };
         DockPanel.SetDock(actions,Dock.Right);
         actions.Children.Add(QuickButton("添加","plus",ChooseQuickAccess));
-        if (state.Options.QuickAccess.Count>0)
-            actions.Children.Add(QuickButton(editQuickAccess ? "完成" : "管理","settings",()=>
-            {
-                editQuickAccess=!editQuickAccess;
-                RenderQuickAccess();
-            }));
+        actions.Children.Add(QuickButton(editQuickAccess ? "完成" : "管理","settings",()=>
+        {
+            editQuickAccess=!editQuickAccess;
+            RenderQuickAccess();
+        }));
         header.Children.Add(actions);
         header.Children.Add(CardHeading("快捷访问","pin"));
         var layout=new StackPanel { Children={header} };
-        if (state.Options.QuickAccess.Count==0)
+        var rows=new WrapPanel { Margin=new(0,5,0,0) };
+        foreach (var item in state.Options.QuickAccess)
         {
-            var hint=new TextBlock { Text="添加常用设备、远程连接或文件区；也可从远程应用窗口固定。",TextWrapping=TextWrapping.Wrap,Margin=new(0,5,0,0) };
-            hint.SetResourceReference(StyleProperty,"Low");
-            layout.Children.Add(hint);
-        }
-        else
-        {
-            var rows=new WrapPanel { Margin=new(0,5,0,0) };
-            foreach (var item in state.Options.QuickAccess)
+            var button=QuickButton(item.Name,QuickIcon(item.Kind),()=>_=OpenQuickAccess(item));
+            button.MaxWidth=244;
+            button.Content=new TextBlock { Text=item.Name,TextTrimming=TextTrimming.CharacterEllipsis };
+            button.ToolTip=item.Name;
+            AutomationProperties.SetName(button,item.Name);
+            if (!editQuickAccess) rows.Children.Add(button);
+            else
             {
-                var button=QuickButton(item.Name,QuickIcon(item.Kind),()=>_=OpenQuickAccess(item));
-                button.MaxWidth=244;
-                button.Content=new TextBlock { Text=item.Name,TextTrimming=TextTrimming.CharacterEllipsis };
-                button.ToolTip=item.Name;
-                AutomationProperties.SetName(button,item.Name);
-                if (!editQuickAccess) rows.Children.Add(button);
-                else
-                {
-                    var remove=QuickButton(null,"close",()=>RemoveQuickAccess(item));
-                    AutomationProperties.SetName(remove,"移除 "+item.Name);
-                    remove.ToolTip="移除 "+item.Name;
-                    rows.Children.Add(new StackPanel { Orientation=Orientation.Horizontal,Children={button,remove} });
-                }
+                var remove=QuickButton(null,"close",()=>RemoveQuickAccess(item));
+                AutomationProperties.SetName(remove,"移除 "+item.Name);
+                remove.ToolTip="移除 "+item.Name;
+                rows.Children.Add(new StackPanel { Orientation=Orientation.Horizontal,Children={button,remove} });
             }
-            layout.Children.Add(rows);
         }
-        var card=new Border { Child=layout };
+        layout.Children.Add(rows);
+        var card=new Border { Child=layout,Padding=new(14,10,14,9),Margin=new(0,0,0,11) };
         card.SetResourceReference(StyleProperty,"Card");
         QuickAccessHost.Content=card;
     }

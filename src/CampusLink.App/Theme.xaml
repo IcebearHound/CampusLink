@@ -185,14 +185,21 @@
   <Setter Property="Foreground" Value="{DynamicResource Soft}"/><Setter Property="FontSize" Value="14"/>
   <Setter Property="FontFamily" Value="{StaticResource BodyFont}"/><Setter Property="Cursor" Value="Hand"/><Setter Property="Margin" Value="0,0,0,5"/>
   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
-   <Border x:Name="NavBox" CornerRadius="9" Height="43" Background="Transparent" Padding="11,0" BorderThickness="1">
-    <StackPanel Orientation="Horizontal">
-     <ui:Glyph Kind="{TemplateBinding ui:Glyph.Icon}" Margin="0,0,10,0"/>
-     <ContentPresenter VerticalAlignment="Center"/>
-    </StackPanel>
+   <Border x:Name="NavBox" CornerRadius="10" Height="42" Background="Transparent" BorderThickness="1">
+    <Grid>
+     <Border x:Name="Line" Visibility="Collapsed" Width="3" Height="19" CornerRadius="2" HorizontalAlignment="Left" Background="{DynamicResource Accent}"/>
+     <StackPanel Orientation="Horizontal" Margin="14,0">
+      <ui:Glyph Kind="{TemplateBinding ui:Glyph.Icon}" Width="17" Height="17" Margin="0,0,10,0"/>
+      <ContentPresenter VerticalAlignment="Center"/>
+     </StackPanel>
+    </Grid>
    </Border>
    <ControlTemplate.Triggers>
     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="NavBox" Property="Background" Value="{DynamicResource Hover}"/></Trigger>
+    <MultiTrigger>
+     <MultiTrigger.Conditions><Condition Property="IsChecked" Value="True"/><Condition Property="GroupName" Value="Primary"/></MultiTrigger.Conditions>
+     <Setter TargetName="Line" Property="Visibility" Value="Visible"/>
+    </MultiTrigger>
     <Trigger Property="IsChecked" Value="True"><Setter TargetName="NavBox" Property="Background" Value="{DynamicResource Tint}"/>
      <Setter Property="Foreground" Value="{DynamicResource Accent}"/><Setter Property="FontWeight" Value="SemiBold"/></Trigger>
     <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="NavBox" Property="BorderBrush" Value="{DynamicResource Accent}"/></Trigger>
@@ -369,7 +376,7 @@
       </ControlTemplate.Triggers>
      </ControlTemplate></ToggleButton.Template>
     </ToggleButton>
-    <ContentPresenter IsHitTestVisible="False" Margin="10,0,29,0" VerticalAlignment="Center" Content="{TemplateBinding SelectionBoxItem}"
+    <ContentPresenter x:Name="Selection" IsHitTestVisible="False" Margin="10,0,29,0" VerticalAlignment="Center" Content="{TemplateBinding SelectionBoxItem}"
      ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}" ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}"
      ContentStringFormat="{TemplateBinding SelectionBoxItemStringFormat}"/>
     <Popup x:Name="PART_Popup" IsOpen="{TemplateBinding IsDropDownOpen}" Placement="Bottom" AllowsTransparency="True" Focusable="False">
@@ -378,7 +385,14 @@
      </Border>
     </Popup>
    </Grid>
-   <ControlTemplate.Triggers><Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".55"/></Trigger></ControlTemplate.Triggers>
+   <ControlTemplate.Triggers>
+    <Trigger Property="Tag" Value="CompactAppearance">
+     <Setter TargetName="Selection" Property="ContentTemplate">
+      <Setter.Value><DataTemplate><ui:Glyph Kind="{Binding Icon}" Width="16" Height="16"/></DataTemplate></Setter.Value>
+     </Setter>
+    </Trigger>
+    <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".55"/></Trigger>
+   </ControlTemplate.Triggers>
   </ControlTemplate></Setter.Value></Setter>
  </Style>
  <Style TargetType="ContextMenu">

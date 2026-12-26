@@ -140,7 +140,8 @@ internal sealed partial class BrowserWorkspace
         AutomationProperties.SetName(groupSelect,"当前连接");
         groupSelect.Margin = new(0, 0, 8, 4);
         groupActions.Children.Add(groupSelect);
-        groupActions.Children.Add(WorkbenchButton(null,"plus",()=>NewGroup(),"新建设备组"));
+        groupActions.Children.Add(WorkbenchButton("添加设备","link",AddDevice));
+        groupActions.Children.Add(WorkbenchButton("新建设备组","plus",()=>NewGroup()));
         editGroupsButton=WorkbenchButton(null,"settings",EditGroups,"编辑设备组");
         groupActions.Children.Add(editGroupsButton);
         groupSelect.SelectionChanged+=(_,_)=>{
@@ -327,6 +328,8 @@ internal sealed partial class BrowserWorkspace
         }
         finally { updatingGroups=false; }
         Show(groupSurface,room is not null);
+        pairScope.Text=room is null ? "配对后自动创建设备组" : $"添加到「{room.Name}」";
+        pairScope.ToolTip=pairScope.Text;
         if (room is not { } current) return;
         roomHeading.Text=current.Name;
         roomHeading.ToolTip=current.Name;

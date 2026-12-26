@@ -6,8 +6,55 @@
  FontFamily="{StaticResource BodyFont}" UseLayoutRounding="True" PreviewKeyDown="Hotkeys">
  <shell:WindowChrome.WindowChrome><shell:WindowChrome CaptionHeight="0" ResizeBorderThickness="7" GlassFrameThickness="0" CornerRadius="10"/></shell:WindowChrome.WindowChrome>
  <Window.Resources>
+  <Style x:Key="BannerAction" TargetType="Button" BasedOn="{StaticResource Control}">
+   <Setter Property="Background" Value="#1BFFFFFF"/><Setter Property="Foreground" Value="White"/>
+   <Setter Property="BorderBrush" Value="#95C6FF"/><Setter Property="FontWeight" Value="SemiBold"/>
+   <Setter Property="Padding" Value="11,8"/><Setter Property="Margin" Value="0,0,8,0"/>
+   <Style.Triggers>
+    <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="#40FFFFFF"/></Trigger>
+    <Trigger Property="IsKeyboardFocused" Value="True"><Setter Property="Background" Value="#40FFFFFF"/></Trigger>
+   </Style.Triggers>
+  </Style>
+  <!-- Match the web pairing illustration with vector geometry that stays crisp at high DPI. -->
+  <LinearGradientBrush x:Key="Glass" StartPoint="0,0" EndPoint="0.85,1">
+   <GradientStop Color="White" Offset="0"/><GradientStop Color="#B9D7FF" Offset="1"/>
+  </LinearGradientBrush>
+  <LinearGradientBrush x:Key="Display" StartPoint="0,0" EndPoint="1,1">
+   <GradientStop Color="#779FFF" Offset="0"/><GradientStop Color="#2957DB" Offset="1"/>
+  </LinearGradientBrush>
+  <Viewbox x:Key="DeviceIllustration" Width="182" Height="115">
+   <Canvas Width="186" Height="118">
+    <Ellipse Canvas.Left="18" Canvas.Top="88" Width="152" Height="16" Fill="#39102493"/>
+    <Path Data="M48 44C38 1 151-2 150 44" Stroke="#BEEDFF" StrokeThickness="1.6" StrokeDashArray="2 3"/>
+    <Canvas Canvas.Left="9" Canvas.Top="32">
+     <Rectangle Canvas.Left="8" Canvas.Top="2" Width="103" Height="63" RadiusX="7" RadiusY="7" Fill="#1F419E"/>
+     <Rectangle Canvas.Left="8" Width="103" Height="62" RadiusX="7" RadiusY="7" Fill="{StaticResource Glass}" Stroke="White"/>
+     <Rectangle Canvas.Left="13" Canvas.Top="5" Width="93" Height="52" RadiusX="4" RadiusY="4" Fill="{StaticResource Display}"/>
+     <Path Data="M13 50 58 5h45L51 57H16q-3 0-3-3" Fill="#18FFFFFF"/>
+     <Path Data="M1 60h117v2q-1 5-9 5H10q-8 0-9-5Z" Fill="#8EB3F7"/>
+     <Path Data="M1 59h117v2q-1 4-9 4H10q-8 0-9-4Z" Fill="{StaticResource Glass}"/>
+     <Path Data="M49 59h22q0 3-3 3H52q-3 0-3-3" Fill="#8FAEF4"/>
+     <Path Data="M45 21h11l4 4h13q3 0 3 3v12q0 3-3 3H45q-3 0-3-3V24q0-3 3-3" Fill="#A6EDFF"/>
+     <Path Data="M44 29h32q2 0 2 2l-2 10q-.5 2-3 2H44q-2 0-2-2l-1-9q0-3 3-3Z" Fill="White"/>
+    </Canvas>
+    <Canvas>
+     <Canvas.RenderTransform><RotateTransform Angle="9" CenterX="143" CenterY="64"/></Canvas.RenderTransform>
+     <Rectangle Canvas.Left="124" Canvas.Top="31" Width="39" Height="70" RadiusX="8" RadiusY="8" Fill="#1644AE"/>
+     <Rectangle Canvas.Left="123" Canvas.Top="29" Width="39" Height="70" RadiusX="8" RadiusY="8" Fill="{StaticResource Glass}" Stroke="White"/>
+     <Rectangle Canvas.Left="126.5" Canvas.Top="33" Width="32" Height="62" RadiusX="5" RadiusY="5" Fill="{StaticResource Display}"/>
+     <Path Data="M137 33h11q0 4-3 4h-5q-3 0-3-4Z" Fill="White"/>
+     <Path Data="M138 91h9" Stroke="White" StrokeThickness="2"/>
+     <Ellipse Canvas.Left="132.5" Canvas.Top="54" Width="20" Height="20" Fill="#A3F1FF"/>
+     <Path Data="M138 64l3 3 6-7" Stroke="#1857BD" StrokeThickness="2.6" StrokeLineJoin="Round"/>
+    </Canvas>
+    <Ellipse Canvas.Left="82" Canvas.Top="4" Width="32" Height="32" Fill="#184AC8"/>
+    <Ellipse Canvas.Left="82" Canvas.Top="2" Width="32" Height="32" Fill="White"/>
+    <Path Data="M90 15H105L102 12M106 21H91L94 24" Stroke="#2A61DE" StrokeThickness="2.3" StrokeLineJoin="Round"/>
+    <Path Data="M24 15v8m-4-4h8m143 52v6m-3-3h6" Stroke="#8CE7FF" StrokeThickness="1.8"/>
+   </Canvas>
+  </Viewbox>
   <Style x:Key="TitleStatusButton" TargetType="Button" BasedOn="{StaticResource Quiet}">
-   <Setter Property="Margin" Value="0,0,4,0"/><Setter Property="Padding" Value="6,4"/><Setter Property="MinHeight" Value="0"/>
+   <Setter Property="Margin" Value="0,0,1,0"/><Setter Property="Padding" Value="4,4"/><Setter Property="MinHeight" Value="0"/>
    <Setter Property="VerticalAlignment" Value="Center"/><Setter Property="IsEnabled" Value="False"/>
    <Setter Property="ToolTipService.ShowOnDisabled" Value="True"/>
    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
@@ -28,16 +75,16 @@
  <Grid x:Name="DesktopShell">
   <Grid.RowDefinitions><RowDefinition Height="56"/><RowDefinition Height="*"/></Grid.RowDefinitions>
   <Border Background="{DynamicResource Rail}" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1" MouseLeftButtonDown="MoveWindow">
-   <Grid Margin="21,0,8,0">
+   <Grid Margin="17,0,6,0">
     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" IsHitTestVisible="False">
-     <Image Source="Assets/CampusLink.png" Width="30" Height="30" Margin="0,0,10,0" RenderOptions.BitmapScalingMode="HighQuality"/>
-     <TextBlock Text="CampusLink" FontSize="19" FontWeight="SemiBold" VerticalAlignment="Center"/>
+     <Image Source="Assets/CampusLink.png" Width="30" Height="30" Margin="0,0,8,0" RenderOptions.BitmapScalingMode="HighQuality"/>
+     <TextBlock Text="CampusLink" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center"/>
     </StackPanel>
-     <DockPanel Grid.Column="1" VerticalAlignment="Center" Margin="15,0,8,0">
-      <Border DockPanel.Dock="Left" Width="1" Height="17" Background="{DynamicResource Line}" Margin="0,0,14,0"/>
+     <DockPanel Grid.Column="1" VerticalAlignment="Center" Margin="12,0,4,0">
+      <Border DockPanel.Dock="Left" Width="1" Height="17" Background="{DynamicResource Line}" Margin="0,0,10,0"/>
       <WrapPanel>
-       <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,6,0">
+       <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,5,0">
         <Ellipse x:Name="TitleDeviceDot" Width="7" Height="7" Margin="0,0,6,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
         <TextBlock x:Name="TitleDeviceStatus" Style="{StaticResource Low}" FontSize="12" VerticalAlignment="Center"/>
        </StackPanel>
@@ -56,9 +103,9 @@
       </WrapPanel>
      </DockPanel>
     <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-     <Button Style="{StaticResource Quiet}" ui:Glyph.Icon="link" Content="配对设备" Click="GoConnect" Padding="6,8" Margin="0,0,4,0"/>
-     <Button Style="{StaticResource Quiet}" ui:Glyph.Icon="widget" Content="小组件" Click="ShowWidget" Padding="6,8" ToolTip="打开小组件 · Ctrl+Shift+W" Margin="0,0,9,0"/>
-     <local:AppearancePicker x:Name="ToolbarAppearance" Width="112" Margin="0,0,13,0" SelectedValue="{Binding Appearance, Mode=TwoWay}" ToolTip="外观主题"/>
+     <Button Style="{StaticResource Quiet}" ui:Glyph.Icon="link" Content="配对设备" Click="GoConnect" Padding="5,6" ToolTip="选择配对方式 · Ctrl+N" AutomationProperties.AcceleratorKey="Ctrl+N"/>
+     <Button x:Name="WidgetButton" Style="{StaticResource Quiet}" ui:Glyph.Icon="widget" Content="小组件" AutomationProperties.Name="小组件" Click="ShowWidget" Padding="6,6" ToolTip="打开小组件 · Ctrl+Shift+W" Margin="2,0,6,0"/>
+     <local:AppearancePicker x:Name="ToolbarAppearance" Width="116" Margin="0,0,8,0" SelectedValue="{Binding Appearance, Mode=TwoWay}" ToolTip="外观主题"/>
      <Border Width="1" Height="22" Background="{DynamicResource Line}" Margin="0,0,6,0"/>
      <Button Style="{StaticResource Chrome}" ui:Glyph.Icon="minimize" Click="Minimize" AutomationProperties.Name="最小化" ToolTip="最小化"/>
      <Button x:Name="MaximizeButton" Style="{StaticResource Chrome}" ui:Glyph.Icon="maximize" Click="Maximize" AutomationProperties.Name="最大化" ToolTip="最大化"/>
@@ -67,8 +114,8 @@
    </Grid>
   </Border>
   <Grid Grid.Row="1">
-   <Grid.ColumnDefinitions><ColumnDefinition Width="178"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-   <Border Background="{DynamicResource Rail}" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,1,0" Padding="15,29,15,18">
+   <Grid.ColumnDefinitions><ColumnDefinition Width="168"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+   <Border Background="{DynamicResource Rail}" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,1,0" Padding="12,23,12,14">
     <DockPanel>
      <StackPanel DockPanel.Dock="Bottom">
       <Border Background="{DynamicResource Panel}" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="11" Padding="10">
@@ -81,36 +128,36 @@
       </Border>
      </StackPanel>
      <StackPanel>
-      <TextBlock Text="工作区" Style="{StaticResource Low}" FontSize="12" Margin="8,0,0,12"/>
-      <RadioButton x:Name="WorkNav" Style="{StaticResource Nav}" ui:Glyph.Icon="workspace" GroupName="Primary" Content="工作台" Tag="Workspace" Click="Navigate" IsChecked="True"/>
-      <RadioButton x:Name="ConnectNav" Style="{StaticResource Nav}" ui:Glyph.Icon="devices" GroupName="Primary" Content="设备" Tag="Connect" Click="Navigate"/>
-      <RadioButton x:Name="ClipNav" Style="{StaticResource Nav}" ui:Glyph.Icon="clipboard" GroupName="Primary" Content="剪贴板" Tag="Clipboard" Click="Navigate"/>
-      <RadioButton x:Name="UsageNav" Style="{StaticResource Nav}" ui:Glyph.Icon="chart" GroupName="Primary" Content="统计" Tag="Usage" Click="Navigate"/>
-      <RadioButton x:Name="SettingsNav" Style="{StaticResource Nav}" ui:Glyph.Icon="settings" GroupName="Primary" Content="设置" Tag="Settings" Click="Navigate"/>
+      <TextBlock Text="工作区" Style="{StaticResource Low}" FontSize="12" FontWeight="SemiBold" Margin="12,0,0,10"/>
+      <RadioButton x:Name="WorkNav" Style="{StaticResource Nav}" ui:Glyph.Icon="workspace" GroupName="Primary" Content="工作台" AutomationProperties.AcceleratorKey="Ctrl+1" ToolTip="工作台 · Ctrl+1" Tag="Workspace" Click="Navigate" IsChecked="True"/>
+      <RadioButton x:Name="ConnectNav" Style="{StaticResource Nav}" ui:Glyph.Icon="devices" GroupName="Primary" Content="设备" AutomationProperties.AcceleratorKey="Ctrl+2" ToolTip="设备 · Ctrl+2" Tag="Connect" Click="Navigate"/>
+      <RadioButton x:Name="ClipNav" Style="{StaticResource Nav}" ui:Glyph.Icon="clipboard" GroupName="Primary" Content="剪贴板" AutomationProperties.AcceleratorKey="Ctrl+3" ToolTip="剪贴板 · Ctrl+3" Tag="Clipboard" Click="Navigate"/>
+      <RadioButton x:Name="UsageNav" Style="{StaticResource Nav}" ui:Glyph.Icon="chart" GroupName="Primary" Content="统计" AutomationProperties.AcceleratorKey="Ctrl+4" ToolTip="统计 · Ctrl+4" Tag="Usage" Click="Navigate"/>
+      <RadioButton x:Name="SettingsNav" Style="{StaticResource Nav}" ui:Glyph.Icon="settings" GroupName="Primary" Content="设置" AutomationProperties.AcceleratorKey="Ctrl+5" ToolTip="设置 · Ctrl+5" Tag="Settings" Click="Navigate"/>
      </StackPanel>
     </DockPanel>
    </Border>
    <ScrollViewer x:Name="PageScroll" Grid.Column="1" Style="{StaticResource PageScroller}">
-    <StackPanel Margin="30,25,30,28" MaxWidth="1190">
-     <DockPanel Margin="0,0,0,21">
-      <Border x:Name="ConnectionBadge" DockPanel.Dock="Right" CornerRadius="20" Padding="11,6" VerticalAlignment="Center" Background="{DynamicResource Inset}" BorderBrush="{DynamicResource Line}" BorderThickness="1">
+    <StackPanel Margin="26,20,26,20" MaxWidth="1190">
+     <DockPanel Margin="0,0,0,15">
+      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Visibility="{Binding ElementName=WorkspacePage, Path=Visibility}">
+       <Button ui:Glyph.Icon="monitor" Content="远程访问" Click="OpenRemoteAccess" Margin="6,0,0,0" ToolTip="管理远程访问、信任与唤醒"/>
+       <Button Style="{StaticResource Primary}" ui:Glyph.Icon="plus" Content="新建设备组" Click="CreateWorkbenchGroup" Margin="8,0,0,0"/>
+      </StackPanel>
+      <Border x:Name="ConnectionBadge" DockPanel.Dock="Right" Margin="0,0,5,0" CornerRadius="20" Padding="11,6" VerticalAlignment="Center" Background="{DynamicResource Inset}" BorderBrush="{DynamicResource Line}" BorderThickness="1">
        <StackPanel Orientation="Horizontal">
         <Ellipse x:Name="ConnectionDot" Width="7" Height="7" Margin="0,0,7,0" VerticalAlignment="Center" Fill="{DynamicResource Soft}"/>
         <TextBlock x:Name="ConnectionStatus" Style="{StaticResource Low}" FontWeight="SemiBold"/>
        </StackPanel>
       </Border>
       <StackPanel Margin="0,0,12,0">
-       <TextBlock Text="{Binding PageTitle}" FontSize="32" FontWeight="SemiBold"/>
-       <TextBlock Text="{Binding PageDescription}" Style="{StaticResource Low}" Margin="0,5,0,0"/>
+       <TextBlock Text="{Binding PageTitle}" FontSize="28" AutomationProperties.HeadingLevel="Level1" FontWeight="SemiBold"/>
+       <TextBlock Text="{Binding PageDescription}" Style="{StaticResource Low}" TextWrapping="Wrap" Margin="0,3,0,0"/>
       </StackPanel>
      </DockPanel>
      <StackPanel x:Name="WorkspacePage">
-      <ContentControl x:Name="QuickAccessHost" Margin="0,0,0,13"/>
-      <DockPanel Margin="0,0,0,12">
-       <WrapPanel DockPanel.Dock="Right" HorizontalAlignment="Right">
-        <Button Style="{StaticResource Quiet}" ui:Glyph.Icon="monitor" Content="远程访问" Click="OpenRemoteAccess" Margin="5,0,0,0"/>
-        <Button Style="{StaticResource Primary}" ui:Glyph.Icon="plus" Content="新建设备组" Click="CreateWorkbenchGroup" Margin="7,0,0,0"/>
-       </WrapPanel>
+      <DockPanel Margin="0,0,0,11">
+       <ContentControl x:Name="QuickAccessHost"/>
        <WrapPanel>
         <RadioButton x:Name="GroupsTab" Style="{StaticResource Nav}" ui:Glyph.Icon="devices" GroupName="WorkspaceView"
          Content="设备组" Click="ShowWorkspaceGroups" IsChecked="True" Margin="0,0,5,0"/>
@@ -129,24 +176,30 @@
        </DockPanel>
       </Border>
       <StackPanel x:Name="WorkbenchGroups">
-       <Border x:Name="NoGroups" Style="{StaticResource Card}" Margin="0,0,0,12">
+       <Border x:Name="NoGroups" CornerRadius="16" Padding="21,16" Margin="0,0,0,14" Background="{DynamicResource ConnectBanner}">
         <DockPanel>
-         <Button DockPanel.Dock="Right" ui:Glyph.Icon="link" Content="配对设备" Click="GoConnect" VerticalAlignment="Center" Margin="12,0,0,0"/>
-         <StackPanel>
-          <TextBlock Text="还没有设备组" Style="{StaticResource Heading}"/>
-          <TextBlock Text="先配对一台设备，或新建一个组来整理共享文件。" Style="{StaticResource Low}" TextWrapping="Wrap" Margin="0,5,0,0"/>
+         <ContentControl Content="{StaticResource DeviceIllustration}" DockPanel.Dock="Right" Margin="8,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
+         <StackPanel VerticalAlignment="Center">
+          <TextBlock Text="还没有设备组" Foreground="White" FontSize="20" FontWeight="SemiBold"/>
+          <TextBlock Text="连接手机或电脑后，就能互传文件、共享剪贴板。" Foreground="#EEF5FF" FontSize="13" TextWrapping="Wrap" Margin="0,4,0,13"/>
+          <WrapPanel>
+           <Button Style="{StaticResource BannerAction}" Background="White" Foreground="#1743B4" ui:Glyph.Icon="qr" Content="创建配对" Click="CreatePair" ToolTip="创建在线邀请，供对方扫码或输入配对码"/>
+           <Button Style="{StaticResource BannerAction}" ui:Glyph.Icon="enter" Content="加入配对" Click="JoinPair" ToolTip="输入配对码或邀请链接"/>
+           <Button Style="{StaticResource BannerAction}" ui:Glyph.Icon="radar" Content="更多方式" Click="GoConnect" ToolTip="附近配对、离线配对"/>
+          </WrapPanel>
          </StackPanel>
         </DockPanel>
        </Border>
        <StackPanel x:Name="GroupCards"/>
-       <Border x:Name="LocalCard" Style="{StaticResource Card}">
+       <Border x:Name="LocalCard" Style="{StaticResource Card}" Padding="17,14">
         <StackPanel>
          <DockPanel>
           <WrapPanel DockPanel.Dock="Right" HorizontalAlignment="Right">
-           <Button Style="{StaticResource Quiet}" ui:Glyph.Icon="plus" Content="添加文件" Click="PickLocalFiles"/>
+           <Button ui:Glyph.Icon="plus" Content="添加文件" Click="PickLocalFiles" Background="{DynamicResource Tint}" Foreground="{DynamicResource Accent}" FontWeight="SemiBold"/>
            <Button Style="{StaticResource Quiet}" ui:Glyph.Icon="folder" Content="添加文件夹" Click="PickLocalFolder"/>
            <Button Style="{StaticResource Quiet}" ui:Glyph.Icon="external" Content="打开文件夹" Click="OpenLocalWorkspace"/>
           </WrapPanel>
+          <Border Style="{StaticResource IconTile}" Margin="0,0,9,0"><ui:Glyph Kind="folder"/></Border>
           <TextBlock Text="本机文件" Style="{StaticResource Heading}" VerticalAlignment="Center"/>
          </DockPanel>
          <ContentControl x:Name="LocalFilesHost" Margin="0,7,0,0"/>
@@ -161,7 +214,7 @@
   </Grid>
   <Border x:Name="Toast" Grid.Row="1" Background="{DynamicResource Tint}" BorderBrush="{DynamicResource Accent}" BorderThickness="1" CornerRadius="10"
    Padding="15,11" Margin="18" MaxWidth="510" HorizontalAlignment="Right" VerticalAlignment="Bottom" Visibility="Collapsed" IsHitTestVisible="False">
-   <TextBlock x:Name="ToastText" TextWrapping="Wrap" FontSize="13"/>
+   <TextBlock x:Name="ToastText" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap" FontSize="13"/>
   </Border>
  </Grid>
  <ContentControl x:Name="GuideHost" Visibility="Collapsed" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>

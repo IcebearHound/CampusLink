@@ -66,7 +66,7 @@ internal static partial class Program
 
                 async Task Add(string name)
                 {
-                    var pending=main.Dispatcher.InvokeAsync(()=>Press((ContentControl)main.FindName("QuickAccessHost"),"添加"));
+                    var pending=main.Dispatcher.InvokeAsync(()=>Press((ContentControl)main.FindName("QuickAccessHost"),profile.Settings.QuickAccess.Count==0 ? "添加快捷访问" : "添加"));
                     var visible=WaitWindow("添加快捷访问",limit.Token);
                     if (await Task.WhenAny(pending.Task,visible)==pending.Task) await pending;
                     var picker=await visible;
