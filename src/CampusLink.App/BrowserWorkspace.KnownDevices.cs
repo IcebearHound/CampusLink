@@ -187,12 +187,14 @@ internal sealed partial class BrowserWorkspace
     private void PauseSavedMember(RoomPeer peer)
     {
         if (!rooms.Contains(peer.Group) || peer.Pairing?.Mailbox is not { } mailbox) return;
-        int index=peer.Group.Pairings.FindIndex(p=>p.Mailbox==mailbox);
+        // A disconnect notification may run after the row became clickable. It
+        // belongs to the old link, not a newer pairing or a manual request.
+        int index=peer.Group.Pairings.FindIndex(p=>ReferenceEquals(p,peer.Pairing));
         if (index<0 || peer.Group.Pairings[index].Paused) return;
         peer.Pairing=peer.Group.Pairings[index]=peer.Group.Pairings[index] with { Paused=true };
         recoveries.Remove(mailbox);
         groupRetries.Remove(mailbox);
-        if (groupDials.TryGetValue(mailbox,out var pending)) pending.Stop.Cancel();
+        if (groupDials.GetValueOrDefault(mailbox) is { Offer.Automatic:true } pending) pending.Stop.Cancel();
         StoreGroups();
         Refresh();
     }

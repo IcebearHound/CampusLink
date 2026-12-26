@@ -345,7 +345,9 @@ internal static class KnownReconnectProbe
             // A saved fixture identity has no cloud listener. Use the loopback Worker for the actual relay.
             var store=Field<KnownDevicesStore>(browser,"known");
             var peerStore=new KnownDevicesStore(Path.Combine(root.FullName,"offline-peer"));
-            var peer=peerStore.Advertise("测试电脑");
+            // This case tests the relay's offline response, not Wake-on-LAN. The
+            // test machine's adapters must never become the synthetic peer's targets.
+            var peer=peerStore.Advertise("测试电脑") with { Networks=[] };
             store.Remember(peer);
             var relay=new KnownDeviceRelay(loopback,store.Secret);
             browser.GetType().GetField("knownRelay",BindingFlags.NonPublic|BindingFlags.Instance)!.SetValue(browser,relay);
@@ -370,9 +372,10 @@ internal static class KnownReconnectProbe
             receiver=relay.ListenAsync(_=>{},listening.Token);
             await relay.WaitAsync(token);
             Click(browser.PairingPanel,"连接 测试电脑");
-            await Until(()=>browser.Detail.StartsWith("对方未在线",StringComparison.Ordinal),token,"peer offline");
-            if (!notice.IsVisible || notice.Text!=browser.Detail || !notice.Text.Contains("对方电脑上开启系统代理",StringComparison.Ordinal))
-                throw new IOException("The offline peer was not distinguished from the local signal timeout.");
+            await Until(()=>!browser.Pairing,token,"peer offline");
+            if (!browser.Detail.StartsWith("对方未在线",StringComparison.Ordinal) || !notice.IsVisible ||
+                notice.Text!=browser.Detail || !notice.Text.Contains("对方电脑上开启系统代理",StringComparison.Ordinal))
+                throw new IOException("The offline peer was not distinguished from the local signal timeout: "+browser.Detail);
 
             var silent=new KnownDeviceRelay(loopback,peerStore.Secret);
             var delivered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -448,9 +451,21 @@ internal static class KnownReconnectProbe
             await CheckIncomingActions();
             if (scenario=="--device-request-flow")
             {
+                // Click as soon as the row is usable, even if the dispatcher still
+                // has an old link's close notification queued.
+                bool pressed=false;
+                void Retry()
+                {
+                    if (pressed || left.SessionBusy) return;
+                    pressed=true;
+                    a.ConnectionViewChanged-=Retry;
+                    Click(left.PairingPanel,"连接 测试电脑 B");
+                }
+                b.WindowState=WindowState.Minimized;
+                a.ConnectionViewChanged+=Retry;
                 left.Stop();
-                await Until(()=>!left.SessionBusy && !right.SessionBusy && Trust(a) is not null,token,"disconnect before a manual reconnect");
-                await CheckManualReconnectAndRemote(pairingGroup);
+                await Until(()=>pressed,token,"reconnect button available after disconnect");
+                await CheckManualReconnectAndRemote(pairingGroup,pressed:true);
                 return;
             }
             if (Trust(b)!.IsChecked==true) throw new IOException("Automatic reconnect was not opt-in.");
@@ -553,10 +568,13 @@ internal static class KnownReconnectProbe
             finally { b.Show(); }
         }
 
-        async Task CheckManualReconnectAndRemote(Guid pairingGroup)
+        async Task CheckManualReconnectAndRemote(Guid pairingGroup,bool pressed=false)
         {
-            b.WindowState=WindowState.Minimized;
-            Elements<Button>(left.PairingPanel).Single(btn=>(AutomationProperties.GetName(btn) ?? "").StartsWith("连接 ")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (!pressed)
+            {
+                b.WindowState=WindowState.Minimized;
+                Elements<Button>(left.PairingPanel).Single(btn=>(AutomationProperties.GetName(btn) ?? "").StartsWith("连接 ")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            }
             var manual=await Dialog(b,"允许连接",token);
             CheckRequest(b,manual);
             Click(manual,"允许连接");
