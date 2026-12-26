@@ -69,6 +69,8 @@ internal static class KnownSettingsProbe
                 !Find<TextBlock>(dialog).Any(t=>t.IsVisible && t.Text=="已配对 1 台  ·  已获取 1 台的唤醒资料"))
                 throw new IOException("Default settings must show automatic discovery without manual fields or connection actions.");
             await Capture(capture);
+            var admin=Find<CheckBox>(dialog).Single(box=>AutomationProperties.GetName(box)=="允许可信设备控制管理员应用");
+            if (admin.IsEnabled || admin.IsChecked==true) throw new IOException("A secondary profile can change the Windows input policy.");
             var shortcuts=Find<CheckBox>(dialog).Single(box=>AutomationProperties.GetName(box)=="转发系统快捷键");
             if (!shortcuts.IsVisible || shortcuts.IsChecked!=true)
                 throw new IOException("System shortcut forwarding must default on and be visible in remote settings.");

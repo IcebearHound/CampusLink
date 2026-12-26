@@ -99,6 +99,9 @@ internal sealed partial class RemoteDesktop : IDisposable
         public bool DesktopPaused;
         public bool StreamInputBlocked;
         public bool AdminInputAvailable;
+        public bool AutoInputStopped, SignedInputAvailable, PreferNormalInput;
+        public System.Security.Cryptography.ECDsa? InputSigner;
+        public Action<DesktopInput?>? SignInput;
         public StreamInputHelper? InputHelper;
         public Action? RefreshInputMenu;
         public string? VerifiedKey, AutomaticMailbox;
@@ -316,6 +319,7 @@ internal sealed partial class RemoteDesktop : IDisposable
                 if (s.Phase is not (Phase.Viewing or Phase.Hosting)) continue;
                 if (s.Parent is null && s.Phase==Phase.Hosting && s.Streaming)
                     UpdateStreamDesktopState(s);
+                if (s.Streaming && s.Phase==Phase.Viewing) s.SignInput?.Invoke(null);
                 int queued=s.Peer.Wire.BufferedBytes;
                 const int pauseAt=384*1024;
                 if (queued<pauseAt && !Send(s,DesktopMessage.Pulse)) return;
@@ -1133,6 +1137,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         }
         session=null;
         s.InputHelper?.Stop();
+        ClearInputSigner(s);
         s.TransferWidget?.Close();
         CloseAppPicker(s);
         foreach (var app in appWindows.Values)

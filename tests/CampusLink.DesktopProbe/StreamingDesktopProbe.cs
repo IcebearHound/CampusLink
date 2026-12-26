@@ -66,7 +66,11 @@ internal static class StreamingDesktopProbe
                 "An explicit clipboard opt-out must stay distinct from an unanswered grant.");
             grants.TrustStream(new("device","设备",Clipboard:true));
             Check(new DesktopTrustedDevices(root.FullName).StreamGrants.Single().Clipboard==true,"Streaming clipboard permission did not persist");
-            grants.RevokeStream("device");
+            using (var controller=new RemoteDesktop(main,_=>{},grants))
+            {
+                Check(!controller.CanAutoControl("device"),"An ordinary profile grant is not a protected administrator enrollment.");
+                await controller.RevokeStreamTrustAsync(grants.StreamGrants.Single());
+            }
             Check(grants.StreamGrants.Count==0 && grants.Find("device") is not null,"Revoking streaming also removed native trust");
 
             using var local=new BrowserRtc(true,useStun:false,desktopEnabled:true,desktopStreaming:true);
@@ -286,6 +290,8 @@ internal static class StreamingDesktopProbe
             }
             var desktopViewer=await NextViewer(null);
             await Read(DesktopMessage.StreamAdminInput,recovering);
+            await Read(DesktopMessage.StreamAdminInput,recovering);
+            Check(inbox.Current.AsSpan(DesktopProtocol.HeaderSize) is [1,2],"Desktop mouse must advertise signed input support.");
             var grant=Guid.NewGuid();
             DesktopProtocol.Send(wire,DesktopMessage.StreamAdminInput,recovering,[..grant.ToByteArray(),..new StreamSourceSize(1920,1080).Encode()]);
             await Barrier();
@@ -295,6 +301,39 @@ internal static class StreamingDesktopProbe
             await Read(DesktopMessage.StreamAdminInput,recovering);
             Check(RemoteDesktop.TryAdminInput(inbox.Current.AsSpan(DesktopProtocol.HeaderSize),grant,out var release) &&
                 release.Kind==DesktopInputKind.ReleaseAll,"Revoking the grant did not release held input on the right session.");
+            var automatic=Guid.NewGuid();
+            DesktopProtocol.Send(wire,DesktopMessage.StreamAdminInput,recovering,[..automatic.ToByteArray(),..new StreamSourceSize(1920,1080).Encode(),2]);
+            await Read(DesktopMessage.StreamAdminInput,recovering);
+            using (var identity=grants.OpenSigningKey())
+            using (var verifier=TrustedInputProtocol.OpenVerifier(Convert.ToBase64String(identity.ExportSubjectPublicKeyInfo())))
+            {
+                var pulse=inbox.Current[DesktopProtocol.HeaderSize..];
+                Check(TrustedInputProtocol.Verify(verifier,recovering,automatic,1,pulse,out var idle) && idle is null &&
+                      !TrustedInputProtocol.Verify(verifier,recovering,grant,1,pulse,out _) &&
+                      !TrustedInputProtocol.Verify(verifier,Guid.NewGuid(),automatic,1,pulse,out _) &&
+                      !TrustedInputProtocol.Verify(verifier,recovering,automatic,2,pulse,out _),
+                      "An automatic grant must bind the device, stream, challenge and packet order.");
+                var choice=Elements<DesktopHud>(desktopViewer).Single().Menu.Items.OfType<MenuItem>()
+                    .Single(item=>Equals(item.Header,"改用普通键鼠"));
+                choice.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                for (long sequence=2;;sequence++)
+                {
+                    await Read(DesktopMessage.StreamAdminInput,recovering);
+                    Check(TrustedInputProtocol.Verify(verifier,recovering,automatic,sequence,
+                        inbox.Current[DesktopProtocol.HeaderSize..],out var input),"Signed input order changed.");
+                    if (input?.Kind==DesktopInputKind.ReleaseAll) break;
+                }
+                await Read(DesktopMessage.StreamAdminInput,recovering);
+                Check(inbox.Current.AsSpan(DesktopProtocol.HeaderSize) is [0] && Equals(choice.Header,"恢复管理员控制"),
+                    "Choosing normal mouse must withdraw the elevated input capability.");
+                DesktopProtocol.Send(wire,DesktopMessage.StreamAdminInput,recovering);
+                await Barrier();
+                Check(sessionType.GetField("InputSigner")!.GetValue(active)==null,"Revocation retained a signing key.");
+                choice.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                await Read(DesktopMessage.StreamAdminInput,recovering);
+                await Read(DesktopMessage.StreamAdminInput,recovering);
+                Check(inbox.Current.AsSpan(DesktopProtocol.HeaderSize) is [1,2],"The controller could not return to trusted mouse mode.");
+            }
             // Replay a busy but still connected desktop past both the loss and dwell
             // thresholds. ABR can react, but a quality change must not close the window.
             while (!Elements<TextBlock>(desktopViewer).Any(text=>text.Text.StartsWith("串流不稳")))
@@ -439,6 +478,35 @@ internal static class StreamingDesktopProbe
 
     private static async Task CheckAdminInputAsync(string? preview,CancellationToken token)
     {
+        // Inspect a definition only; never register a task or ask for UAC in CI.
+        var definition=TrustedInputSetup.Definition();
+        Check((int)definition.Triggers.Count==0 && (int)definition.Actions.Count==1 &&
+            (int)definition.Principal.LogonType==3 && (int)definition.Principal.RunLevel==1 &&
+            (string)definition.Actions[1].Path==Path.Combine(TrustedInputProtocol.Folder,TrustedInputProtocol.Executable) &&
+            string.IsNullOrEmpty((string?)definition.Actions[1].Arguments),"The worker must be a fixed interactive on-demand action.");
+        using (var worker=typeof(TrustedInputSetup).Assembly.GetManifestResourceStream(TrustedInputProtocol.Executable))
+            Check(worker is {Length:>0},"The trusted input worker is missing from the desktop package.");
+        using (var signer=System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256))
+        using (var stranger=System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256))
+        using (var verifier=TrustedInputProtocol.OpenVerifier(Convert.ToBase64String(signer.ExportSubjectPublicKeyInfo())))
+        {
+            var id=Guid.NewGuid();
+            var nonce=Guid.NewGuid();
+            var click=new DesktopInput(DesktopInputKind.MouseDown,200,500,1);
+            var message=TrustedInputProtocol.Sign(signer,id,nonce,1,click);
+            using var resource=typeof(TrustedInputSetup).Assembly.GetManifestResourceStream(TrustedInputProtocol.Executable)!;
+            using var binary=new MemoryStream();
+            resource.CopyTo(binary);
+            var embedded=Assembly.Load(binary.ToArray()).GetType("CampusLink.App.TrustedInputProtocol")!;
+            var verify=embedded.GetMethod("Verify",BindingFlags.Static|BindingFlags.NonPublic)!;
+            Check(verify.Invoke(null,[verifier,id,nonce,1L,message,null]) is true,"Packaged verifier rejected a valid click.");
+            Check(TrustedInputProtocol.Verify(verifier,id,nonce,1,message,out var accepted) && accepted==click &&
+                !TrustedInputProtocol.Verify(verifier,id,nonce,1,TrustedInputProtocol.Sign(stranger,id,nonce,1,click),out _),
+                "Only the enrolled device may send administrator input.");
+            message[25]^=1;
+            Check(verify.Invoke(null,[verifier,id,nonce,1L,message,null]) is false,"Packaged verifier accepted modified data.");
+            Check(!TrustedInputProtocol.Verify(verifier,id,nonce,1,message,out _),"Modified pointer data passed verification.");
+        }
         var source=new StreamSourceSize(1920,1080);
         Check(MoonlightViewer.MapInput(source,new(800,600),new(400,300),false,out var x,out var y) && x==32768 && y==32768 &&
             !MoonlightViewer.MapInput(source,new(800,600),new(20,20),false,out _,out _) &&

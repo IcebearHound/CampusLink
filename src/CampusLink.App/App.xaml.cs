@@ -23,6 +23,12 @@ public partial class App : Application
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        if (e.Args.FirstOrDefault()==TrustedInputSetup.Switch)
+        {
+            Shutdown(e.Args is [_,var account,"enable" or "disable"]
+                ? TrustedInputSetup.Configure(account,e.Args[2]=="enable") : 1);
+            return;
+        }
         if (e.Args.FirstOrDefault()==StreamInputHelper.Switch)
         {
             if (e.Args is [_,var pipe,var parent] && Guid.TryParseExact(pipe,"N",out var channel) &&

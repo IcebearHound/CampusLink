@@ -20,17 +20,56 @@ internal sealed class StreamInputHelper
     private readonly Channel<byte[]> queue=Channel.CreateBounded<byte[]>(64);
     private readonly CancellationTokenSource stop=new();
     internal Guid Grant { get; private set; }
+    internal bool Automatic { get; private set; }
+    internal bool Stopped=>stop.IsCancellationRequested;
+    internal readonly TaskCompletionSource Finished=new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal bool Active=>Grant!=Guid.Empty && !stop.IsCancellationRequested;
     internal void Stop() => stop.Cancel();
 
     internal void Post(DesktopInput? input)
     {
-        if (!Active) return;
+        if (!Active || Automatic) return;
         byte[] frame=input?.Encode() ?? [Heartbeat,0,0,0,0,0,0,0,0];
         if (!queue.Writer.TryWrite(frame)) Stop(); // Never queue unbounded input or lose a key-up.
     }
 
-    internal static NamedPipeServerStream CreatePipe(Guid channel)
+    internal void PostSigned(ReadOnlySpan<byte> packet)
+    {
+        if (Active && Automatic && packet.Length==TrustedInputProtocol.PacketSize && new Guid(packet[..16])==Grant &&
+            !queue.Writer.TryWrite(packet.ToArray())) Stop();
+    }
+
+    internal async Task ConnectTrustedAsync(string key,Guid session,Action ready,CancellationToken token)
+    {
+        Automatic=true;
+        using var life=CancellationTokenSource.CreateLinkedTokenSource(token,stop.Token);
+        using var pipe=await TrustedInputSetup.ConnectAsync(life.Token);
+        byte[] request=[0,..Convert.FromBase64String(key),..session.ToByteArray()];
+        await pipe.WriteAsync(request,life.Token);
+        using var startup=CancellationTokenSource.CreateLinkedTokenSource(life.Token);
+        startup.CancelAfter(TimeSpan.FromSeconds(5));
+        byte[] challenge=new byte[16];
+        await pipe.ReadExactlyAsync(challenge,startup.Token);
+        life.Token.ThrowIfCancellationRequested();
+        Grant=new Guid(challenge);
+        if (Grant==Guid.Empty) throw new IOException();
+        ready();
+        // A dead broker must return the viewer to normal input even if no
+        // other input arrives. Neither side depends on the other to time out.
+        try
+        {
+            var closed=pipe.ReadAsync(new byte[1],life.Token).AsTask();
+            var pumping=PumpAsync(pipe,life.Token);
+            var finished=await Task.WhenAny(pumping,closed);
+            life.Cancel();
+            await finished;
+        }
+        finally { if (pipe.IsConnected) pipe.Disconnect(); }
+    }
+
+    internal static NamedPipeServerStream CreatePipe(Guid channel)=>CreatePipe(Prefix+channel.ToString("N"));
+
+    internal static NamedPipeServerStream CreatePipe(string name)
     {
         // CurrentUserOnly also checks elevation on Windows. Bind the ACL to
         // this account instead, then verify both endpoint process IDs.
@@ -38,7 +77,7 @@ internal sealed class StreamInputHelper
         var security=new PipeSecurity();
         security.SetOwner(identity.User!);
         security.AddAccessRule(new PipeAccessRule(identity.User!,PipeAccessRights.FullControl,AccessControlType.Allow));
-        return NamedPipeServerStreamAcl.Create(Prefix+channel.ToString("N"),PipeDirection.InOut,1,
+        return NamedPipeServerStreamAcl.Create(name,PipeDirection.InOut,1,
             PipeTransmissionMode.Byte,PipeOptions.Asynchronous|PipeOptions.FirstPipeInstance,0,0,security);
     }
 

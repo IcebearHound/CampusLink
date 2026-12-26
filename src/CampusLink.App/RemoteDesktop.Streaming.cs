@@ -89,9 +89,19 @@ internal sealed partial class RemoteDesktop
         var remember=new CheckBox {Content="信任此设备：免确认远程桌面和查看主屏应用",Margin=new(0,8,0,0),
             IsEnabled=Trusted is not null,Visibility=grant is null ? Visibility.Visible : Visibility.Collapsed };
         panel.Children.Add(remember);
+        bool offerAdmin=grant is null && WorkspaceOwner.LocalProfilePath==Profile.DefaultRoot && TrustedInputSetup.Enabled;
+        var admin=new CheckBox { Content="同时允许控制管理员应用（首次信任需本机确认）",
+            Margin=new(20,6,0,0),IsChecked=true,Visibility=Visibility.Collapsed };
+        if (offerAdmin)
+        {
+            remember.Checked+=(_,_)=>admin.Visibility=Visibility.Visible;
+            remember.Unchecked+=(_,_)=>admin.Visibility=Visibility.Collapsed;
+            panel.Children.Add(admin);
+        }
         var actions=Buttons(panel);
         ActionButton(actions,"拒绝",()=>End(s,decline:true));
-        ActionButton(actions,"允许控制",()=>_ = StartStreamHost(s,grant is not null || remember.IsChecked==true,clipboard.IsChecked==true),primary:true);
+        ActionButton(actions,"允许控制",()=>_ = StartStreamHost(s,grant is not null || remember.IsChecked==true,
+            clipboard.IsChecked==true,offerAdmin && remember.IsChecked==true && admin.IsChecked==true),primary:true);
         panel.Children.Add(new StreamFirewallPanel(WorkspaceOwner.LocalProfilePath,hideWhenReady:true));
         prompt.Closed+=(_,_)=> { if (session==s && s.Window==prompt) End(s,decline:true,close:false); };
         requests.Show(prompt);
@@ -99,7 +109,7 @@ internal sealed partial class RemoteDesktop
 
     private static bool CanShareStreamingClipboard(Peer peer) => peer.Wire.SupportsStreamingClipboard && peer.Clipboard is not null;
 
-    private async Task StartStreamHost(Session s,bool remember,bool clipboard)
+    private async Task StartStreamHost(Session s,bool remember,bool clipboard,bool trustAdmin=false)
     {
         if (session!=s || s.LaunchingStream || WorkspaceOwner is not { } workspace || s.VerifiedKey is not { } key) return;
         if (!DesktopInputTarget.IsInteractiveDesktop() || !DesktopInputTarget.CanControl)
@@ -124,7 +134,12 @@ internal sealed partial class RemoteDesktop
             int count=host.InitialClientCount;
             if (count>1) throw new IOException("此设备的串流配置有多个客户端，请改用备用远程桌面。");
             if (remember)
-                try { Trusted?.TrustStream(new(key,s.Peer.Name,supportsClipboard ? clipboard : null)); }
+                try
+                {
+                    var saved=new StreamGrant(key,s.Peer.Name,supportsClipboard ? clipboard : null);
+                    Trusted?.TrustStream(saved);
+                    if (trustAdmin) _=TrustInputForNewDeviceAsync(saved);
+                }
                 catch (IOException ex) { notify(ex.Message); }
             s.AwaitingPin=count==0;
             s.Phase=Phase.Hosting;
@@ -474,7 +489,7 @@ internal sealed partial class RemoteDesktop
                     {
                         gameMouse=!gameMouse;
                         s.StreamViewer?.SetNativeMouseMode(gameMouse);
-                        if (s.StreamViewer is not null) TrySend(s.Peer,s.Id,DesktopMessage.StreamAdminInput,[(byte)(gameMouse ? 0 : 1)]);
+                        if (s.StreamViewer is not null) AdvertiseInput(s,!gameMouse);
                     }
                     if (poor is { } state)
                     {
@@ -520,8 +535,9 @@ internal sealed partial class RemoteDesktop
                 initialGameMouse:gameMouse,shortcut:s.Peer.Shortcut);
             if (session!=s) { viewer.Dismiss(); return; }
             s.StreamViewer=viewer;
-            viewer.Closed+=(_,_)=> { if (session==s) TrySend(s.Peer,s.Id,DesktopMessage.StreamAdminInput,[0]); };
-            if (!gameMouse) TrySend(s.Peer,s.Id,DesktopMessage.StreamAdminInput,[1]);
+            if (s.PreferNormalInput) ShowInputChoice(s,viewer);
+            viewer.Closed+=(_,_)=> { if (session==s) AdvertiseInput(s,false); };
+            if (!gameMouse) AdvertiseInput(s,true);
             viewer.SetDesktopState(s.DesktopPaused,s.StreamInputBlocked);
             viewer.SetStreamHealth(streamPoor);
             viewer.SetPerformance(BeginMetrics(s).LiveStream);
@@ -607,11 +623,17 @@ internal sealed partial class RemoteDesktop
             Trusted.TrustStream(grant with { Clipboard=enabled });
     }
 
-    internal void RevokeStreamTrust(string key)
+    internal async Task RevokeStreamTrustAsync(StreamGrant grant)
     {
-        Trusted?.RevokeStream(key);
-        if (session is { VerifiedKey:var active } s && active==key && (s.Streaming || s.AppUsesStreamGrant))
-            End(s,"已撤销远程桌面信任，并结束共享。");
+        // Never let a broken or busy Windows task prevent local revocation.
+        var active=session;
+        bool matching=active?.VerifiedKey==grant.Key && (active.Streaming || active.AppUsesStreamGrant);
+        var stopped=matching && active!.InputHelper is { Automatic:true } worker ? worker.Finished.Task : Task.CompletedTask;
+        if (matching) End(active!,"已结束共享。");
+        Trusted?.RevokeStream(grant.Key);
+        if (WorkspaceOwner?.LocalProfilePath!=Profile.DefaultRoot || !TrustedInputSetup.Allows(grant.Key)) return;
+        await stopped.WaitAsync(TimeSpan.FromSeconds(6));
+        await UpdateInputPolicyAsync(grant,false);
     }
 
     private static bool StreamFailure(Exception ex) => ex is IOException or InvalidDataException or

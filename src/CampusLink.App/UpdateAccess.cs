@@ -103,17 +103,22 @@ internal static class UpdateAccess
         ReceivePaths.CheckChain(ws.Root);
         if (!Directory.Exists(ws.Root))
         {
-            var security = new DirectorySecurity();
-            security.SetOwner(Admins);
-            security.SetAccessRuleProtection(true, false);
-            foreach (var sid in new[] { Admins, System, Users })
-                security.AddAccessRule(new FileSystemAccessRule(sid, sid == Users ? FileSystemRights.ReadAndExecute : FileSystemRights.FullControl,
-                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
-            new DirectoryInfo(ws.Root).Create(security);
+            CreateProtectedDirectory(ws.Root,Users);
             ws.EnsureOwned(create: true, initializedRoot: true);
         }
         TrustedTree(ws.Root);
         ws.EnsureOwned();
+    }
+
+    internal static void CreateProtectedDirectory(string path,SecurityIdentifier reader)
+    {
+        var security = new DirectorySecurity();
+        security.SetOwner(Admins);
+        security.SetAccessRuleProtection(true, false);
+        foreach (var sid in new[] { Admins, System, reader })
+            security.AddAccessRule(new FileSystemAccessRule(sid, sid == reader ? FileSystemRights.ReadAndExecute : FileSystemRights.FullControl,
+                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+        new DirectoryInfo(path).Create(security);
     }
 
     private static void Trusted(FileSystemSecurity security, FileSystemRights checkedRights)

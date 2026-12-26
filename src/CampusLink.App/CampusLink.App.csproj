@@ -16,6 +16,10 @@
     <InternalsVisibleTo Include="CampusLink.DesktopProbe" />
     <PackageReference Include="Vortice.MediaFoundation" Version="3.8.3" />
     <ProjectReference Include="../CampusLink.Core/CampusLink.Core.csproj" />
+    <ProjectReference Include="../CampusLink.Input/CampusLink.Input.csproj" ReferenceOutputAssembly="false"
+                      SkipGetTargetFrameworkProperties="true" Private="false" GlobalPropertiesToRemove="RuntimeIdentifier;SelfContained;PublishDir" />
+    <EmbeddedResource Include="../CampusLink.Input/bin/$(Configuration)/net462/CampusLink.Input.exe" LogicalName="CampusLink.Input.exe" />
+    <Compile Include="../CampusLink.Input/TrustedInputProtocol.cs" Link="TrustedInputProtocol.cs" />
     <PackageReference Include="QRCoder" Version="1.9.0" />
     <PackageReference Include="Vortice.Direct3D11" Version="3.8.3" />
     <Resource Include="Assets/CampusLink.ico" />

@@ -10,39 +10,6 @@ public enum DesktopPixels : byte { Jpeg, LosslessBgr32, H264, Av1, Hevc, Scroll 
 [Flags]
 public enum DesktopVideoFormats : byte { None=0,H264=1,Av1=2,Hevc=4,All=H264|Av1|Hevc }
 
-public enum DesktopInputKind : byte { Move, MouseDown, MouseUp, Wheel, KeyDown, KeyUp, ReleaseAll }
-
-public readonly record struct DesktopInput(DesktopInputKind Kind, ushort X = 0, ushort Y = 0, int Detail = 0)
-{
-    public byte[] Encode()
-    {
-        var bytes = new byte[9];
-        bytes[0] = (byte)Kind;
-        BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(1), X);
-        BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(3), Y);
-        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(5), Detail);
-        return bytes;
-    }
-
-    public static bool TryRead(ReadOnlySpan<byte> bytes, out DesktopInput input)
-    {
-        input = default;
-        if (bytes.Length != 9) return false;
-        var kind = (DesktopInputKind)bytes[0];
-        int detail = BinaryPrimitives.ReadInt32LittleEndian(bytes[5..]);
-        if (!(kind switch
-        {
-            DesktopInputKind.Move or DesktopInputKind.ReleaseAll => detail == 0,
-            DesktopInputKind.MouseDown or DesktopInputKind.MouseUp => detail is >= 1 and <= 5,
-            DesktopInputKind.Wheel => detail is >= -1200 and <= 1200 and not 0,
-            DesktopInputKind.KeyDown or DesktopInputKind.KeyUp => detail is > 0 and <= 254,
-            _ => false
-        })) return false;
-        input = new(kind, BinaryPrimitives.ReadUInt16LittleEndian(bytes[1..]), BinaryPrimitives.ReadUInt16LittleEndian(bytes[3..]), detail);
-        return true;
-    }
-}
-
 public static class DesktopProtocol
 {
     public const int HeaderSize = 17, MaxWidth = 2560, MaxHeight = 1600, MaxImage = 1536 * 1024;

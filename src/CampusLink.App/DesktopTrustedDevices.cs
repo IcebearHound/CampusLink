@@ -40,10 +40,16 @@ internal sealed class DesktopTrustedDevices(string root)
     internal byte[]? Proof(DesktopTransport wire,Guid request,bool streaming=false,bool app=false)
     {
         if (!wire.SupportsTrust || app && !wire.SupportsRemoteAppTrust) return null;
-        var stored=Ensure();
-        using var key=ECDsa.Create();
-        key.ImportPkcs8PrivateKey(stored.Key,out _);
+        using var key=OpenSigningKey();
         return wire.CreateTrustProof(request,key,streaming,app);
+    }
+
+    internal ECDsa OpenSigningKey()
+    {
+        var stored=Ensure();
+        var key=ECDsa.Create();
+        try { key.ImportPkcs8PrivateKey(stored.Key,out _); return key; }
+        catch { key.Dispose(); throw; }
     }
 
     internal DesktopGrant? Find(string? key) => key is null ? null : Grants.FirstOrDefault(g=>g.Key==key);

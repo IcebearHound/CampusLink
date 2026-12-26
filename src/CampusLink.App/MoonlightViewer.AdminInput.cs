@@ -19,6 +19,22 @@ internal sealed partial class MoonlightViewer
         Child=new TextBlock { Text="管理员控制已开启 · 点击画面操作",Foreground=Brushes.White,TextWrapping=TextWrapping.Wrap }
     };
     private Action<DesktopInput>? sendAdmin;
+    private MenuItem? inputChoice;
+    private Action? switchInput;
+
+    internal void ShowInputChoice(Action? change,bool normal)
+    {
+        switchInput=change;
+        if (inputChoice is null)
+        {
+            if (change is null) return;
+            inputChoice=hud.Action("改用普通键鼠","keyboard",()=>switchInput?.Invoke());
+            hud.Menu.Items.Remove(inputChoice);
+            hud.Menu.Items.Insert(hud.Menu.Items.IndexOf(gameMouse),inputChoice);
+        }
+        inputChoice.Header=normal ? "恢复管理员控制" : "改用普通键鼠";
+        inputChoice.Visibility=change is null ? Visibility.Collapsed : Visibility.Visible;
+    }
     private StreamSourceSize source;
     private DesktopKeyboardCapture? adminKeys;
     private readonly HashSet<int> buttons=[];
