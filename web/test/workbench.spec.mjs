@@ -1,0 +1,127 @@
+import { expect, test } from "@playwright/test";
+
+const file = (name,size) => ({name,mimeType:"text/plain",buffer:Buffer.alloc(size,65)});
+
+test("phone shortcuts keep pairing and import within reach, including a short viewport",async ({browser,baseURL},info)=>{
+  const page = await browser.newPage({baseURL,isMobile:true,hasTouch:true,viewport:{width:390,height:664},deviceScaleFactor:1});
+  try {
+    await page.goto("./");
+    const nav = page.getByRole("navigation",{name:"工作台导航"});
+    await expect(nav.getByText("配对")).toHaveAttribute("aria-current","true");
+    await expect(page.locator("#scan-open")).toBeInViewport();
+    const aboveNav = async () => {
+      const [button,bar] = await Promise.all([page.locator("#choose-folder").boundingBox(),nav.boundingBox()]);
+      return button.y + button.height <= bar.y;
+    };
+    await expect.poll(aboveNav).toBe(true);
+    await page.screenshot({path:info.outputPath("first-screen.png")});
+    await page.setViewportSize({width:320,height:568});
+    await expect.poll(aboveNav).toBe(true);
+    await page.screenshot({path:info.outputPath("compact.png")});
+    for (const [label,id] of [["文件","workspace"],["剪贴板","clipboard-tool"],["传输记录","activity-title"],["配对","devices"]]) {
+      const link = nav.getByRole("link",{name:label});
+      await link.click();
+      await expect(link).toHaveAttribute("aria-current","true");
+      await expect(page.locator("#" + id)).toBeInViewport();
+    }
+    await page.locator("#name").fill("  设计组的手机  ");
+    await page.locator("#name").blur();
+    await page.reload();
+    await expect(page.locator("#name")).toHaveValue("设计组的手机");
+    await page.locator("#files").setInputFiles([file("长文件名".repeat(30)+".txt",100),file("a.txt",40)]);
+    await expect(page.locator("#workspace-count")).toHaveText("2 项");
+    for (const width of [320,375,768,820,821,980,1180,1440]) {
+      await page.setViewportSize({width,height:810});
+      expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBe(width);
+      expect(await page.locator("#workspace").evaluate(el=>el.scrollWidth <= el.clientWidth)).toBe(true);
+    }
+  } finally { await page.close(); }
+});
+
+test("search and sort files; select across pages without removing hidden matches",async ({page},info)=>{
+  await page.goto("./");
+  const files = Array.from({length:63},(_,i)=>file("示例" + (i+1) + ".TXT", i+1));
+  await page.locator("#files").setInputFiles([...files,file("保留.csv",150)]);
+  const rows = page.locator("#workspace-files li");
+  await expect(page.locator("#workspace-count")).toHaveText("64 项");
+  await expect(rows).toHaveCount(60);
+  await expect(page.locator("#workspace-total")).toContainText("64 个文件");
+  await page.locator("#dismiss-import").click();
+  await expect(page.locator("#workspace-import")).toBeHidden();
+  const search = page.getByRole("searchbox",{name:"搜索当前目录"});
+  await search.fill(".txt");
+  await expect(rows.first()).toContainText("示例1.TXT");
+  await expect(rows.nth(1)).toContainText("示例2.TXT");
+  await page.locator("#file-sort").selectOption("largest");
+  await expect(rows.first()).toContainText("示例63.TXT");
+  await page.locator("#file-select").click();
+  await page.locator("#select-all-files").check();
+  await expect(page.locator("#selection-count")).toContainText("已选 63 个");
+  await page.locator("#workspace-more").click();
+  await expect(rows).toHaveCount(63);
+  await expect(rows.last().getByRole("checkbox")).toBeChecked();
+  await rows.last().getByRole("checkbox").uncheck();
+  await expect(page.locator("#select-all-files")).toHaveJSProperty("indeterminate",true);
+  await search.fill("查不到");
+  await expect(page.locator("#selection-count")).toContainText("已选 0 个");
+  await expect(page.locator("#remove-selected")).toBeDisabled();
+  await expect(page.locator("#file-empty")).toBeVisible();
+  await page.locator("#clear-search").click();
+  await expect(search).toBeFocused();
+  await search.fill(".txt");
+  await page.locator("#select-all-files").check();
+  await page.locator("#remove-selected").click();
+  await expect(page.locator("#confirm-title")).toContainText("63 个文件");
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#remove-selected")).toBeFocused();
+  await page.locator("#remove-selected").click();
+  await page.locator("#confirm-action").click();
+  await expect(page.locator("#notice")).toContainText("已移除 63 个文件");
+  await page.reload();
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText("保留.csv");
+  await page.screenshot({path:info.outputPath("retained.png")});
+});
+
+test("a stale tab cannot remove a new file under a reused name or part of a batch",async ({page,context})=>{
+  await page.goto("./");
+  await page.locator("#files").setInputFiles([file("原件.txt",5),file("未修改.txt",4)]);
+  await expect(page.locator("#workspace-count")).toHaveText("2 项");
+  const other = await context.newPage();
+  try {
+    await other.goto(page.url());
+    await other.getByRole("button",{name:"移除 原件.txt"}).click();
+    await other.locator("#confirm-action").click();
+    await expect(other.locator("#workspace-count")).toHaveText("1 项");
+    await other.locator("#files").setInputFiles(file("原件.txt",7));
+    await expect(other.locator("#workspace-count")).toHaveText("2 项");
+    await page.locator("#file-select").click();
+    await page.locator("#select-all-files").check();
+    await page.locator("#remove-selected").click();
+    await page.locator("#confirm-action").click();
+    await expect(page.locator("#notice")).toContainText("工作区已更改");
+    await page.reload();
+    await expect(page.locator("#workspace-count")).toHaveText("2 项");
+    await expect(page.locator("#workspace-files")).toContainText("7 B");
+  } finally { await other.close(); }
+});
+
+test("a missing local payload does not block the other downloads",async ({page})=>{
+  await page.goto("./");
+  await page.locator("#files").setInputFiles([file("A.txt",3),file("B.txt",5)]);
+  await expect(page.locator("#workspace-count")).toHaveText("2 项");
+  await page.evaluate(async ()=>{
+    const root = await navigator.storage.getDirectory();
+    const folder = await root.getDirectoryHandle("campuslink-shared-files");
+    for await (const [name,file] of folder.entries()) if ((await file.getFile()).size===3) await folder.removeEntry(name);
+  });
+  await page.reload();
+  const rows = page.locator("#workspace-files li");
+  await expect(rows.first()).toContainText("已丢失");
+  await expect(rows.first().getByRole("link")).toHaveCount(0);
+  await expect(rows.last().getByRole("link",{name:"保存文件"})).toBeVisible();
+  await rows.first().getByRole("button",{name:"移除 A.txt"}).click();
+  await page.locator("#confirm-action").click();
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText("B.txt");
+});

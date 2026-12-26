@@ -19,9 +19,14 @@
   <!-- Shared icons -->
   <header class="site-header">
     <div class="wrap header-inner">
-      <a class="brand" href="./"><img src="./campuslink.svg" alt="" width="40" height="40"><span>CampusLink<small>传输工作台</small></span></a>
-      <nav aria-label="工作台导航">
-        <a class="nav-history" href="#activity-title"><svg class="icon" aria-hidden="true"><use href="#i-history"/></svg>传输记录</a>
+      <a class="brand" href="#devices"><img src="./campuslink.svg" alt="" width="38" height="38">CampusLink<small>传输工作台</small></a>
+      <nav class="shortcuts" aria-label="工作台导航">
+        <a href="#devices" class="mobile-link"><svg class="icon" aria-hidden="true"><use href="#i-devices"/></svg>配对</a>
+        <a href="#workspace" class="mobile-link"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>文件</a>
+        <a href="#clipboard-tool"><svg class="icon" aria-hidden="true"><use href="#i-clipboard"/></svg>剪贴板</a>
+        <a href="#activity-title" class="nav-history"><svg class="icon" aria-hidden="true"><use href="#i-history"/></svg>传输记录<span id="activity-badge" hidden></span></a>
+      </nav>
+      <div class="utilities">
         <a class="nav-download" href="#desktop-app"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg><span>下载与安装</span></a>
         <div class="theme-control">
           <svg class="icon theme-icon" aria-hidden="true"><use href="#i-monitor"/></svg>
@@ -33,148 +38,271 @@
           <svg class="icon theme-chevron" aria-hidden="true"><use href="#i-chevron"/></svg>
         </div>
         <noscript><style>.theme-control { display: none; }</style></noscript>
-      </nav>
+      </div>
     </div>
   </header>
   <main class="wrap">
-    <div class="stage">
-      <section class="intro" aria-labelledby="title">
-        <div class="intro-copy">
-          <span class="intro-label"><svg class="icon" aria-hidden="true"><use href="#i-transfer"/></svg>跨设备直传</span>
-          <h1 id="title">配对一下，<br>直接传<span>。</span></h1>
-          <p>在网页和 Windows App 之间互传文件、文件夹和剪贴板。</p>
-        </div>
-        <div class="route" aria-hidden="true">
-          <div class="route-device"><svg class="icon"><use href="#i-monitor"/></svg><span>这台设备</span></div>
-          <div class="route-line"></div>
-          <span class="route-link"><svg class="icon"><use href="#i-transfer"/></svg></span>
-          <div class="route-line"></div>
-          <div class="route-device"><svg class="icon"><use href="#i-phone"/></svg><span>另一台设备</span></div>
-        </div>
-      </section>
-
-      <section class="card connect" aria-labelledby="connect-title">
-        <div class="card-title connect-title"><h2 id="connect-title">配对设备</h2><span id="connection" class="status" role="status">未连接</span></div>
-        <div id="pair-form">
-          <div class="pair-options">
-            <button type="button" class="pair-option featured" id="create"><span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-qr"/></svg></span><span class="option-copy"><strong>创建配对</strong><small id="create-detail">与一台设备直连 · 分享配对码或链接</small></span><svg class="icon option-arrow" aria-hidden="true"><use href="#i-arrow"/></svg></button>
-            <button type="button" class="pair-option" id="scan-open" hidden aria-haspopup="dialog"><span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-scan"/></svg></span><span class="option-copy"><strong>扫码加入</strong><small>用手机扫描对方的配对二维码</small></span><svg class="icon option-arrow" aria-hidden="true"><use href="#i-arrow"/></svg></button>
-            <button type="button" class="pair-option" id="join-open"><span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-enter"/></svg></span><span class="option-copy"><strong>加入配对</strong><small>输入对方的配对码，或粘贴链接</small></span><svg class="icon option-arrow" aria-hidden="true"><use href="#i-arrow"/></svg></button>
-            <button type="button" class="pair-option" id="manual-open"><span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg></span><span class="option-copy"><strong>离线配对</strong><small>无配对服务，直接交换邀请链接</small></span><svg class="icon option-arrow" aria-hidden="true"><use href="#i-arrow"/></svg></button>
+    <div class="desk" id="devices">
+      <div class="stack">
+        <section class="card connect" aria-labelledby="connect-title">
+          <div class="connect-banner">
+            <div>
+              <h1 id="connect-title">跨设备直接传</h1>
+              <span id="connection" class="status" role="status">未连接</span>
+            </div>
+            <svg class="device-art" viewBox="0 0 186 118" fill="none" aria-hidden="true">
+              <defs>
+                <linearGradient id="glass" x1="0" y1="0" x2=".85" y2="1">
+                  <stop stop-color="#ffffff"/><stop offset="1" stop-color="#b9d7ff"/>
+                </linearGradient>
+                <linearGradient id="screen" x1="0" y1="0" x2="1" y2="1">
+                  <stop stop-color="#779fff"/><stop offset="1" stop-color="#2957db"/>
+                </linearGradient>
+              </defs>
+              <ellipse cx="94" cy="96" rx="76" ry="8" fill="#102493" opacity=".22"/>
+              <path d="M48 44C38 1 151-2 150 44" stroke="#beedff" stroke-width="1.6" stroke-linecap="round" stroke-dasharray="3 5"/>
+              <g transform="translate(9 32)">
+                <rect x="8" y="2" width="103" height="63" rx="7" fill="#1f419e"/>
+                <rect x="8" y="0" width="103" height="62" rx="7" fill="url(#glass)" stroke="#fff" stroke-width="1.5"/>
+                <rect x="13" y="5" width="93" height="52" rx="3.5" fill="url(#screen)"/>
+                <path d="M13 50 58 5h45L51 57H16q-3 0-3-3" fill="#fff" opacity=".08"/>
+                <path d="M1 60h117v2q-1 5-9 5H10q-8 0-9-5Z" fill="#8eb3f7"/>
+                <path d="M1 59h117v2q-1 4-9 4H10q-8 0-9-4Z" fill="url(#glass)"/>
+                <path d="M49 59h22q0 3-3 3H52q-3 0-3-3" fill="#8faef4"/>
+                <path d="M45 21h11l4 4h13q3 0 3 3v12q0 3-3 3H45q-3 0-3-3V24q0-3 3-3" fill="#a6edff"/>
+                <path d="M44 29h32q2 0 2 2l-2 10q-.5 2-3 2H44q-2 0-2-2l-1-9q0-3 3-3Z" fill="white"/>
+              </g>
+              <g transform="rotate(9 143 64)">
+                <rect x="124" y="31" width="39" height="70" rx="8" fill="#1644ae"/>
+                <rect x="123" y="29" width="39" height="70" rx="8" fill="url(#glass)" stroke="white" stroke-width="1.5"/>
+                <rect x="126.5" y="33" width="32" height="62" rx="5" fill="url(#screen)"/>
+                <path d="M137 33h11q0 4-3 4h-5q-3 0-3-4Z" fill="white"/>
+                <path d="M138 91h9" stroke="white" stroke-width="2" stroke-linecap="round"/>
+                <circle cx="142.5" cy="64" r="10" fill="#a3f1ff"/>
+                <path d="m138 64 3 3 6-7" stroke="#1857bd" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+              </g>
+              <g transform="translate(98 18)">
+                <circle r="16" cy="2" fill="#184ac8" opacity=".8"/>
+                <circle r="16" fill="white"/><path d="M-8-3H7L4-6M8 3H-7L-4 6" stroke="#2a61de" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>
+              </g>
+              <path d="M24 15v8m-4-4h8m143 52v6m-3-3h6" stroke="#8ce7ff" stroke-width="1.8" stroke-linecap="round"/>
+            </svg>
           </div>
-          <div class="pair-meta">
-            <label class="device-name">本机名称<input id="name" maxlength="48" autocomplete="off" autocapitalize="off"></label>
+          <div class="connect-body">
+            <label id="group-switch" class="group-switch" hidden>当前连接 <select id="group-select" aria-label="当前连接"></select></label>
+            <div class="room-section" id="room-active" hidden>
+              <div class="room-heading"><h3 id="room-title">设备组</h3>
+                <div class="actions"><button id="room-add" type="button" aria-controls="room-invite" hidden><svg class="icon" aria-hidden="true"><use href="#i-qr"/></svg><span id="room-add-label">邀请设备</span></button><button id="room-offline" type="button"><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg>组内离线配对</button><button id="room-rename" type="button" class="flat"><svg class="icon" aria-hidden="true"><use href="#i-edit"/></svg>重命名</button><button id="room-leave" type="button" class="flat"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>离开设备组</button></div>
+              </div>
+              <p id="room-status" role="status"></p>
+              <div id="room-invite" class="room-invite" hidden>
+                <img id="room-qr" width="92" height="92" alt="房间邀请二维码">
+                <div><span>设备组邀请码</span><strong id="room-code"></strong>
+                <div class="actions"><button id="room-copy" type="button" class="flat"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg>复制设备组链接</button>
+                <button id="room-renew" type="button" class="flat"><svg class="icon" aria-hidden="true"><use href="#i-history"/></svg>换新邀请码</button></div></div>
+                <input id="room-link" aria-label="房间邀请链接" readonly hidden>
+              </div>
+              <ul id="room-roster" aria-label="房间设备"></ul>
+            </div>
+            <div id="pair-form">
+              <label class="device-name"><svg class="icon" aria-hidden="true"><use href="#i-monitor"/></svg>本机名称<input id="name" maxlength="48" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+              <div class="pair-options">
+                <button type="button" class="pair-option featured" id="create" aria-haspopup="dialog">
+                  <span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-qr"/></svg></span>
+                  <span class="option-copy"><strong>创建配对</strong><small id="create-detail">分享二维码、配对码或链接</small></span>
+                  <svg class="icon option-arrow" aria-hidden="true"><use href="#i-arrow"/></svg>
+                </button>
+                <button type="button" class="pair-option" id="scan-open" hidden aria-haspopup="dialog">
+                  <span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-scan"/></svg></span>
+                  <span class="option-copy"><strong>扫码加入</strong><small>扫描另一台设备上的二维码</small></span>
+                  <svg class="icon option-arrow" aria-hidden="true"><use href="#i-arrow"/></svg>
+                </button>
+                <button type="button" class="pair-option" id="join-open" aria-haspopup="dialog">
+                  <span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-enter"/></svg></span>
+                  <span class="option-copy"><strong>加入配对</strong><small>输入 8 位配对码或粘贴链接</small></span>
+                  <svg class="icon option-arrow" aria-hidden="true"><use href="#i-arrow"/></svg>
+                </button>
+                <button type="button" class="pair-option" id="manual-open" aria-haspopup="dialog">
+                  <span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg></span>
+                  <span class="option-copy"><strong>离线配对</strong><small>无需配对服务，手动交换链接</small></span>
+                  <svg class="icon option-arrow" aria-hidden="true"><use href="#i-arrow"/></svg>
+                </button>
+              </div>
+            </div>
+            <div class="group-tools actions">
+              <button type="button" class="flat" id="group-create"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>新建设备组</button>
+              <button type="button" class="flat" id="group-edit" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>编辑设备组</button>
+            </div>
+            <p id="pair-error" class="error" role="alert" hidden></p>
+            <button type="button" id="last-pair-debug" class="flat pairing-debug" aria-haspopup="dialog" hidden>查看上次配对诊断</button>
+            <noscript><p class="error">传输需要启用 JavaScript。仍可<a href="#desktop-app">下载 Windows App</a>。</p></noscript>
           </div>
-        </div>
-        <div class="group-tools actions">
-          <button type="button" id="group-create"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>新建设备组</button>
-          <button type="button" id="group-edit" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>编辑设备组</button>
-        </div>
-        <label id="group-switch" class="group-switch" hidden>当前连接 <select id="group-select" aria-label="当前连接"></select></label>
-        <div class="room-section" id="room-active" hidden>
-          <div class="room-heading"><h3 id="room-title">设备组</h3>
-            <div class="actions"><button id="room-add" type="button" aria-controls="room-invite" hidden><svg class="icon" aria-hidden="true"><use href="#i-qr"/></svg><span id="room-add-label">邀请设备</span></button><button id="room-offline" type="button"><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg>组内离线配对</button><button id="room-rename" type="button" class="flat"><svg class="icon" aria-hidden="true"><use href="#i-edit"/></svg>重命名</button><button id="room-leave" type="button" class="flat"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>离开设备组</button></div>
+        </section>
+        <section class="card clipboard" id="clipboard-tool" aria-labelledby="clip-title" tabindex="-1">
+          <div class="card-title">
+            <div class="inline-title"><svg class="icon" aria-hidden="true"><use href="#i-clipboard"/></svg><h2 id="clip-title">绑定剪贴板</h2></div>
+            <button id="clip-toggle" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg><span id="clip-toggle-label">请求绑定</span></button>
           </div>
-          <p id="room-status" role="status"></p>
-          <div id="room-invite" class="room-invite" hidden>
-            <img id="room-qr" width="92" height="92" alt="房间邀请二维码">
-            <div><span>设备组邀请码</span><strong id="room-code"></strong>
-            <div class="actions"><button id="room-copy" type="button" class="flat"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg>复制设备组链接</button>
-            <button id="room-renew" type="button" class="flat"><svg class="icon" aria-hidden="true"><use href="#i-history"/></svg>换新邀请码</button></div></div>
-            <input id="room-link" aria-label="房间邀请链接" readonly hidden>
+          <p id="clip-status" role="status">先配对设备。</p>
+          <div class="actions">
+            <button id="clip-apply" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg>复制最新内容</button>
+            <button id="clip-send-large" type="button" hidden>发送大剪贴板</button>
           </div>
-          <ul id="room-roster" aria-label="房间设备"></ul>
-        </div>
-        <p id="pair-error" class="error" role="alert" hidden></p>
-        <button type="button" id="last-pair-debug" class="flat pairing-debug" aria-haspopup="dialog" hidden>查看上次配对诊断</button>
-        <div id="incoming-alert" aria-live="polite"><a id="incoming-link" href="#activity-title" hidden>有待确认的传输</a></div>
-        <noscript><p class="error">传输需要启用 JavaScript。仍可<a href="#desktop-app">下载 Windows App</a>。</p></noscript>
-      </section>
-    </div>
-
-    <div class="section-rule" id="workspace"><h2><svg class="icon" aria-hidden="true"><use href="#i-workspace"/></svg>传输工作台</h2></div>
-    <div class="work workspace-tools" id="workspace-tools">
-      <div class="workspace-column">
-      <section id="drop" class="card tool" aria-labelledby="send-title">
-        <div class="card-title tool-title"><span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg></span><div><h2 id="send-title">添加到工作区</h2><p id="import-hint">拖入文件或文件夹。已连接时共享；超过 100 MB 需对方确认。未连接时只存本机。</p></div></div>
-        <div class="actions"><button id="choose-files"><svg class="icon" aria-hidden="true"><use href="#i-file"/></svg>选择文件</button><button id="choose-folder"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>选择文件夹</button></div>
-        <button id="room-import-send" type="button" class="flat" hidden>发送刚添加的文件…</button>
-        <input type="file" id="files" multiple hidden>
-        <input type="file" id="folders" webkitdirectory multiple hidden>
-        <div class="workspace-state" id="workspace-import" hidden>
-          <svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg>
-          <div role="status"><strong id="import-title"></strong><p id="import-detail"></p></div>
-          <progress id="import-progress" aria-label="存入工作区的进度"></progress>
-        </div>
-      </section>
-      <section class="card workspace-files" aria-labelledby="workspace-title">
-        <div class="card-title"><div class="inline-title"><span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg></span><h2 id="workspace-title" tabindex="-1">共享工作区</h2></div><span id="workspace-count" class="status" hidden></span></div>
-        <div class="workspace-state" id="workspace-state" data-kind="loading">
-          <svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg>
-          <div role="status"><strong id="workspace-state-title">正在加载工作区</strong><p id="workspace-state-detail">读取保存在本机的文件。</p></div>
-          <progress id="workspace-loading" aria-label="正在加载工作区"></progress>
-          <button id="workspace-retry" class="flat" type="button" hidden>重试</button>
-        </div>
-        <nav id="workspace-location" aria-label="文件夹路径" hidden><ol id="workspace-path"></ol></nav>
-        <ul id="workspace-files" aria-label="当前文件夹中的项目"></ul>
-        <button id="workspace-more" class="flat" hidden>显示更多</button>
-        <p id="notice" class="notice" role="status"></p>
-      </section>
+          <textarea id="clip-input" rows="2" aria-label="粘贴新内容到已绑定剪贴板" placeholder="在这里粘贴即可同步" hidden></textarea>
+          <div class="clip-history">
+            <div class="clip-history-heading">
+              <h3>剪贴板记录</h3>
+              <button id="clip-clear" class="flat" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg>清空记录</button>
+            </div>
+            <label id="clip-search-field" class="search-field" hidden>
+              <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+              <input type="search" id="clip-search" placeholder="搜索文本或来源" aria-label="搜索剪贴板记录" autocomplete="off" maxlength="255">
+            </label>
+            <p id="clip-empty">还没有记录。</p>
+            <ul id="clip-records" aria-label="剪贴板记录"></ul>
+            <p class="privacy"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>记录只在本页保留，刷新或关闭后清空。</p>
+          </div>
+        </section>
       </div>
-      <section class="card tool clipboard" id="clipboard-tool" aria-labelledby="clip-title">
-        <div class="card-title tool-title"><span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-clipboard"/></svg></span><div><h2 id="clip-title">绑定剪贴板</h2><p>一方请求、对方同意后，同步新复制的文本和图片；超过 100 MB 仍需确认接收。</p></div></div>
-        <div class="actions"><button id="clip-toggle" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#i-link"/></svg><span id="clip-toggle-label">请求绑定</span></button><button id="clip-apply" class="flat" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg>复制最新内容</button><button id="clip-send-large" type="button" hidden>发送大剪贴板</button></div>
-        <p id="clip-status" role="status">先配对设备。</p>
-        <textarea id="clip-input" rows="2" aria-label="粘贴新内容到已绑定剪贴板" placeholder="在这里粘贴即可同步" hidden></textarea>
-        <div class="clip-history">
-          <div class="clip-history-heading"><h3><svg class="icon" aria-hidden="true"><use href="#i-history"/></svg>剪贴板记录</h3><button id="clip-clear" class="flat" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg>清空记录</button></div>
-          <p>仅保存在当前页面，刷新或关闭页面后清空。</p>
-          <p id="clip-empty">还没有记录。</p>
-          <ul id="clip-records" aria-label="剪贴板记录"></ul>
-        </div>
-      </section>
-    </div>
-
-    <div class="work results">
-      <section class="card activity" aria-labelledby="activity-title">
-        <div class="card-title"><div class="inline-title"><span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-history"/></svg></span><h2 id="activity-title" tabindex="-1">传输记录</h2></div><button id="clear-history" class="flat" hidden><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg>清除已结束</button></div>
-        <div id="empty" class="workspace-state"><svg class="icon" aria-hidden="true"><use href="#i-transfer"/></svg><div><strong>还没有传输</strong><p>发送或接收后，可在这里查看进度和续传。</p></div></div>
-        <ul id="transfers"></ul>
-      </section>
-
-      <section class="card desktop-app" id="desktop-app" aria-labelledby="desktop-title" tabindex="-1">
-        <div class="desktop-heading"><h2 id="desktop-title">下载与安装</h2><img src="./campuslink.svg" alt="" width="36" height="36"></div>
-        <div class="web-install" id="web-install">
-          <h3>安装网页应用</h3>
-          <p data-install-guide="desktop">在 Chrome 或 Edge 的地址栏或浏览器菜单中，选择「安装此应用」。</p>
-          <p data-install-guide="mac" hidden>Safari：选「文件 → 添加到程序坞」。Chrome 或 Edge：使用地址栏或浏览器菜单里的「安装」。</p>
-          <p data-install-guide="ios" hidden>用 Safari 打开本页，点「共享 → 添加到主屏幕」。如果看到「作为网页 App 打开」，保持开启，再点「添加」。</p>
-          <p data-install-guide="android" hidden>用 Chrome 打开本页，点右上角 ⋮ →「添加到主屏幕」或「安装应用」。出现「安装」时选它。</p>
-          <p id="install-ready" hidden>安装后可从系统应用列表打开，在独立窗口使用。</p>
-          <button type="button" class="primary" id="install-web-app" hidden><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>安装网页应用</button>
-          <p id="install-status" role="status"></p>
-        </div>
-        <div class="native-download">
-          <h3>Windows 原生客户端 <small>x64</small></h3>
-          <p>从网页发送后，文件自动出现在 Windows App 的共享工作区。可在「此电脑 → 文件夹」打开「CampusLink 共享工作区」，也可从小组件的「最近收到」拖出文件。</p>
-          <div class="actions download-actions">
-            <a class="action-link" id="windows" href="https://github.com/IcebearHound/CampusLink/releases/latest/download/CampusLink-win-x64-Setup.exe"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>下载最新版安装包</a>
-            <a class="text-link" id="windows-portable" href="https://github.com/IcebearHound/CampusLink/releases/latest/download/CampusLink-win-x64.zip">便携 ZIP</a>
+      <div class="stack">
+        <section class="card workspace-column workspace-files" id="workspace" aria-labelledby="workspace-title" tabindex="-1">
+          <div class="card-title">
+            <div class="inline-title"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg><h2 id="workspace-title" tabindex="-1">共享工作区</h2></div>
+            <span class="workspace-total" id="workspace-total" hidden></span>
           </div>
-        </div>
-      </section>
-    </div>
+          <section id="drop" aria-labelledby="send-title">
+            <svg class="folder-art" viewBox="0 0 132 90" fill="none" aria-hidden="true">
+              <defs>
+                <linearGradient id="folder-front" x1=".2" y1="0" x2=".8" y2="1">
+                  <stop stop-color="#719fff"/><stop offset="1" stop-color="#3869ea"/>
+                </linearGradient>
+              </defs>
+              <ellipse cx="66" cy="81" rx="50" ry="5" fill="#2561df" opacity=".15"/>
+              <path d="M25 24q0-6 6-6h22l8 8h36q6 0 6 6v43H25Z" fill="#295bd2"/>
+              <g transform="rotate(-14 60 38)">
+                <rect x="40" y="7" width="42" height="57" rx="5" fill="#c3dcff" stroke="#99bcfe"/>
+                <rect x="45" y="13" width="31" height="19" rx="3" fill="#88adff"/>
+                <path d="m45 30 9-9 6 6 5-4 11 8H45" fill="#eaf4ff"/>
+                <circle cx="67" cy="19" r="3" fill="white"/>
+              </g>
+              <g transform="rotate(12 79 40)">
+                <path d="M62 5h26l11 11v45H57V10q0-5 5-5Z" fill="white" stroke="#99bcfe" stroke-width="1.5"/>
+                <path d="M87 5v8q0 4 4 4h8" fill="#b4d3ff"/>
+                <path d="M64 17h14m-14 7h26m-26 7h21" stroke="#91b6ff" stroke-width="3" stroke-linecap="round"/>
+              </g>
+              <path d="M22 43q-1-6 6-6h76q7 0 6 6l-6 31q-1 6-7 6H35q-6 0-7-6Z" fill="url(#folder-front)" stroke="#87b6ff"/>
+              <path d="M66 68V50m-8 8 8-8 8 8" stroke="white" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+              <path d="M10 50h9m94-23h9m-4.5-4v8M6 57h7m96 10h13m-10 7h5" stroke="#7ea7fc" stroke-width="2.2" stroke-linecap="round"/>
+            </svg>
+            <h3 id="send-title">拖放文件或文件夹到这里</h3>
+            <p id="import-hint">未连接时，文件只保存在本机浏览器。</p>
+            <div class="actions">
+              <button id="choose-files" class="primary"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>选择文件</button>
+              <button id="choose-folder"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>选择文件夹</button>
+            </div>
+            <input type="file" id="files" multiple hidden>
+            <input type="file" id="folders" webkitdirectory multiple hidden>
+          </section>
+          <div class="workspace-state" id="workspace-import" hidden>
+            <svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg>
+            <div role="status"><strong id="import-title"></strong><p id="import-detail"></p></div>
+            <progress id="import-progress" aria-label="存入工作区的进度"></progress>
+            <button id="dismiss-import" class="flat icon-button" type="button" aria-label="关闭添加结果" hidden><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+          </div>
+          <button id="room-import-send" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#i-send"/></svg>发送刚添加的文件…</button>
+          <div class="workspace-state" id="workspace-state" data-kind="loading">
+            <svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg>
+            <div role="status"><strong id="workspace-state-title">正在加载工作区</strong><p id="workspace-state-detail">读取保存在本机的文件。</p></div>
+            <progress id="workspace-loading" aria-label="正在加载工作区"></progress>
+            <button id="workspace-retry" class="flat" type="button" hidden>重试</button>
+          </div>
+          <div id="workspace-toolbar" hidden>
+            <div class="file-tools">
+              <label class="search-field">
+                <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+                <input type="search" id="file-search" autocomplete="off" placeholder="搜索当前目录" aria-label="搜索当前目录" maxlength="255">
+              </label>
+              <label class="select-field">
+                <svg class="icon" aria-hidden="true"><use href="#i-sort"/></svg>
+                <select id="file-sort" aria-label="文件排序">
+                  <option value="name">名称 A–Z</option>
+                  <option value="reverse">名称 Z–A</option>
+                  <option value="largest">大文件优先</option>
+                  <option value="smallest">小文件优先</option>
+                </select>
+              </label>
+              <button id="file-select" type="button" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-select"/></svg><span>多选</span></button>
+            </div>
+            <nav id="workspace-location" aria-label="文件夹路径">
+              <ol id="workspace-path"></ol><span id="workspace-count" role="status"></span>
+            </nav>
+            <div id="file-batch" hidden>
+              <label><input id="select-all-files" type="checkbox">全选文件</label>
+              <span id="selection-count" role="status"></span>
+              <div class="actions">
+                <button type="button" class="primary" id="send-selected" hidden><svg class="icon" aria-hidden="true"><use href="#i-send"/></svg>发送所选</button>
+                <button type="button" id="remove-selected"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg>移除所选</button>
+              </div>
+            </div>
+            <p class="no-results" id="file-empty" hidden>当前目录没有匹配的项目。<button type="button" class="flat" id="clear-search">清除搜索</button></p>
+          </div>
+          <p id="notice" class="notice" role="status"></p>
+          <ul id="workspace-files" aria-label="当前文件夹中的项目"></ul>
+          <button id="workspace-more" class="flat" hidden>显示更多</button>
+        </section>
 
+        <section class="card activity" aria-labelledby="activity-title">
+          <div class="card-title">
+            <div class="inline-title"><svg class="icon" aria-hidden="true"><use href="#i-history"/></svg><h2 id="activity-title" tabindex="-1">传输记录</h2></div>
+            <button id="clear-history" class="flat" hidden><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg>清除已结束</button>
+          </div>
+          <div class="filters" role="group" id="activity-filters" aria-label="筛选传输记录" hidden>
+            <button data-filter="all" aria-pressed="true">全部</button>
+            <button data-filter="active" aria-pressed="false">进行中</button>
+            <button data-filter="action" aria-pressed="false">待处理</button>
+            <button data-filter="ended" aria-pressed="false">已结束</button>
+          </div>
+          <div id="empty" class="workspace-state"><svg class="icon" aria-hidden="true"><use href="#i-transfer"/></svg><div><strong>还没有传输</strong><p>发送或接收文件后，可在这里查看进度、暂停或继续。</p></div></div>
+          <p id="activity-empty" class="no-results" role="status" hidden>没有符合条件的传输。<button id="activity-reset" class="flat">显示全部</button></p>
+          <ul id="transfers" aria-label="传输列表"></ul>
+          <button id="activity-more" class="flat" hidden>显示更多传输</button>
+        </section>
+      </div>
+    </div>
+    <section class="card desktop-app" id="desktop-app" aria-labelledby="desktop-title" tabindex="-1">
+      <div class="desktop-heading"><h2 id="desktop-title">下载与安装</h2><img src="./campuslink.svg" alt="" width="36" height="36"></div>
+      <div class="web-install" id="web-install">
+        <h3>安装网页应用</h3>
+        <p data-install-guide="desktop">在 Chrome 或 Edge 的地址栏或浏览器菜单中，选择「安装此应用」。</p>
+        <p data-install-guide="mac" hidden>Safari：选「文件 → 添加到程序坞」。Chrome 或 Edge：使用地址栏或浏览器菜单里的「安装」。</p>
+        <p data-install-guide="ios" hidden>用 Safari 打开本页，点「共享 → 添加到主屏幕」。如果看到「作为网页 App 打开」，保持开启，再点「添加」。</p>
+        <p data-install-guide="android" hidden>用 Chrome 打开本页，点右上角 ⋮ →「添加到主屏幕」或「安装应用」。出现「安装」时选它。</p>
+        <p id="install-ready" hidden>安装后可从系统应用列表打开，在独立窗口使用。</p>
+        <button type="button" class="primary" id="install-web-app" hidden><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>安装网页应用</button>
+        <p id="install-status" role="status"></p>
+      </div>
+      <div class="native-download">
+        <h3>Windows 原生客户端 <small>x64</small></h3>
+        <p>在电脑上使用远程桌面、小组件和共享文件夹。网页版传来的文件会保存在对应的工作区。</p>
+        <div class="actions download-actions">
+          <a class="action-link" id="windows" href="https://github.com/IcebearHound/CampusLink/releases/latest/download/CampusLink-win-x64-Setup.exe"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>下载最新版安装包</a>
+          <a class="text-link" id="windows-portable" href="https://github.com/IcebearHound/CampusLink/releases/latest/download/CampusLink-win-x64.zip">便携 ZIP</a>
+        </div>
+      </div>
+    </section>
     <details class="help">
       <summary><svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg>连接与浏览器说明</summary>
       <div>
         <p>推荐用新版 Safari、Chrome、Edge 或 Firefox。连不上时，先让两台设备接入同一个 Wi-Fi，再试一次。没有云配对服务时，可以交换离线邀请。</p>
         <p>文件和剪贴板通过 WebRTC 加密直传，浏览器会选择可达的 IPv6 或 IPv4 路径。若能识别地址类型，连接状态会显示 IPv6 或 IPv4。配对服务只协商连接，不中继文件。传输时请保持页面打开，手机不要锁屏。</p>
+        <p>在线时，只有一台设备可接收就直接发送；有多台时由你选择。大于 100 MB 的文件或文件夹、通过在线组邀请收到的文件，都需要接收方先确认。</p>
         <p>浏览器允许读取时，网页在前台可自动同步剪贴板。权限受限时，可以在绑定区粘贴新内容或复制最新内容。</p>
-        <p class="windows-help">Windows 安装包只为当前用户安装。使用便携 ZIP 时，完整解压后再运行 CampusLink.exe。</p>
+        <p class="windows-help">Windows 安装包默认只为当前用户安装。使用便携 ZIP 时，完整解压后再运行 CampusLink.exe。</p>
       </div>
     </details>
   </main>
+  <div id="incoming-alert" aria-live="polite"><a id="incoming-link" href="#activity-title" hidden>有待确认的传输</a></div>
+  <p id="feedback" role="status"></p>
   <dialog class="modal" id="pair-dialog" aria-labelledby="pair-title" aria-describedby="pair-message">
     <div class="dialog-head">
       <span class="tile dialog-tile"><svg class="icon" aria-hidden="true"><use id="pair-icon" href="#i-qr"/></svg></span>

@@ -17,7 +17,7 @@ async function storePayload(blob) {
   if (typeof file?.createWritable !== "function") {
     if (file) await folder.removeEntry(dataId).catch(() => {});
     if (blob.size > maxMemory) throw new Error("此浏览器无法保存超过 64 MiB 的工作区文件。");
-    return {data:{blob:new Blob([await blob.arrayBuffer()])}};
+    return {data:{recordId:dataId,blob:new Blob([await blob.arrayBuffer()])}};
   }
   try {
     const writable = await file.createWritable();
@@ -87,20 +87,41 @@ export async function listFiles() {
     req.onerror = () => reject(req.error);
   });
   const folder = entries.some(entry => entry.dataId) ? await payloads() : null;
-  return Promise.all(entries.map(async entry => entry.dataId ? {
-    ...entry, blob:await (await folder.getFileHandle(entry.dataId)).getFile()
-  } : entry));
+  return Promise.all(entries.map(async entry => {
+    if (!entry.dataId) return entry;
+    try { return {...entry,blob:await (await folder.getFileHandle(entry.dataId)).getFile()}; }
+    catch (error) {
+      // A single evicted payload must not block export of the other files.
+      if (error.name === "NotFoundError") return entry;
+      throw error;
+    }
+  }));
 }
 
-export async function removeFile({pathKey,dataId}) {
+export async function removeFiles(entries) {
   const db = await open();
+  const payloadIds = entries.map(entry=>entry.dataId).filter(Boolean);
+  const folder = payloadIds.length ? await payloads() : null;
   await new Promise((resolve,reject) => {
     const tx = db.transaction("files","readwrite");
-    tx.objectStore("files").delete(pathKey);
+    const files = tx.objectStore("files");
+    for (const {pathKey,dataId,recordId} of entries) {
+      // A different tab might have replaced a file since the confirmation opened.
+      // Check each identity and delete the entire selection in one transaction.
+      const check = files.get(pathKey);
+      check.onsuccess = () => {
+        const current = check.result;
+        if (!current || current.dataId !== dataId || current.recordId !== recordId) {
+          tx.abort();
+          return;
+        }
+        files.delete(pathKey);
+      };
+    }
     tx.oncomplete = resolve;
-    tx.onabort = () => reject(tx.error);
+    tx.onabort = () => reject(new Error(tx.error ? "无法移除文件，请重试。" : "工作区已更改，请刷新页面核对文件。"));
   });
-  if (dataId) await (await payloads()).removeEntry(dataId).catch(() => {});
+  for (const id of payloadIds) await folder.removeEntry(id).catch(() => {});
 }
 
 export function localPath(path) {

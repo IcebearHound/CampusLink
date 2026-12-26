@@ -5,26 +5,26 @@ import { confirmAction } from "./confirm.js";
 import { checkPairingService, Pairing } from "./pairing.js";
 import { pairingScanner } from "./qr-scanner.js";
 import { pairCodeField } from "./pair-code.js";
-import { cleanName, codePattern, confirmationBytes, inviteUrl, largeClipboard, maxFile, packFolder, pairingTarget, parseInvite } from "./protocol.js";
-import { droppedFiles, listFiles, localPath, removeFile, saveFile } from "./workspace.js";
-import { bytes, Transfers } from "./transfers.js";
+import { cleanName, codePattern, confirmationBytes, inviteUrl, maxFile, packFolder, pairingTarget, parseInvite } from "./protocol.js";
+import { droppedFiles, localPath, saveFile } from "./workspace.js";
+import { workspaceFeedback, workspacePanel } from "./workspace-panel.js";
+import { activityPanel } from "./activity-panel.js";
+import { $, addButton, hidden, text, toast, trackNavigation } from "./ui.js";
+import { Transfers } from "./transfers.js";
 import { clipboardPanel } from "./clipboard-panel.js";
 import { Mesh } from "./mesh.js";
 import { receiveStore } from "./storage.js";
 
-const $ = id => document.getElementById(id);
-const hidden = (id, value) => { $(id).hidden = value; };
-const text = (id, value) => { $(id).textContent = value; };
 const desktop = window.chrome?.webview;
 const tellDesktop = message => desktop?.postMessage("campuslink:" + message);
 if (desktop) document.documentElement.dataset.embedded = "true";
-else setupWebInstall();
+else { setupWebInstall(); trackNavigation(); }
 let ticketLink = "", folderBusy = false, pairing, primaryTransfers, mesh;
 let cloudAvailable, cloudCheck;
 function setCloudAvailability(available) {
   cloudAvailable = available;
   $("create").toggleAttribute("data-unavailable",!available);
-  text("create-detail",available ? "与一台设备直连 · 分享配对码或链接" : "配对服务不可用 · 点击查看");
+  text("create-detail",available ? "分享二维码、配对码或链接" : "配对服务不可用 · 点击查看");
 }
 function refreshCloudAvailability() {
   cloudCheck ??= checkPairingService().then(available=>{
@@ -42,9 +42,10 @@ const targetHint = message => { text("target-hint",message); hidden("target-hint
 const note = message => text("notice",message);
 const clipboard = clipboardPanel(() => soloPeer()?.engine.link?.clipboard,() => soloPeer()?.name,(kind,blob) => {
   soloPeer()?.engine.queue([{kind:"clipboard-" + kind,blob,name:kind === "text" ? "剪贴板文本.txt" : "剪贴板图片.png"}]);
-});
+},()=>usablePeers().length);
 const workState = () => {
   $("choose-files").disabled = folderBusy;
+  hidden("dismiss-import",folderBusy);
   $("room-import-send").disabled = folderBusy;
   $("choose-folder").disabled = folderBusy || !("webkitdirectory" in $("folders"));
   clipboard.changed();
@@ -121,6 +122,7 @@ function openJoin(value = "", hint = "") {
 // iPad can identify as macOS; its touch capability still exposes the scanner.
 const touch = navigator.maxTouchPoints > 0 || matchMedia("(any-pointer: coarse)").matches;
 hidden("scan-open",Boolean(desktop) || !touch);
+if (touch) text("send-title","添加文件到工作区");
 const closeScanner = pairingScanner({
   onFound(target) {
     if (target.room) fillRoomInvite(target.room);
@@ -195,7 +197,8 @@ function startDirect(mode, inviteOrCode, target) {
     },
     connected(name) {
       if (!target) target = mesh.local();
-      peer = {id:crypto.randomUUID(),name:name || "对方设备",state:"已直连",engine,
+      engine.recipient = name || "对方设备";
+      peer = {id:crypto.randomUUID(),name:engine.recipient,state:"已直连",engine,
         local:true,stop:()=>session.stop()};
       if (!mesh.addLocal(target,peer)) { session.stop(); return; }
       ticketLink = "";
@@ -216,12 +219,40 @@ function startDirect(mode, inviteOrCode, target) {
 
 async function commitFile(row,blob) {
   const file = await saveFile(row.relative ?? row.name,blob);
-  workspace.set(file.pathKey,file);
-  scheduleWorkspace();
+  row.savedPath = file.path;
+  row.savedFile = file;
+  workspace.add(file);
 }
+let lastImported = [], lastImportShared = false;
+const engines = () => [primaryTransfers,...mesh.history];
+const workspace = workspacePanel({
+  send:openRoomSend,
+  inUse(batch) {
+    const sources = new Set(batch.map(file=>file.blob).filter(Boolean));
+    return engines().some(engine=>[...engine.rows.values()].some(row=>row.dir === "out" &&
+      sources.has(row.blob) && (!["canceled","skipped","done"].includes(row.status) ||
+        row.status === "canceled" && row.group && [...engine.rows.values()].some(next=>
+          next.group?.id === row.group.id && next.status === "queued"))));
+  },
+  onRemove(batch) {
+    const removed = new Set(batch);
+    const sources = new Set(batch.map(file=>file.blob).filter(Boolean));
+    lastImported = lastImported.filter(file=>!removed.has(file));
+    hidden("room-import-send",!lastImported.length || !usablePeers().length || lastImportShared);
+    for (const engine of engines()) for (const row of engine.rows.values()) {
+      if (removed.has(row.savedFile)) row.savedFile = undefined;
+      if (row.dir === "out" && row.status === "canceled" && sources.has(row.blob)) {
+        row.blob = null;
+      }
+    }
+    paint();
+  }
+});
+const paint = activityPanel(engines,{copy,copyImage,reveal:workspace.reveal});
 mesh = new Mesh(renderRoom,paint,commitFile,receiveStore,clipboard);
+primaryTransfers = directEngine(()=>{});
 let roomFiles = [], roomOpener, roomSendScope, recipientSnapshot, recipientSignature;
-let paintedRoster, groupOptions, sendMode;
+let paintedRoster, groupOptions;
 function usablePeers() { return [...(mesh?.room?.peers.values() ?? [])].filter(p=>!p.ended && p.engine.link?.peer); }
 function soloPeer() { const peers=usablePeers(); return peers.length === 1 ? peers[0] : undefined; }
 const roomDialog = $("room-send");
@@ -237,17 +268,19 @@ function renderRoom(message) {
   $("group-select").value = room?.id ?? "";
   hidden("group-switch",options.length < 2);
   hidden("room-active",!room);
-  hidden("clipboard-tool",!!room && !solo);
   clipboard.changed();
-  const mode = peers.map(p=>p.id).join(",");
-  if (mode !== sendMode) { sendMode = mode; scheduleWorkspace(); }
+  const mode = peers.map(p=>p.id);
+  workspace.setRecipients(mode);
   hidden("room-import-send",!lastImported.length || !peers.length || lastImportShared);
-  text("import-hint",peers.length > 1 ? "添加后可选择要发送到的设备。" :
-    "拖入文件或文件夹。只有一台设备在线时直接发送；未连接时只存本机。");
+  text("import-hint",solo ? "添加后会直接发给「" + solo.name + "」。" +
+    (solo.engine.autoAccept ? "超过 100 MB 需对方确认。" : "需对方确认接收。") :
+    peers.length ? "当前组有 " + peers.length + " 台设备在线，添加后可选择接收方。" :
+    "未连接时，文件只保存在本机浏览器。");
   if (message !== undefined) error(message);
   if (roomDialog.open && room !== roomSendScope) roomDialog.close();
   if (!room) {
-    if (!pairing?.active) status("未连接");
+    paintedRoster = undefined;
+    if (!pairing?.active || pairing.active.connected) status("未连接");
     paint();
     return;
   }
@@ -311,10 +344,10 @@ function renderRoom(message) {
 }
 async function openRoomSend(files,opener) {
   const peers = usablePeers();
-  if (!peers.length || !files.length) return;
+  if (!peers.length || !files.length) { note("当前没有可用的接收设备。"); return; }
   if (peers.length === 1) {
     const {engine} = peers[0];
-    note(await sendWorkspace(files,engine.link,engine) ? "已发出文件邀请。" : "设备已断开。");
+    toast(await sendWorkspace(files,engine.link,engine) ? "已向「" + peers[0].name + "」发出文件邀请。" : "设备已断开。");
     return;
   }
   roomFiles = files; roomOpener = opener;
@@ -373,131 +406,13 @@ roomDialog.addEventListener("close",()=>{
   roomSendScope = undefined;
   recipientSnapshot = undefined;
 });
-let lastImported = [], lastImportShared = false;
-const workspace = new Map();
-const workspacePageSize = 60;
-let renderQueued = false, shown = workspacePageSize, fileUrls = [], libraryPhase = "loading";
-let folder = [], paintedFolder, focusLocation = false;
 function directEngine(ready) {
   const engine = new Transfers(paint, ready, (id,size,budget)=>mesh.receiveStorage(engine.session+"-"+id,size,budget),
     clipboard, commitFile);
   return engine;
 }
-primaryTransfers = directEngine(()=>{});
-const rows = new Map();
-const names = {
-  queued:"排队中",hashing:"正在校验源文件",offered:"等待对方接收",waiting:"等待你接收",opening:"准备接收",
-  sending:"发送中",receiving:"接收中",checking:"正在校验",paused:"已暂停",interrupted:"已中断",done:"已完成",canceled:"已取消",skipped:"已拒绝"
-};
-
-function addButton(parent,label,fn,primary = false,glyph) {
-  const button = document.createElement("button");
-  button.type = "button";
-  if (glyph) button.append(icon(glyph));
-  button.append(label);
-  if (primary) button.className = "primary";
-  button.addEventListener("click",fn);
-  parent.append(button);
-  return button;
-}
-function addLink(parent,row) {
-  const link = document.createElement("a");
-  link.className = "action-link";
-  link.append(icon("download"),"保存文件");
-  link.href = row.url;
-  link.download = row.name;
-  parent.append(link);
-}
-function paint() {
-  const engines = [primaryTransfers,...mesh.history];
-  const recent = engines.flatMap(engine=>[...engine.rows.values()].map(row=>({row,engine}))).reverse();
-  const rowId = ({row,engine})=>engine.session+":"+row.id;
-  const active = recent.filter(({row}) => !["queued","done","canceled","skipped"].includes(row.status));
-  const displayed = new Set([...active,...recent.slice(0,100)].map(rowId));
-  for (const [id, ui] of rows) {
-    if (displayed.has(id)) continue;
-    if (ui.url) URL.revokeObjectURL(ui.url);
-    ui.li.remove();
-    rows.delete(id);
-  }
-  for (const entry of recent) {
-    const {row,engine}=entry, id=rowId(entry);
-    if (!displayed.has(id)) continue;
-    let ui = rows.get(id);
-    if (!ui) {
-      const li = document.createElement("li"), body = document.createElement("div"), title = document.createElement("strong"),
-        sub = document.createElement("p"), actions = document.createElement("div"), progress = document.createElement("progress");
-      li.className = "transfer"; actions.className = "actions";
-      title.textContent = row.relative ?? row.name;
-      progress.setAttribute("aria-label",row.name + " 的传输进度");
-      const direction = document.createElement("span");
-      direction.className = "tile";
-      direction.append(icon(row.dir === "in" ? "download" : "upload"));
-      body.append(title,sub); li.append(direction,body,actions,progress);
-      $("transfers").prepend(li);
-      rows.set(id,ui = {li,body,title,sub,actions,progress});
-    }
-    const folderOffer = row.dir === "in" && row.status === "waiting" && row.group;
-    ui.title.textContent = folderOffer ? row.relative.split("/")[0] : row.relative ?? row.name;
-    const time = row.started ? (performance.now()-row.started)/1000 : 0;
-    const speed = time > .3 ? (row.count-row.startCount)/time : 0;
-    const info = ["sending","receiving"].includes(row.status) && speed > 0 ?
-      " · " + bytes(speed) + "/s · 约 " + Math.ceil((row.size-row.count)/speed) + " 秒" : "";
-    ui.sub.textContent = (row.dir === "in" ? "接收" : "发送") + " · " + (engine.recipient ? engine.recipient + " · " : "") + names[row.status] + " · " +
-      (folderOffer ? "整个文件夹 · " + bytes(row.group.size) : (row.count > 0 && row.count < row.size ? bytes(row.count) + " / " : "") + bytes(row.size))
-      + info + (row.detail ? " · " + row.detail : "");
-    ui.progress.max = Math.max(1,row.size);
-    ui.progress.value = row.status === "done" ? ui.progress.max : row.count;
-    ui.progress.hidden = !["sending","receiving","checking","paused","interrupted"].includes(row.status);
-    const current = row.peer === engine.link?.peer && engine.link?.channel.readyState === "open";
-    const canRetry = current && engine.canRetry(row);
-    const canAbandon = row.dir === "out" && row.status === "canceled" && !!row.group && !!row.blob;
-    const key = row.status + current + canRetry + canAbandon;
-    if (ui.key === key) continue;
-    ui.key = key;
-    ui.actions.replaceChildren();
-    if (row.dir === "in" && row.status === "waiting") {
-      if (row.group) {
-        const scope = document.createElement("span");
-        scope.textContent = "首项：" + row.relative.split("/").slice(1).join("/");
-        ui.actions.append(scope);
-      }
-      addButton(ui.actions,row.group ? "接收文件夹" : "接收",() => engine.act(() => engine.accept(row)),true,"download");
-      addButton(ui.actions,"拒绝",() => engine.cancel(row,true));
-    }
-    if (canRetry)
-      addButton(ui.actions,row.status === "paused" ? "继续" : "重试",() => engine.retry(row),true,"history");
-    if (["queued","hashing","offered","sending","receiving"].includes(row.status))
-      addButton(ui.actions,"暂停",() => engine.pause(row));
-    if (["queued","hashing","offered","sending","receiving","paused","interrupted"].includes(row.status))
-      addButton(ui.actions,"取消",() => engine.cancel(row),false,"close");
-    if (canAbandon) addButton(ui.actions,"放弃文件夹",() => engine.abandonFolder(row));
-    if (row.dir !== "in" || row.status !== "done") continue;
-    if (row.kind === "text") {
-      if (!ui.preview) {
-        ui.preview = document.createElement("pre");
-        ui.preview.tabIndex = 0;
-        ui.preview.textContent = row.text;
-        ui.body.append(ui.preview);
-      }
-      addButton(ui.actions,"复制文本",() => copy(row.text,ui.preview),false,"copy");
-    } else if (row.kind === "image" || largeClipboard(row.kind)) {
-      if (!ui.url) ui.url = URL.createObjectURL(row.blob); // Generic byte stream: no active content preview.
-      row.url = ui.url;
-      addLink(ui.actions,row);
-      if (row.kind === "image" && navigator.clipboard?.write && window.ClipboardItem)
-        addButton(ui.actions,"复制图片",() => copyImage(row.blob),false,"copy");
-    }
-  }
-  hidden("empty",recent.length !== 0);
-  const waiting = recent.filter(({row}) => row.status === "waiting");
-  text("incoming-link",waiting.some(({row})=>row.kind==="file") ? "有文件等待接收" : "有剪贴板等待接收");
-  hidden("incoming-link",!waiting.length);
-  hidden("clear-history",!recent.some(({row}) => ["done","canceled","skipped"].includes(row.status)));
-}
-
 async function copy(value, field) {
-  try { await navigator.clipboard.writeText(value); note("已复制。"); }
+  try { await navigator.clipboard.writeText(value); toast("已复制。"); }
   catch {
     if (field?.select) {
       field.focus(); field.select();
@@ -506,12 +421,12 @@ async function copy(value, field) {
       const selection = window.getSelection();
       if (selection) { const range = document.createRange(); range.selectNodeContents(field); selection.removeAllRanges(); selection.addRange(range); }
     }
-    note("浏览器未允许自动复制。请选中文字后手动复制。");
+    toast("浏览器未允许自动复制。请选中文字后手动复制。");
   }
 }
 async function copyImage(blob) {
-  try { await navigator.clipboard.write([new ClipboardItem({"image/png":new Blob([blob],{type:"image/png"})})]); note("已复制图片。"); }
-  catch { note("浏览器未允许复制图片，可先保存文件。"); }
+  try { await navigator.clipboard.write([new ClipboardItem({"image/png":new Blob([blob],{type:"image/png"})})]); toast("已复制图片。"); }
+  catch { toast("浏览器未允许复制图片，可先保存文件。"); }
 }
 
 const handle = (id,fn,event = "click",postError = error) => $(id).addEventListener(event, async e => {
@@ -527,6 +442,7 @@ const deviceName = () => {
   try { localStorage.setItem("campuslink.name",name); } catch {}
   return name;
 };
+$("name").addEventListener("change",()=>{ $("name").value = deviceName(); });
 function closeOrCancel() {
   if (pairing?.active && !pairing.active.connected) pairing.stop();
   else closePair();
@@ -618,24 +534,25 @@ handle("copy-diagnostics",async () => {
 });
 
 async function pasteInto(id) {
-  const field = $(id);
+  const field = $(id), epoch = sceneEpoch;
   feedback(""); error("");
   field.focus();
   let value;
   try { value = (await navigator.clipboard.readText()).trim(); }
-  catch { feedback("浏览器未允许读取剪贴板，请在输入框手动粘贴。"); return; }
+  catch { if (sceneEpoch === epoch) feedback("浏览器未允许读取剪贴板，请在输入框手动粘贴。"); return; }
+  if (sceneEpoch !== epoch || !dialog.open) return;
   if (!value) { feedback("剪贴板里没有文字。"); return; }
   if (value.length > field.maxLength) { error("内容太长，请只粘贴一条配对链接。"); return; }
   field.value = value;
   if (id === "code") { refreshCode(); targetHint(""); }
 }
 async function copyPair(value, field, label) {
-  const current = scene;
+  const current = sceneEpoch;
   try {
     await navigator.clipboard.writeText(value);
-    if (scene === current) { hidden("ticket-link-field",true); hidden("manual-output",true); feedback("已复制" + label + "。"); }
+    if (sceneEpoch === current) { hidden("ticket-link-field",true); hidden("manual-output",true); feedback("已复制" + label + "。"); }
   } catch {
-    if (scene !== current) return;
+    if (sceneEpoch !== current) return;
     if (field.id === "ticket-link") {
       text("copy-label","手动复制" + label);
       hidden("ticket-link-field",false);
@@ -654,146 +571,6 @@ handle("copy-manual-compat",() => {
   const invite = parseInvite(manualLink);
   if (!invite) throw new Error("离线链接已过期，请重新创建。");
   return copyPair(inviteUrl(manualLink, invite, true),$("manual-output"),"兼容链接");
-});
-
-function workspaceFeedback(id, kind, title, detail) {
-  const panel = $(id);
-  const icons = {loading:"clock", saved:"check", empty:"folder", error:"alert"};
-  panel.dataset.kind = kind;
-  panel.querySelector("use").setAttribute("href","#i-" + icons[kind]);
-  panel.querySelector("strong").textContent = title;
-  panel.querySelector("p").textContent = detail;
-  panel.hidden = false;
-}
-function paintWorkspaceState() {
-  if (libraryPhase === "ready" && workspace.size) { hidden("workspace-state",true); return; }
-  const messages = {
-    loading:["正在加载工作区","读取保存在本机的文件。"],
-    ready:["工作区还没有文件","拖入文件或文件夹，也可在配对后接收对方的文件。"],
-    error:["暂时无法读取工作区","检查浏览器的站点存储权限后重试。"]
-  };
-  workspaceFeedback("workspace-state",libraryPhase === "ready" ? "empty" : libraryPhase,...messages[libraryPhase]);
-  hidden("workspace-loading",libraryPhase !== "loading");
-  hidden("workspace-retry",libraryPhase !== "error");
-}
-async function loadWorkspace() {
-  libraryPhase = "loading";
-  paintWorkspaceState();
-  try {
-    for (const file of await listFiles()) if (!workspace.has(file.pathKey)) workspace.set(file.pathKey,file);
-    libraryPhase = "ready";
-  } catch { libraryPhase = "error"; }
-  scheduleWorkspace();
-}
-handle("workspace-retry",loadWorkspace);
-// The persisted paths are the source of truth; only folders with saved files exist in the browser.
-function folderEntries(files) {
-  const dirs = new Map(), leaves = [];
-  for (const file of files) {
-    const parts = file.path.split("/");
-    if (parts.length <= folder.length ||
-        !folder.every((name,index) => name.toLowerCase() === parts[index].toLowerCase())) continue;
-    const name = parts[folder.length];
-    if (parts.length === folder.length + 1) leaves.push({name,file});
-    else if (!dirs.has(name.toLowerCase())) dirs.set(name.toLowerCase(),{name});
-  }
-  const byName = (a,b) => a.name.localeCompare(b.name,undefined,{numeric:true});
-  return [...[...dirs.values()].sort(byName),...leaves.sort(byName)];
-}
-function enterFolder(path) {
-  folder = path;
-  shown = workspacePageSize;
-  focusLocation = true;
-  scheduleWorkspace();
-}
-function paintFolderLocation() {
-  const path = $("workspace-path");
-  if (paintedFolder !== folder) {
-    paintedFolder = folder;
-    path.replaceChildren();
-    const names = ["根目录",...folder];
-    for (const [index,name] of names.entries()) {
-      const part = document.createElement("li");
-      if (index < folder.length) {
-        addButton(part,name,() => enterFolder(folder.slice(0,index)));
-        part.firstChild.className = "flat";
-      } else {
-        const current = document.createElement("span");
-        current.setAttribute("aria-current","location");
-        current.tabIndex = -1;
-        current.textContent = name;
-        part.append(current);
-      }
-      path.append(part);
-    }
-  }
-  if (focusLocation) (workspace.size ? path.querySelector("[aria-current]") : $("workspace-title")).focus({preventScroll:true});
-  focusLocation = false;
-}
-function scheduleWorkspace() {
-  if (renderQueued) return;
-  renderQueued = true;
-  requestAnimationFrame(() => {
-    renderQueued = false;
-    const files = [...workspace.values()];
-    let entries = folderEntries(files);
-    while (entries.length === 0 && folder.length) {
-      folder = folder.slice(0,-1);
-      shown = workspacePageSize;
-      focusLocation = true;
-      entries = folderEntries(files);
-    }
-    text("workspace-count",entries.length + " 项");
-    hidden("workspace-count",entries.length === 0);
-    hidden("workspace-location",files.length === 0);
-    paintFolderLocation();
-    paintWorkspaceState();
-    hidden("workspace-more",shown >= entries.length);
-    for (const url of fileUrls) URL.revokeObjectURL(url);
-    fileUrls = [];
-    $("workspace-files").replaceChildren(...entries.slice(0,shown).map(({name,file}) => {
-      const li = document.createElement("li");
-      if (!file) {
-        li.className = "folder-row";
-        addButton(li,name,() => enterFolder([...folder,name]),false,"folder");
-        const button = li.firstChild;
-        button.setAttribute("aria-label","打开文件夹 " + name);
-        button.append(icon("chevron"));
-        return li;
-      }
-      const label = document.createElement("strong");
-      const body = document.createElement("div"), size = document.createElement("p"), actions = document.createElement("div");
-      li.className = "transfer"; actions.className = "actions";
-      const tile = document.createElement("span"); tile.className = "tile"; tile.append(icon("file"));
-      label.textContent = name; size.textContent = bytes(file.blob.size);
-      const url = URL.createObjectURL(file.blob);
-      fileUrls.push(url);
-      const download = document.createElement("a");
-      download.className = "action-link"; download.textContent = "保存文件";
-      download.href = url; download.download = name;
-      actions.append(download);
-      if (usablePeers().length) addButton(actions,soloPeer() ? "发送" : "发送…",
-        e=>openRoomSend([file],e.currentTarget).catch(err=>note(err.message)));
-      addButton(actions,"移除",async () => {
-        if (!await confirmAction("移除文件？", "从本机工作区移除「" + file.path + "」。", "移除")) return;
-        try {
-          await removeFile(file);
-          workspace.delete(file.pathKey);
-          lastImported = lastImported.filter(item=>item.pathKey!==file.pathKey);
-          hidden("room-import-send",!lastImported.length || !usablePeers().length || lastImportShared);
-          focusLocation = true; scheduleWorkspace();
-        }
-        catch (e) { note(e.message); }
-      });
-      body.append(label,size); li.append(tile,body,actions); return li;
-    }));
-  });
-}
-handle("workspace-more",() => {
-  const firstNew = shown;
-  shown += workspacePageSize;
-  scheduleWorkspace();
-  requestAnimationFrame(() => $("workspace-files").children[firstNew]?.querySelector("button, a")?.focus());
 });
 
 async function sendWorkspace(files, link, engine) {
@@ -830,6 +607,10 @@ async function importFiles(read) {
   if (folderBusy) return;
   const peer = soloPeer(), link = peer?.engine.link;
   folderBusy = true; workState();
+  lastImported = [];
+  lastImportShared = false;
+  hidden("room-import-send",true);
+  note("");
   const meter = $("import-progress");
   const files = [];
   workspaceFeedback("workspace-import","loading","正在存入工作区","正在读取文件和文件夹…");
@@ -842,23 +623,27 @@ async function importFiles(read) {
     meter.max = entries.length;
     for (const {blob,relative} of entries) {
       const file = await saveFile(relative,blob);
-      workspace.set(file.pathKey,file);
       files.push(file);
       meter.value = files.length;
       text("import-detail",files.length + " / " + entries.length + " 项");
     }
-    lastImported = files;
-    lastImportShared = false;
     lastImportShared = !!link && peer === soloPeer() && link === peer.engine.link &&
       await sendWorkspace(files,link,peer.engine);
-    hidden("room-import-send",!usablePeers().length || lastImportShared);
     const sharing = lastImportShared;
     workspaceFeedback("workspace-import","saved","已存入共享工作区",files.length + " 项 · " + (sharing ? "发送进度见传输记录" : "保留在本机"));
     meter.hidden = true;
   } catch (e) {
     workspaceFeedback("workspace-import","error","操作未完成",(files.length ? "已保存 " + files.length + " 项。" : "") + e.message);
-  } finally { meter.hidden = true; folderBusy = false; workState(); scheduleWorkspace(); }
+  } finally {
+    for (const file of files) workspace.add(file);
+    lastImported = files;
+    hidden("room-import-send",!files.length || !usablePeers().length || lastImportShared);
+    meter.hidden = true;
+    folderBusy = false;
+    workState();
+  }
 }
+handle("dismiss-import",()=>hidden("workspace-import",true));
 handle("choose-files",() => $("files").click());
 handle("choose-folder",() => $("folders").click());
 function pick(e) {
@@ -868,12 +653,14 @@ function pick(e) {
 }
 handle("files",pick,"change",note);
 handle("folders",pick,"change",note);
-$("drop").addEventListener("dragover",e => {
+$("workspace").addEventListener("dragover",e => {
   if (!e.dataTransfer.types.includes("Files")) return;
   e.preventDefault(); e.dataTransfer.dropEffect = folderBusy ? "none" : "copy"; $("drop").dataset.over = !folderBusy;
 });
-$("drop").addEventListener("dragleave",() => { $("drop").dataset.over = false; });
-handle("drop",e => {
+$("workspace").addEventListener("dragleave",e => {
+  if (!$("workspace").contains(e.relatedTarget)) $("drop").dataset.over = false;
+});
+handle("workspace",e => {
   if (!e.dataTransfer.types.includes("Files")) return;
   e.preventDefault(); $("drop").dataset.over = false;
   return importFiles(() => droppedFiles(e.dataTransfer));
@@ -882,7 +669,7 @@ window.addEventListener("dragover",e => { if (e.dataTransfer.types.includes("Fil
 window.addEventListener("drop",e => { if (e.dataTransfer.types.includes("Files")) e.preventDefault(); });
 
 handle("clear-history",async () => {
-  await Promise.all([primaryTransfers,...mesh.history].map(engine=>engine.clear()));
+  await Promise.all(engines().map(engine=>engine.clear()));
   for (const engine of mesh.history)
     if (!engine.link && !engine.rows.size && ![...mesh.rooms].some(r=>[...r.peers.values()].some(p=>p.engine===engine))) mesh.history.delete(engine);
 });
@@ -893,7 +680,7 @@ function beginRoom(code, target) {
 }
 handle("room-copy",async ()=>{
   const input = $("room-link");
-  try { await navigator.clipboard.writeText(input.value); note("已复制设备组邀请链接。"); }
+  try { await navigator.clipboard.writeText(input.value); toast("已复制设备组邀请链接。"); }
   catch { input.hidden = false; input.focus(); input.select(); }
 });
 const groupEditor = $("group-editor"), groupNameDialog = $("group-name-dialog");
@@ -994,7 +781,8 @@ async function sendTo(files,targets) {
       if (!await sendWorkspace(files,p.engine.link,p.engine)) throw new Error("设备已断开。");
     } catch (e) { errors.push(p.name+"："+e.message); }
   }));
-  note(errors.length ? errors.join("；") : "已向 "+targets.length+" 台设备发出文件邀请。");
+  if (errors.length) note(errors.join("；"));
+  else toast("已向 "+targets.length+" 台设备发出文件邀请。");
 }
 
 window.addEventListener("pagehide",()=>mesh.stopAll());
@@ -1041,7 +829,6 @@ desktop?.addEventListener("message", event => {
   } catch { error("请粘贴完整的 CampusLink 网页配对链接。"); }
 });
 window.addEventListener("hashchange",readFragment);
-void loadWorkspace();
 readFragment();
 workState();
 tellDesktop("ready");

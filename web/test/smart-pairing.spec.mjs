@@ -45,9 +45,22 @@ test("offline invites add peers to the same group without a server; selection fo
     await expect(first.locator("#workspace-files")).toContainText("给两台.txt");
     await expect(second.locator("#workspace-files")).toContainText("给两台.txt");
 
+    await host.locator("#file-select").click();
+    await host.locator("#workspace-files").getByRole("checkbox",{name:"选择 只给笔记本.txt"}).check();
+    await host.locator("#workspace-files").getByRole("checkbox",{name:"选择 给两台.txt"}).check();
+    await host.locator("#send-selected").click();
+    await expect(host.locator("#room-send-count")).toContainText("2 个文件");
+    await host.locator("#room-send").getByRole("checkbox",{name:"笔记本"}).check();
+    await host.locator("#room-send-confirm").click();
+    await expect(second.locator("#workspace-files")).toContainText("给两台 (2).txt");
+    await expect(second.locator("#workspace-files")).toContainText("只给笔记本 (2).txt");
+    await expect(first.locator("#transfers")).not.toContainText("只给笔记本");
+
     await second.locator("#stop").click();
     await second.locator("#disconnect").click();
     await expect(host.locator("#connection")).toHaveText(/直连$/);
+    await expect(host.locator("#send-selected")).toBeDisabled();
+    await host.locator("#file-select").click();
     await add("重新归于直连.txt");
     await expect(first.locator("#workspace-files")).toContainText("重新归于直连.txt");
 

@@ -2,6 +2,7 @@ import { clipValid } from "./clipboard-link.js";
 import { confirmationBytes, isPrivatePairingText, maxClipboard } from "./protocol.js";
 import { icon } from "./icons.js";
 import { confirmAction } from "./confirm.js";
+import { toast } from "./ui.js";
 
 const same = (a,b) => a === b || !!(a && b && a.kind === b.kind && a.bytes.length === b.bytes.length &&
   a.bytes.every((byte,i) => byte === b.bytes[i]));
@@ -21,7 +22,7 @@ function validate(row) {
   return pixels > 0 && pixels <= 16_000_000;
 }
 
-export function clipboardPanel(link, peerName, sendLarge) {
+export function clipboardPanel(link, peerName, sendLarge, peerCount) {
   const $ = id => document.getElementById(id);
   let active, last, pending, largeReady = false, initialized = false, canRead = false, reading = false, writing = false;
   let warning = "", generation = 0, writeVersion = 0, offer;
@@ -41,13 +42,16 @@ export function clipboardPanel(link, peerName, sendLarge) {
     $("clip-toggle").disabled = !live;
     $("clip-toggle-label").textContent = live?.enabled ? (active ? "解除绑定" : "取消请求") : "请求绑定";
     $("clip-toggle").querySelector("use").setAttribute("href", live?.enabled ? "#i-close" : "#i-link");
-    $("clip-status").textContent = warning || (!live ? "配对支持绑定的设备后即可开启。"
+    const unavailable = peerCount() > 1 ? "当前组有多台设备在线。仅连接一台设备时可绑定。"
+      : peerCount() ? "对方的版本不支持绑定剪贴板。" : "配对后，经双方同意可同步新复制的文本和图片。";
+    const status = warning || (!live ? unavailable
       : live.declined ? "对方拒绝了绑定请求。"
-      : !live.enabled ? "未绑定 · 不读取剪贴板"
+      : !live.enabled ? "与「" + peerName() + "」未绑定，暂不读取剪贴板。"
       : !active ? "等待对方同意。暂未共享剪贴板。"
       : canRead && initialized ? "已绑定 · 页面在前台时自动同步"
       : canRead ? "已绑定 · 正在准备浏览器剪贴板"
       : "已绑定 · 浏览器未开放自动读取，可在下面粘贴新内容。");
+    if ($("clip-status").textContent !== status) $("clip-status").textContent = status;
     $("clip-input").hidden = !active || canRead;
     $("clip-send-large").hidden = !active || !largeReady;
     $("clip-apply").hidden = !pending || !active?.canApply(pending.rev);
@@ -63,12 +67,25 @@ export function clipboardPanel(link, peerName, sendLarge) {
     }
   };
 
+  function filterRecords() {
+    const term = $("clip-search").value.trim().toLowerCase();
+    let visible = 0;
+    for (const entry of $("clip-records").children) {
+      entry.hidden = !!term && !entry.querySelector(".clip-meta").textContent.toLowerCase().includes(term) &&
+        !entry.querySelector("details").textContent.toLowerCase().includes(term);
+      if (!entry.hidden) visible++;
+    }
+    $("clip-empty").hidden = visible > 0;
+    $("clip-empty").textContent = rows.length ? "没有匹配的剪贴板记录。" : "还没有记录。";
+  }
+  $("clip-search").addEventListener("input",filterRecords);
   const paint = () => {
     const list = $("clip-records");
     list.replaceChildren();
     urls.splice(0).forEach(url => URL.revokeObjectURL(url));
     $("clip-clear").disabled = rows.length === 0;
-    $("clip-empty").hidden = rows.length !== 0;
+    $("clip-search-field").hidden = !rows.length;
+    if (!rows.length) $("clip-search").value = "";
     for (const row of rows) {
       const entry = document.createElement("li"), details = document.createElement("details");
       const summary = element("summary",row.kind === "text" ? decoder.decode(row.bytes).slice(0,160) : "PNG 图片");
@@ -99,6 +116,7 @@ export function clipboardPanel(link, peerName, sendLarge) {
       entry.append(meta,details,actions);
       list.append(entry);
     }
+    filterRecords();
   };
   function record(row, source) {
     if (rows[0]?.source === source && same(rows[0],row)) rows.shift();
@@ -127,8 +145,15 @@ export function clipboardPanel(link, peerName, sendLarge) {
     return null;
   }
 
-  function publish(row) {
-    if (!active || !validate(row)) return;
+  function publish(row,manual = false) {
+    if (!active) return;
+    if (!validate(row)) {
+      if (manual) {
+        warning = row.kind === "text" ? "配对码和邀请链接不会通过剪贴板同步。" : "无法同步此图片，请改用文件传输。";
+        update();
+      }
+      return;
+    }
     active.publish(row.kind,row.bytes);
     if (pending && !active.canApply(pending.rev)) pending = null;
     warning = "";
@@ -155,7 +180,10 @@ export function clipboardPanel(link, peerName, sendLarge) {
           if (generation === version && written?.kind === "image") last = written;
         } catch {}
       }
-      if (version === generation) warning = "";
+      if (version === generation) {
+        warning = "";
+        if (!remote) toast("已复制到系统剪贴板。");
+      }
     } catch {
       if (version === generation) warning = remote ? "浏览器阻止了自动写入，请点击「复制最新内容」。" : "浏览器未允许复制。";
     } finally { writing = false; update(); }
@@ -240,9 +268,14 @@ export function clipboardPanel(link, peerName, sendLarge) {
     const image = files.find(f => f.type === "image/png");
     const row = image ? await clipboardRow("image",image)
       : files.length ? null : await clipboardRow("text",new Blob([e.clipboardData.getData("text/plain")]));
-    if (!row || version !== generation) return;
+    if (version !== generation) return;
+    if (!row) {
+      warning = "此内容无法直接同步。请粘贴 1 MiB 以内的文本、12 MiB 以内的 PNG，或改用文件传输。";
+      update();
+      return;
+    }
     if (row.blob) await offerLarge(row,version);
-    else publish(row);
+    else publish(row,true);
   });
   $("clip-apply").onclick = () => { if (pending) void apply(pending,true); };
   $("clip-clear").onclick = async () => {

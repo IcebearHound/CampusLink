@@ -94,6 +94,14 @@ test("Cloud pair, two-way verified transfers, clipboard, folder, mobile layout",
       input.dispatchEvent(new ClipboardEvent("paste",{clipboardData:dt,bubbles:true,cancelable:true}));
     });
     await expect(a.locator("#clip-records li")).toHaveCount(2);
+    const search = a.getByRole("searchbox",{name:"搜索剪贴板记录"});
+    await search.fill("campuslink");
+    await expect(a.locator("#clip-records li:visible")).toHaveCount(1);
+    await search.fill("接收设备");
+    await expect(a.locator("#clip-records li:visible")).toHaveCount(2);
+    await search.fill("无匹配内容");
+    await expect(a.locator("#clip-empty")).toContainText("没有匹配");
+    await search.fill("");
     const screenshot = a.locator("#clip-records li").first();
     await screenshot.locator("summary").click();
     await expect(screenshot.getByRole("img",{name:"剪贴板图片"})).toBeVisible();
@@ -107,6 +115,7 @@ test("Cloud pair, two-way verified transfers, clipboard, folder, mobile layout",
     await clear.click();
     await clearDialog.getByRole("button",{name:"清空记录"}).click();
     await expect(a.locator("#clip-records li")).toHaveCount(0);
+    await expect(search).toBeHidden();
     await expect(b.locator("#clip-records li")).toHaveCount(2);
     await a.locator("#clip-toggle").click();
     await expect(b.locator("#clip-status")).toContainText("未绑定");
@@ -155,6 +164,12 @@ test("Cloud pair, two-way verified transfers, clipboard, folder, mobile layout",
 
     await a.locator("#files").setInputFiles({name:"跨设备.bin",mimeType:"application/octet-stream",buffer:Buffer.from("second")});
     await expect(b.locator("#workspace-files")).toContainText("跨设备 (2).bin");
+    await openFolders(b,"demo","nested");
+    const second = b.locator("#transfers li").filter({hasText:"跨设备 (2).bin"});
+    await expect(second).toContainText("发送设备");
+    await second.getByRole("button",{name:"定位文件"}).click();
+    await expect(b.locator("#workspace-path [aria-current]")).toHaveText("根目录");
+    await expect(b.locator("#workspace-files li").filter({hasText:"跨设备 (2).bin"}).getByRole("link")).toBeFocused();
     await b.locator("#clear-history").click();
     await expect(b.locator("#transfers")).not.toContainText("跨设备.bin");
     await expect(received).toBeVisible();
@@ -390,6 +405,11 @@ test("large folder and clipboard requests need a receiver decision; receiver con
     const folder = activity(b,"first.bin");
     await expect(folder.getByRole("button",{name:"接收文件夹"})).toBeVisible({timeout:20000});
     await expect(folder.locator("strong")).toHaveText("大文件夹");
+    await expect(b.locator("#activity-badge")).toHaveText("1");
+    await b.locator('[data-filter="ended"]').click();
+    await expect(b.locator("#activity-empty")).toBeVisible();
+    await b.locator("#incoming-link").click();
+    await expect(b.locator('[data-filter="all"]')).toHaveAttribute("aria-pressed","true");
     await expect(folder).toContainText("整个文件夹");
     await expect(b.locator("#workspace-files")).not.toContainText("大文件夹");
     await folder.screenshot({path:info.outputPath("folder-consent-mobile.png")});
@@ -411,12 +431,16 @@ test("large folder and clipboard requests need a receiver decision; receiver con
     await expect(download).toContainText("接收中");
     await download.getByRole("button",{name:"暂停",exact:true}).click();
     await expect(activity(a,"pause.bin")).toContainText("已暂停");
+    await b.locator('[data-filter="action"]').click();
+    await expect(b.locator("#transfers li")).toHaveCount(1);
     await expect(download.getByRole("button",{name:"继续",exact:true})).toBeVisible();
     await download.screenshot({path:info.outputPath("paused-mobile.png")});
     await download.getByRole("button",{name:"取消",exact:true}).click();
+    await b.locator('[data-filter="ended"]').click();
     await expect(activity(a,"pause.bin")).toContainText("已取消");
     await b.evaluate(() => { window.blockTransferAck = false; });
     await download.getByRole("button",{name:"重试",exact:true}).click();
+    await b.locator('[data-filter="all"]').click();
     await expect(download).toContainText("已完成");
     const save = b.waitForEvent("download");
     await b.locator("#workspace-files li").filter({hasText:"pause.bin"}).getByRole("link",{name:"保存文件"}).click();

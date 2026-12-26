@@ -1,0 +1,287 @@
+import { confirmAction } from "./confirm.js";
+import { icon } from "./icons.js";
+import { bytes } from "./transfers.js";
+import { $, addButton, hidden, text } from "./ui.js";
+import { listFiles, removeFiles } from "./workspace.js";
+
+const pageSize = 60;
+const collator = new Intl.Collator(undefined,{numeric:true,sensitivity:"base"});
+const byName = (a,b) => collator.compare(a.name,b.name);
+const bySize = (a,b) => (a.file.blob?.size ?? -1) - (b.file.blob?.size ?? -1);
+
+function folderEntries(files,folder,sort) {
+  const dirs = new Map(), leaves = [];
+  const prefix = folder.map(name=>name.toLowerCase());
+  for (const file of files) {
+    const parts = file.path.split("/");
+    if (parts.length <= prefix.length ||
+        !prefix.every((name,index)=>name === parts[index].toLowerCase())) continue;
+    const name = parts[prefix.length], key = name.toLowerCase();
+    if (parts.length === prefix.length + 1) leaves.push({name,file});
+    else if (!dirs.has(key)) dirs.set(key,{name});
+  }
+  const compare = sort === "reverse" ? (a,b)=>byName(b,a) : byName;
+  const order = sort === "smallest" ? bySize : sort === "largest" ? (a,b)=>bySize(b,a) : null;
+  return [...[...dirs.values()].sort(compare),...leaves.sort(order ? (a,b)=>order(a,b) || byName(a,b) : compare)];
+}
+
+export function workspaceFeedback(id, kind, title, detail) {
+  const panel = $(id);
+  const icons = {loading:"clock", saved:"check", empty:"folder", error:"alert"};
+  panel.dataset.kind = kind;
+  panel.querySelector("use").setAttribute("href","#i-" + icons[kind]);
+  panel.querySelector("strong").textContent = title;
+  panel.querySelector("p").textContent = detail;
+  panel.hidden = false;
+}
+
+export function workspacePanel({send,inUse,onRemove}) {
+  const files = new Map(), selected = new Set();
+  const search = $("file-search"), list = $("workspace-files"), all = $("select-all-files");
+  let urls = [], available = [], folder = [], paintedFolder, shown = pageSize, phase = "loading";
+  let selecting = false, focusLocation = false, queued = false, removing = false, reveal;
+  let recipients = "";
+  const note = message => text("notice",message);
+
+  async function load() {
+    phase = "loading";
+    paintState();
+    try {
+      for (const file of await listFiles()) if (!files.has(file.pathKey)) files.set(file.pathKey,file);
+      phase = "ready";
+    } catch { phase = "error"; }
+    schedule();
+  }
+  function paintState() {
+    if (phase === "ready" && files.size) { hidden("workspace-state",true); return; }
+    const messages = {
+      loading:["正在加载工作区","读取保存在本机的文件。"],
+      ready:["工作区还没有文件","添加或收到的文件会显示在这里，刷新后仍可下载。"],
+      error:["暂时无法读取工作区","检查浏览器的站点存储权限后重试。"]
+    };
+    workspaceFeedback("workspace-state",phase === "ready" ? "empty" : phase,...messages[phase]);
+    hidden("workspace-loading",phase !== "loading");
+    hidden("workspace-retry",phase !== "error");
+  }
+  function enter(path) {
+    folder = path;
+    shown = pageSize;
+    focusLocation = true;
+    search.value = "";
+    selecting = false;
+    selected.clear();
+    note("");
+    schedule();
+  }
+  function paintLocation() {
+    const path = $("workspace-path");
+    if (paintedFolder !== folder) {
+      paintedFolder = folder;
+      path.replaceChildren();
+      for (const [index,name] of ["根目录",...folder].entries()) {
+        const part = document.createElement("li");
+        if (index < folder.length) {
+          addButton(part,name,()=>enter(folder.slice(0,index))).className = "flat";
+        } else {
+          const current = document.createElement("span");
+          current.setAttribute("aria-current","location");
+          current.tabIndex = -1;
+          current.textContent = name;
+          part.append(current);
+        }
+        path.append(part);
+      }
+    }
+    if (focusLocation) (files.size ? path.querySelector("[aria-current]") : $("workspace-title")).focus({preventScroll:true});
+    focusLocation = false;
+  }
+
+  function paintSelection() {
+    const hasFiles = selected.size > 0;
+    $("file-select").setAttribute("aria-pressed",String(selecting));
+    $("file-select").querySelector("span").textContent = selecting ? "完成" : "多选";
+    $("file-select").disabled = !selecting && !available.length;
+    hidden("file-batch",!selecting);
+    if (!selecting) return;
+    all.checked = hasFiles && selected.size === available.length;
+    all.indeterminate = hasFiles && !all.checked;
+    all.disabled = !available.length;
+    text("selection-count","已选 " + selected.size + " 个" +
+      (hasFiles ? " · " + bytes([...selected].reduce((n,f)=>n + f.blob.size,0)) : ""));
+    $("remove-selected").disabled = !hasFiles || removing;
+    hidden("send-selected",!recipients);
+    $("send-selected").disabled = !hasFiles || removing;
+  }
+
+  async function requestRemoval(batch) {
+    if (removing || !batch.length) return;
+    const single = batch.length === 1;
+    const names = batch.slice(0,4).map(f=>"「" + f.path + "」").join("、");
+    if (!await confirmAction(single ? "移除文件？" : "移除 " + batch.length + " 个文件？",
+      "从本机工作区移除" + names + (batch.length > 4 ? "等 " + batch.length + " 个文件" : "") +
+      "。不会删除对方保存的副本。","移除")) return;
+    if (inUse(batch)) { note("所选文件正在传输或等待续传，请先完成或取消传输。"); return; }
+    removing = true;
+    paintSelection();
+    try {
+      await removeFiles(batch);
+      for (const file of batch) files.delete(file.pathKey);
+      onRemove(batch);
+      selected.clear();
+      selecting = false;
+      focusLocation = true;
+      if (!files.size) search.value = "";
+      note("已移除 " + batch.length + " 个文件。");
+      schedule();
+    } catch (error) { note(error.message); }
+    finally { removing = false; paintSelection(); }
+  }
+
+  function fileRow({name,file}) {
+    const li = document.createElement("li");
+    if (!file) {
+      li.className = "folder-row";
+      const button = addButton(li,name,()=>enter([...folder,name]),false,"folder");
+      button.setAttribute("aria-label","打开文件夹 " + name);
+      button.append(icon("chevron"));
+      return li;
+    }
+    li.className = "transfer";
+    if (selecting && file.blob) {
+      const check = document.createElement("input"), label = document.createElement("label");
+      label.className = "file-check";
+      check.type = "checkbox";
+      check.checked = selected.has(file);
+      check.setAttribute("aria-label","选择 " + name);
+      check.onchange = () => {
+        if (check.checked) selected.add(file); else selected.delete(file);
+        paintSelection();
+      };
+      label.append(check);
+      li.append(label);
+    } else {
+      const tile = document.createElement("span");
+      tile.className = "tile";
+      tile.append(icon(file.blob ? "file" : "alert"));
+      li.append(tile);
+    }
+    const title = document.createElement("strong"), body = document.createElement("div");
+    const size = document.createElement("p"), actions = document.createElement("div");
+    actions.className = "actions";
+    title.textContent = name;
+    size.textContent = file.blob ? bytes(file.blob.size) : "本机文件已丢失，可移除此记录。";
+    if (file.blob) {
+      const download = document.createElement("a");
+      download.className = "action-link";
+      download.append(icon("download"),"保存文件");
+      download.href = URL.createObjectURL(file.blob);
+      urls.push(download.href);
+      download.download = name;
+      actions.append(download);
+      if (recipients && !selecting) addButton(actions,recipients.includes(",") ? "发送…" : "发送",
+        e=>sendBatch([file],e.currentTarget),false,"send");
+    }
+    if (!selecting || !file.blob) {
+      const remove = addButton(actions,"",()=>requestRemoval([file]),false,"trash");
+      remove.title = "移除 " + name;
+      remove.setAttribute("aria-label",remove.title);
+      remove.className = "flat remove-file";
+    }
+    body.append(title,size);
+    li.append(body,actions);
+    return li;
+  }
+
+  async function sendBatch(batch,opener) {
+    if (removing || !batch.length) return;
+    try { await send(batch,opener); }
+    catch (error) { note(error.message); }
+  }
+
+  function schedule() {
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(render);
+  }
+  function render() {
+    queued = false;
+    const library = [...files.values()];
+    const sort = $("file-sort").value;
+    let entries = folderEntries(library,folder,sort);
+    while (!entries.length && folder.length) {
+      folder = folder.slice(0,-1);
+      shown = pageSize;
+      focusLocation = true;
+      search.value = "";
+      entries = folderEntries(library,folder,sort);
+    }
+    const query = search.value.trim().toLowerCase();
+    if (query) entries = entries.filter(entry=>entry.name.toLowerCase().includes(query));
+    const target = reveal ? entries.findIndex(entry=>entry.file === reveal) : -1;
+    if (target >= 0) shown = Math.max(shown,target + 1);
+    available = entries.filter(entry=>entry.file?.blob).map(entry=>entry.file);
+    const count = library.filter(f=>f.blob).length;
+    text("workspace-total",count + " 个文件 · " + bytes(library.reduce((n,f)=>n + (f.blob?.size ?? 0),0)));
+    hidden("workspace-total",!count);
+    text("workspace-count",entries.length + " 项");
+    hidden("workspace-toolbar",!files.size);
+    hidden("file-empty",!!entries.length);
+    paintLocation();
+    paintState();
+    paintSelection();
+    hidden("workspace-more",shown >= entries.length);
+    for (const url of urls) URL.revokeObjectURL(url);
+    urls = [];
+    list.replaceChildren(...entries.slice(0,shown).map(fileRow));
+    if (target >= 0) {
+      const row = list.children[target];
+      row.querySelector("a")?.focus({preventScroll:true});
+      row.scrollIntoView({block:"center"});
+    }
+    reveal = undefined;
+  }
+
+  $("workspace-more").onclick = () => {
+    const first = shown;
+    shown += pageSize;
+    schedule();
+    requestAnimationFrame(()=>list.children[first]?.querySelector("input, button, a")?.focus());
+  };
+  function filter() {
+    selected.clear();
+    shown = pageSize;
+    note("");
+    schedule();
+  }
+  search.oninput = filter;
+  $("clear-search").onclick = () => { search.value = ""; filter(); search.focus(); };
+  $("file-sort").onchange = () => { shown = pageSize; schedule(); };
+  $("file-select").onclick = () => {
+    selecting = !selecting;
+    selected.clear();
+    schedule();
+  };
+  all.onchange = () => {
+    selected.clear();
+    if (all.checked) for (const file of available) selected.add(file);
+    schedule();
+  };
+  $("remove-selected").onclick = () => requestRemoval([...selected]);
+  $("send-selected").onclick = e => sendBatch([...selected],e.currentTarget);
+  $("workspace-retry").onclick = load;
+  void load();
+  return {
+    add(file) { files.set(file.pathKey,file); schedule(); },
+    reveal(file) {
+      reveal = file;
+      enter(file.path.split("/").slice(0,-1));
+    },
+    setRecipients(ids) {
+      const next = ids.join(",");
+      if (recipients === next) return;
+      recipients = next;
+      selected.clear();
+      schedule();
+    }
+  };
+}

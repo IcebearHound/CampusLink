@@ -2,8 +2,10 @@ import { fileName, hashBlob, idPattern, largeClipboard, maxMemory, needsConsent,
 import { receiveStore } from "./storage.js";
 import { ClipboardLink, clipFrameSize } from "./clipboard-link.js";
 
-const bytes = n => n < 1024 ? n + " B" : n < 1048576 ? (n/1024).toFixed(1)+" KiB" : (n/1048576).toFixed(1)+" MiB";
+const bytes = n => n < 1024 ? Math.round(n) + " B" : n < 1048576 ? (n/1024).toFixed(1)+" KiB"
+  : n < 1073741824 ? (n/1048576).toFixed(1)+" MiB" : (n/1073741824).toFixed(2)+" GiB";
 export { bytes };
+let sequence = 0;
 
 export class Transfers {
   constructor(update, ready, store = receiveStore, clipboard = null, commitFile = null, autoAccept = true) {
@@ -118,7 +120,7 @@ export class Transfers {
     }
     for (const {blob, kind = "file", name, relative, group} of items) {
       const id = crypto.randomUUID();
-      const row = {id, dir:"out", peer:link.peer, kind, name:fileName(name ?? blob.name ?? "CampusLink"), size:blob.size,
+      const row = {id, sequence:++sequence, dir:"out", peer:link.peer, recipient:this.recipient, kind, name:fileName(name ?? blob.name ?? "CampusLink"), size:blob.size,
         blob, relative, group, binding:largeClipboard(kind) ? link.clipboard.local : undefined, count:0};
       this.rows.set(id,row);
       this.set(row,"queued");
@@ -328,7 +330,7 @@ export class Transfers {
           await this.discard(finished);
           this.rows.delete(finished.id);
         }
-        row = {id:m.id, dir:"in", peer:link.peer, name:m.name, size:m.size, hash:m.hash, kind:m.kind,
+        row = {id:m.id, sequence:++sequence, dir:"in", peer:link.peer, recipient:this.recipient, name:m.name, size:m.size, hash:m.hash, kind:m.kind,
           relative:m.relative ?? undefined,group,approval,binding:largeClipboard(m.kind) ? m.binding : undefined,count:0};
         this.rows.set(row.id,row);
       }
@@ -427,7 +429,10 @@ export class Transfers {
     row.count = 0;
   }
 
-  act(fn) { this.inbox = this.inbox.then(fn).catch(console.error); }
+  act(fn) {
+    this.inbox = this.inbox.then(fn).catch(console.error);
+    return this.inbox;
+  }
 
   async hold(row,status) {
     try { await row.store?.seal(); this.set(row,status); }
@@ -508,7 +513,7 @@ export class Transfers {
   }
 
   clear() {
-    this.act(async () => {
+    return this.act(async () => {
       for (const [id,r] of this.rows) {
         if (!["done","canceled","skipped"].includes(r.status)) continue;
         this.abandonFolder(r);
