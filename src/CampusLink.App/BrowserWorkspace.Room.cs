@@ -72,7 +72,7 @@ internal sealed partial class BrowserWorkspace
         public GroupPairing? Pairing;
         public string State = "正在直连";
     }
-    private static bool Ready(RoomPeer peer) => !peer.Ended && peer.Engine.Peer is not null;
+    private static bool Ready(RoomPeer peer) => !peer.Ended && peer.Engine.Peer is not null && !peer.Engine.ConnectionClosed.IsCancellationRequested;
     private bool RoomConnected => ReadyRoomPeers.Any();
     private RoomPeer? SinglePeer => ReadyRoomPeers.Take(2).ToArray() is [var peer] ? peer : null;
     internal bool HasMultipleRecipients => ReadyRoomPeers.Skip(1).Any();
@@ -372,7 +372,7 @@ internal sealed partial class BrowserWorkspace
         var visible=current.Members.Where(p=>!p.Ended || p.Pairing?.Mailbox is null).ToArray();
         var signature=current.Id+"|"+string.Join("|",current.Pending.Select(p=>p.Id)
             .Concat(visible.Select(p=>p.Member.Id+p.Name+p.State+Ready(p)))
-            .Concat(saved.Select(p=>p.Mailbox+p.Name+p.Paused)));
+            .Concat(saved.Select(p=>p.Device.Mailbox+p.Device.Name+p.Device.Paused+p.Progress+p.CanReconnect)));
         if (signature!=paintedRoom)
         {
             paintedRoom=signature;
@@ -386,13 +386,17 @@ internal sealed partial class BrowserWorkspace
             }
             foreach (var p in visible)
             {
-                var row=new DockPanel { Margin=new(0,5,0,0) };
-                if (Ready(p))
+                var row=new DockPanel { Margin=new(0,4,0,2),MinHeight=32 };
+                bool ready=Ready(p);
+                if (ready)
                 {
                     var disconnect=Button(row,"断开连接",()=>OpenDisconnect(p),"close");
                     DockPanel.SetDock(disconnect,Dock.Right);
+                    AutomationProperties.SetName(disconnect,"断开连接："+p.Name);
                 }
-                Caption(row,p.Name+" · "+p.State);
+                var label=ready ? (p.State=="已直连" ? "已连接" : "已连接 · "+p.State) : p.State;
+                AddDeviceStatus(row,p.Name,label,ready ? "Success" : "Soft");
+                roomMembers.Children.Add(row);
             }
             foreach (var entry in saved) roomMembers.Children.Add(OfflineDevice(current,entry));
             if (RoomConnected) Button(Actions(roomMembers),"打开工作台",main.ShowWorkspaceAfterPairing,"arrow");

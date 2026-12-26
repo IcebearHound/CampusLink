@@ -11,7 +11,12 @@ internal sealed partial class BrowserWorkspace
     private bool reconnectLoopStarted;
     private readonly Dictionary<string,GroupDial> groupDials=[];
     private readonly Dictionary<Guid,long> routedPackets=[];
-    private readonly Dictionary<string,(long Due,int Delay)> groupRetries=[];
+    private readonly Dictionary<string,(long Due,int Delay,bool Declined)> groupRetries=[];
+    // A live peer may authorize us to call it back after loss. This grants neither
+    // inbound trust nor permission to wake the device, and is never persisted.
+    private readonly Dictionary<string,Room> recoveries=[];
+    private readonly SemaphoreSlim recheck=new(0,1);
+    private const int BackgroundLimit=3;
     private readonly Queue<long> automaticPosts=[];
     private sealed class GroupDial(Room group,KnownSignal offer,bool incoming,CancellationTokenSource stop)
     {
@@ -19,6 +24,7 @@ internal sealed partial class BrowserWorkspace
         public KnownSignal Offer { get; }=offer;
         public bool Incoming { get; }=incoming;
         public bool Relayed { get; set; }
+        public string Stage { get; set; }="正在联系";
         public bool Matches(KnownSignal signal) => Offer.Id==signal.Id && Offer.Expires==signal.Expires;
         public CancellationTokenSource Stop { get; }=stop;
         public TaskCompletionSource Finished { get; }=new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -53,6 +59,21 @@ internal sealed partial class BrowserWorkspace
         _=ReconnectGroupsAsync();
     }
 
+    private void CheckGroupsSoon()
+    {
+        // Called on the dispatcher. Coalesce bursts of adapter and bridge changes.
+        if (!closed && recheck.CurrentCount==0) recheck.Release();
+    }
+
+    private void RouteAvailable(Room? bridge=null)
+    {
+        if (closed) return;
+        foreach (var (mailbox,retry) in groupRetries.ToArray())
+            if (!retry.Declined && (bridge is null || bridge.Pairings.Any(p=>p.Mailbox==mailbox)))
+                groupRetries.Remove(mailbox);
+        CheckGroupsSoon();
+    }
+
     private KnownDirectRoute? AdvertiseDirect()
     {
         if (directSignal is null)
@@ -84,9 +105,29 @@ internal sealed partial class BrowserWorkspace
         group.Pairings.Any(row=>row.Mailbox==item.Device.Mailbox && !row.Paused) &&
         (group.Trusted || item.AutoConnect);
 
-    private IEnumerable<GroupPairing> SavedOffline(Room group) => group.Pairings.Where(row=>row.Mailbox is not null &&
+    private readonly record struct SavedRow(GroupPairing Device,string? Progress,bool CanReconnect);
+
+    private IEnumerable<SavedRow> SavedOffline(Room group) => group.Pairings.Where(row=>row.Mailbox is not null &&
         !group.Members.Any(peer=>!peer.Ended && (peer.Pairing?.Mailbox==row.Mailbox ||
-            peer.Pairing is null && peer.Name==row.Name)));
+            peer.Pairing is null && peer.Name==row.Name)))
+        .Select(row=>new SavedRow(row,ReconnectStage(row.Mailbox!),CanReconnect(row.Mailbox!)));
+
+    internal bool ReconnectingDevice => groupDials.Count!=0 || attempt?.SavedDevice is not null;
+
+    private string? ReconnectStage(string id)
+    {
+        if (groupDials.TryGetValue(id,out var dial)) return dial.Stage;
+        if (attempt?.SavedDevice?.Mailbox==id) return "连接中";
+        return recoveries.ContainsKey(id) ? "等待重试" : null;
+    }
+
+    private void RefreshReconnectState()
+    {
+        if (closed) return;
+        RefreshKnownControls();
+        RefreshGroups();
+        main.RefreshDeviceViews();
+    }
 
     private RoomPeer? LiveSaved(string mailbox) =>
         AllRoomPeers.FirstOrDefault(p=>Ready(p) && (p.Pairing?.Mailbox==mailbox || p.Desktop?.ShortcutMailbox==mailbox));
@@ -95,26 +136,33 @@ internal sealed partial class BrowserWorkspace
     {
         // Let the window finish constructing, without waiting for the first polling interval.
         await Task.Yield();
-        using var timer=new PeriodicTimer(TimeSpan.FromSeconds(1));
         try
         {
             do
             {
                 if (closed) return;
                 var now=Environment.TickCount64;
-                foreach (var item in known.Devices.OrderBy(d=>groupRetries.GetValueOrDefault(d.Device.Mailbox).Due))
+                foreach (var item in known.Devices.OrderByDescending(d=>recoveries.ContainsKey(d.Device.Mailbox))
+                    .ThenBy(d=>groupRetries.GetValueOrDefault(d.Device.Mailbox).Due))
                 {
-                    if (groupDials.Count>=3) break;
+                    if (groupDials.Count>=BackgroundLimit) break;
                     var mailbox=item.Device.Mailbox;
-                    var scope=GroupFor(mailbox,g=>GroupAllows(g,item));
+                    var scope=recoveries.GetValueOrDefault(mailbox);
+                    if (scope is not null && (!rooms.Contains(scope) || !scope.Pairings.Any(row=>row.Mailbox==mailbox && !row.Paused)))
+                    {
+                        recoveries.Remove(mailbox);
+                        scope=null;
+                    }
+                    scope ??= GroupFor(mailbox,g=>GroupAllows(g,item));
                     // Work independently from online invitations and existing file/desktop sessions.
                     var retry=groupRetries.GetValueOrDefault(mailbox);
-                    if (scope is null || now<retry.Due || recoveryMailbox==mailbox || LiveSaved(mailbox) is not null ||
+                    if (scope is null || now<retry.Due || LiveSaved(mailbox) is not null ||
                         groupDials.ContainsKey(mailbox) || attempt?.SavedDevice?.Mailbox==mailbox) continue;
                     if (knownRelay?.IsReady!=true && RouteFor(item.Device) is null && !BridgePeers(scope,null).Any()) continue;
                     _=RestoreGroupPeer(scope,item,retry.Delay);
                 }
-            } while (await timer.WaitForNextTickAsync(knownLifetime.Token));
+                await recheck.WaitAsync(TimeSpan.FromSeconds(1),knownLifetime.Token);
+            } while (!closed);
         }
         catch (OperationCanceledException) when (knownLifetime.IsCancellationRequested) { }
         catch (IOException ex) { if (!closed) main.ToastMessage(ex.Message); }
@@ -124,11 +172,12 @@ internal sealed partial class BrowserWorkspace
     {
         string mailbox=item.Device.Mailbox;
         var result=await DialGroup(scope,item,automatic:true,first:previousDelay==0);
-        if (closed || result is DialResult.Connected or DialResult.Canceled ||
-            !GroupAllows(scope,item) || LiveSaved(mailbox) is not null) return;
+        if (closed || result is DialResult.Connected or DialResult.Canceled || LiveSaved(mailbox) is not null) return;
+        if (result==DialResult.Declined && recoveries.Remove(mailbox)) RefreshReconnectState();
+        if (!GroupAllows(scope,item) && !recoveries.ContainsKey(mailbox)) return;
         // A refusal isn't a transient network failure. Never hammer a peer that declined.
         int delay=result==DialResult.Declined ? 30 : Math.Clamp(previousDelay*2,2,30);
-        groupRetries[mailbox]=(Environment.TickCount64+delay*1000,delay);
+        groupRetries[mailbox]=(Environment.TickCount64+delay*1000,delay,result==DialResult.Declined);
     }
 
     private IEnumerable<RoomPeer> BridgePeers(Room scope, RoomPeer? except) =>
@@ -301,6 +350,12 @@ internal sealed partial class BrowserWorkspace
                 if (pending.Offer.Automatic && msg.Kind=="busy") return;
                 if (msg.Kind!="received") pending.Reply.TrySetResult(msg);
                 pending.Reached.TrySetResult(true);
+                if (msg.Kind=="received" && !pending.Reply.Task.IsCompleted && pending.Stage=="正在联系")
+                {
+                    pending.Stage=pending.Offer.Automatic ? "正在直连" : "等待对方确认";
+                    if (!pending.Offer.Automatic) KnownStatus($"等待「{saved.Device.Name}」确认连接…");
+                    else RefreshReconnectState();
+                }
             }
             return;
         }
@@ -339,7 +394,7 @@ internal sealed partial class BrowserWorkspace
         }
         using var timeout=CancellationTokenSource.CreateLinkedTokenSource(knownLifetime.Token,scope.Lifetime.Token);
         timeout.CancelAfter(TimeSpan.FromMilliseconds(Math.Clamp(msg.Expires-DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),0,90_000)));
-        if (groupDials.Count>=3 || attempt?.SavedDevice?.Mailbox==mailbox)
+        if (groupDials.Count>=BackgroundLimit+1 || attempt?.SavedDevice?.Mailbox==mailbox)
         {
             await Respond("busy");
             return;
@@ -351,12 +406,16 @@ internal sealed partial class BrowserWorkspace
             bool needsConsent=!GroupAllows(scope,saved);
             if (needsConsent)
             {
+                dial.Stage="等待本机确认";
+                RefreshReconnectState();
                 _=Respond("received");
                 if (!await AskConnection(saved.Device.Name,timeout.Token))
                 { await Respond("deny"); return; }
             }
             else if (path is not null && msg.Automatic)
                 _=SendLocal(scope,saved.Device,msg with { Kind="received",Sdp=null },timeout.Token,path);
+            dial.Stage="正在直连";
+            RefreshReconnectState();
             bool localOnly=msg.Automatic && msg.FastLocal;
             var rtc=await GroupRtcAsync(false,localOnly,timeout.Token);
             bool attached=false;
@@ -380,7 +439,7 @@ internal sealed partial class BrowserWorkspace
                 {
                     rtc.Dispose();
                     if (msg.Automatic && msg.FastLocal && !closed && groupDials.GetValueOrDefault(mailbox)==dial)
-                        groupRetries[mailbox]=(Environment.TickCount64+2000,2);
+                        groupRetries[mailbox]=(Environment.TickCount64+2000,2,false);
                 }
             }
         }
@@ -401,18 +460,18 @@ internal sealed partial class BrowserWorkspace
         }
     }
 
-    private async Task<DialResult> DialGroup(Room scope,RememberedDevice saved,bool automatic,CancellationToken parent=default,
-        bool first=false)
+    private async Task<DialResult> DialGroup(Room scope,RememberedDevice saved,bool automatic,bool first=false)
     {
         string mailbox=saved.Device.Mailbox;
         if (LiveSaved(mailbox) is not null) return DialResult.Connected;
-        if (groupDials.ContainsKey(mailbox) || groupDials.Count>=3) return DialResult.Canceled;
+        if (groupDials.ContainsKey(mailbox)) return DialResult.Canceled;
+        if (groupDials.Count>=(automatic ? BackgroundLimit : BackgroundLimit+1)) return DialResult.Busy;
         if (!automatic && !saved.Device.ParallelReconnect && RouteFor(saved.Device) is null && !BridgePeers(scope,null).Any())
             return DialResult.Unavailable;
         // Older peers need a separate host-only pass. Updated peers can try all routes
         // on one connection, without waiting for a STUN timeout or repeating consent.
         bool fastLocal=automatic && first && !saved.Device.TrickleReconnect && HasDirectCandidate(saved.Device);
-        using var stop=CancellationTokenSource.CreateLinkedTokenSource(knownLifetime.Token,scope.Lifetime.Token,parent);
+        using var stop=CancellationTokenSource.CreateLinkedTokenSource(knownLifetime.Token,scope.Lifetime.Token);
         stop.CancelAfter(TimeSpan.FromSeconds(automatic ? 26 : 55));
         var offer=new KnownSignal(Guid.NewGuid(),"offer",DateTimeOffset.UtcNow.AddSeconds(automatic ? 26 : 55).ToUnixTimeMilliseconds(),
             Automatic:automatic,GroupRoute:!automatic && saved.Device.ParallelReconnect,FastLocal:fastLocal,
@@ -424,11 +483,11 @@ internal sealed partial class BrowserWorkspace
         try
         {
             if (!automatic) KnownStatus($"正在联系「{saved.Device.Name}」…");
+            else RefreshReconnectState();
             rtc=await GroupRtcAsync(true,fastLocal,stop.Token);
             var sdp=await rtc.LocalDescriptionAsync(true,stop.Token,early:saved.Device.TrickleReconnect);
             _=SendGroupOffer(dial,saved.Device,offer with {Sdp=sdp},stop.Token);
             offered=true;
-            RefreshKnownControls();
             int receiptSeconds=automatic && (fastLocal && saved.Device.ParallelReconnect || saved.Device.TrickleReconnect) ? 3 : automatic ? 8 : 10;
             offered=await dial.Reached.Task.WaitAsync(TimeSpan.FromSeconds(receiptSeconds),stop.Token);
             if (!offered) return DialResult.Unavailable;
@@ -436,6 +495,9 @@ internal sealed partial class BrowserWorkspace
             if (reply.Kind=="deny") return DialResult.Declined;
             if (reply.Kind=="busy") return DialResult.Busy;
             if (reply.Kind!="answer" || reply.Sdp is null) return DialResult.Unavailable;
+            dial.Stage="正在直连";
+            if (!automatic) KnownStatus($"正在与「{saved.Device.Name}」建立加密直连…");
+            else RefreshReconnectState();
             dial.SetRemote(rtc,reply.Sdp);
             if (reply.Trickle && saved.Device.TrickleReconnect) _=SendExtraCandidates(dial,saved.Device,rtc,sdp);
             await AttachSavedPeer(scope,saved.Device,rtc,stop.Token,fastLocal);
@@ -462,8 +524,9 @@ internal sealed partial class BrowserWorkspace
     {
         dial.Stop.Cancel();
         if (groupDials.GetValueOrDefault(mailbox)==dial) groupDials.Remove(mailbox);
+        dial.Reached.TrySetResult(false);
         dial.Finished.TrySetResult();
-        if (!closed) RefreshKnownControls();
+        RefreshReconnectState();
     }
 
     // The first Media Foundation decoder probe can be slow. Keep the dispatcher free
@@ -490,6 +553,7 @@ internal sealed partial class BrowserWorkspace
                 group.Members.Remove(old);
             AddMember(group,peer);
             groupRetries.Remove(saved.Mailbox);
+            recoveries.Remove(saved.Mailbox);
             RecordPairing(peer,saved.Mailbox);
             TrackGroupPeer(peer);
             _=LearnDeviceAsync(peer,saved);

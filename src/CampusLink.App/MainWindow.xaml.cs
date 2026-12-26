@@ -52,7 +52,7 @@ public partial class MainWindow : Window
     internal Task OpenSavedRemoteDesktopAsync(string mailbox) => browser.OpenSavedRemoteDesktopAsync(mailbox);
     internal DeviceRequestAlerts Requests { get; }
     internal bool DeviceConnected => browser.Connected;
-    internal string DeviceConnectionStatus => DeviceConnected ? "已连接" : browser.Pairing ? "正在配对" : "未连接";
+    internal string DeviceConnectionStatus => DeviceConnected ? "已连接" : browser.ReconnectingDevice ? "连接中" : browser.Pairing ? "正在配对" : "未连接";
     internal string DeviceDisplayName => browser.Connected ? browser.PeerName : "还未连接设备";
     internal bool CacheCleaning { get; private set; }
     internal string ReceiveDirectory => state.ReceiveDirectory;
@@ -176,14 +176,20 @@ public partial class MainWindow : Window
 
     internal void RefreshConnectionView()
     {
-        RefreshDeviceStatus();
-        browser.RenderWorkbench(GroupCards);
+        RefreshDeviceViews(notify:false);
         localFiles.CanSend(DeviceConnected,browser.PeerName,browser.SelectedGroup);
         NoGroups.Visibility=browser.HasGroups ? Visibility.Collapsed : Visibility.Visible;
-        UpdateConnectionBadge();
         RefreshClipboardBinding();
         diskWatch?.SetPeer(state.Options.ShareFolderWrites ? FileConnection : null);
         ConnectionViewChanged?.Invoke();
+    }
+
+    internal void RefreshDeviceViews(bool notify=true)
+    {
+        RefreshDeviceStatus();
+        browser.RenderWorkbench(GroupCards);
+        UpdateConnectionBadge();
+        if (notify) ConnectionViewChanged?.Invoke();
     }
 
     private void UpdateConnectionBadge()
@@ -191,9 +197,10 @@ public partial class MainWindow : Window
         var groups=browser.OnlineGroups;
         bool aggregate=state.Page=="Workspace";
         bool active=aggregate ? groups>0 : DeviceConnected;
-        ConnectionBadge.Visibility=(state.Page is "Workspace" or "Connect" or "Clipboard") && (active || browser.Pairing)
+        ConnectionBadge.Visibility=(state.Page is "Workspace" or "Connect" or "Clipboard") && (active || browser.Pairing || browser.ReconnectingDevice)
             ? Visibility.Visible : Visibility.Collapsed;
-        ConnectionStatus.Text=aggregate && active ? $"{groups} 个组已连接" : active ? "已连接" : browser.Pairing ? "正在配对" : "未连接";
+        ConnectionStatus.Text=aggregate && active ? $"{groups} 个组已连接" : active ? "已连接" :
+            browser.ReconnectingDevice ? "连接中" : browser.Pairing ? "正在配对" : "未连接";
         ConnectionBadge.SetResourceReference(Border.BackgroundProperty, active ? "SuccessFill" : "Inset");
         ConnectionBadge.SetResourceReference(Border.BorderBrushProperty, active ? "SuccessFill" : "Line");
         ConnectionDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, active ? "Success" : "Soft");
@@ -203,6 +210,7 @@ public partial class MainWindow : Window
     private void RefreshDeviceStatus()
     {
         var (deviceStatus, deviceBrush) = browser.HasConnectedDevice ? ("已连接", "Success") :
+            browser.ReconnectingDevice ? ("连接中", "Accent") :
             browser.PairingAnyDevice ? ("配对中", "Accent") : ("未连接", "InputLine");
         TitleDeviceStatus.Text = "设备 · " + deviceStatus;
         TitleDeviceStatus.ToolTip = "设备连接：" + deviceStatus + "（所有设备组）";

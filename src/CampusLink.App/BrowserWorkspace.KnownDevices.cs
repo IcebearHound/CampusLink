@@ -15,14 +15,13 @@ internal sealed partial class BrowserWorkspace
     private readonly Dictionary<(string Mailbox,Guid Id),long> seenKnown=[];
     private KnownDeviceRelay? knownRelay;
     private (KnownDevice Peer,object Link,RoomPeer Row)? rememberedLink;
-    private CancellationTokenSource? recovery;
-    private string? recoveryMailbox;
 
     private void StartKnownRelay()
     {
         if (closed || knownRelay is not null) return;
         AdvertiseDirect();
         var relay=knownRelay=new(service,known.Secret);
+        relay.RouteAvailable+=()=>_ = main.Dispatcher.InvokeAsync(()=>RouteAvailable());
         _=relay.ListenAsync(envelope=>_ = main.Dispatcher.InvokeAsync(async ()=>await ReceiveKnown(envelope)),knownLifetime.Token);
         StartGroupReconnect();
     }
@@ -37,8 +36,8 @@ internal sealed partial class BrowserWorkspace
         LabelButton(stopRecovery,"停止重连","close");
         stopRecovery.Click+=(_,_)=> {
             foreach (var dial in groupDials.Values.Where(d=>!d.Incoming && !d.Offer.Automatic)) dial.Stop.Cancel();
-            if (recovery is not null) CancelRecovery();
-            else if (attempt is not null) Stop();
+            CancelRecovery();
+            if (attempt is { SavedDevice:not null,KnownIncoming:false }) Stop();
             KnownStatus("已停止重连。");
         };
         PaintKnownDevices();
@@ -158,11 +157,13 @@ internal sealed partial class BrowserWorkspace
             {
                 if (entry.Mailbox is not { } id) continue;
                 groupRetries.Remove(id);
+                if (!group.Trusted && known.Find(id)?.AutoConnect!=true) recoveries.Remove(id);
                 if (!group.Trusted && known.Find(id)?.AutoConnect!=true && groupDials.GetValueOrDefault(id) is { } dial && dial.Group==group)
                     dial.Stop.Cancel();
             }
             foreach (var peer in group.Members.Where(Ready)) RefreshPeerPermission(peer);
             StoreGroups();
+            CheckGroupsSoon();
             Refresh();
         };
         root.Children.Add(toggle);
@@ -186,6 +187,8 @@ internal sealed partial class BrowserWorkspace
         int index=peer.Group.Pairings.FindIndex(p=>p.Mailbox==mailbox);
         if (index<0 || peer.Group.Pairings[index].Paused) return;
         peer.Pairing=peer.Group.Pairings[index]=peer.Group.Pairings[index] with { Paused=true };
+        recoveries.Remove(mailbox);
+        groupRetries.Remove(mailbox);
         if (groupDials.TryGetValue(mailbox,out var pending)) pending.Stop.Cancel();
         StoreGroups();
         Refresh();
@@ -214,12 +217,11 @@ internal sealed partial class BrowserWorkspace
 
     private void RefreshKnownControls()
     {
-        Show(stopRecovery,recovery is not null || attempt is { SavedDevice:not null,KnownIncoming:false } ||
+        Show(stopRecovery,recoveries.Count>0 || attempt is { SavedDevice:not null,KnownIncoming:false } ||
             groupDials.Values.Any(d=>!d.Incoming && !d.Offer.Automatic));
         Show(knownNotice,knownNotice.Text.Length>0);
         foreach (var button in knownConnectButtons)
-            button.IsEnabled=!KnownBusy && recovery is null && button.Tag is string id &&
-                !groupDials.ContainsKey(id) && LiveSaved(id) is null;
+            button.IsEnabled=!KnownBusy && button.Tag is string id && CanReconnect(id) && LiveSaved(id) is null;
     }
 
     private void TrustToggle(Panel root,RememberedDevice item)
@@ -234,10 +236,11 @@ internal sealed partial class BrowserWorkspace
                 bool allow=toggle.IsChecked==true;
                 known.AllowAutomatic(item.Device.Mailbox,allow);
                 groupRetries.Remove(item.Device.Mailbox);
-                if (allow) StartKnownRelay();
+                if (allow) { StartKnownRelay(); CheckGroupsSoon(); }
                 else
                 {
                     var id=item.Device.Mailbox;
+                    recoveries.Remove(id);
                     if (groupDials.GetValueOrDefault(id) is { } active && !active.Group.Trusted) active.Stop.Cancel();
                     CancelIncoming(id);
                     desktop.RevokeDeviceTrust(item.Device.Mailbox);
@@ -306,6 +309,7 @@ internal sealed partial class BrowserWorkspace
         {
             known.Forget(item.Device.Mailbox);
             groupRetries.Remove(item.Device.Mailbox);
+            recoveries.Remove(item.Device.Mailbox);
             if (groupDials.GetValueOrDefault(item.Device.Mailbox) is { } dial) dial.Stop.Cancel();
             if (attempt is { SavedDevice:{ } target } && target.Mailbox==item.Device.Mailbox) Stop();
             desktop.RevokeDeviceTrust(item.Device.Mailbox);
@@ -346,7 +350,9 @@ internal sealed partial class BrowserWorkspace
             WatchGroupBridge(peer);
             RefreshPeerPermission(peer);
             groupRetries.Remove(profile.Mailbox);
+            recoveries.Remove(profile.Mailbox);
             StartKnownRelay();
+            if (known.Find(profile.Mailbox) is { } item && GroupAllows(peer.Group,item)) RouteAvailable(peer.Group);
             if (peer.Desktop?.WakeOffered is { } wake) SaveWakeGrant(profile.Mailbox,wake);
             if (engine==transfers)
             {
@@ -391,15 +397,19 @@ internal sealed partial class BrowserWorkspace
     {
         // A connected peer can grant automatic recovery even if our side has not
         // opted into accepting its future requests (the original one-sided flow).
-        if (!closed && recovery is null && rooms.Contains(group) && LiveSaved(mailbox) is null)
-            _=RecoverKnown(mailbox,group);
+        if (closed || !rooms.Contains(group) || LiveSaved(mailbox) is not null ||
+            !group.Pairings.Any(p=>p.Mailbox==mailbox && !p.Paused)) return;
+        recoveries[mailbox]=group;
+        groupRetries.Remove(mailbox);
+        CheckGroupsSoon();
     }
 
     private void CancelRecovery()
     {
-        recovery?.Cancel();
-        recovery=null;
-        recoveryMailbox=null;
+        foreach (var id in recoveries.Keys)
+            if (groupDials.GetValueOrDefault(id) is {Incoming:false,Offer.Automatic:true} pending)
+                pending.Stop.Cancel();
+        recoveries.Clear();
         if (attempt is { KnownAutomatic:true,KnownIncoming:false } current)
         {
             current.Canceled=true;
@@ -407,52 +417,20 @@ internal sealed partial class BrowserWorkspace
         }
     }
 
-    private async Task RecoverKnown(string mailbox,Room group)
-    {
-        using var run=CancellationTokenSource.CreateLinkedTokenSource(knownLifetime.Token);
-        recovery=run;
-        recoveryMailbox=mailbox;
-        int delay=0;
-        try
-        {
-            while (!closed && rooms.Contains(group) && LiveSaved(mailbox) is null)
-            {
-                if (knownNotice.Text.Length==0) Status("直连已中断，正在自动重连…");
-                Refresh();
-                // The peer already granted recovery. Retry a lost link immediately;
-                // only back off after a failed attempt, never before the first one.
-                if (delay>0) await Task.Delay(TimeSpan.FromSeconds(delay),run.Token);
-                if (!rooms.Contains(group) || LiveSaved(mailbox) is not null || known.Find(mailbox) is not { } saved ||
-                    !group.Pairings.Any(p=>p.Mailbox==mailbox && !p.Paused)) break;
-                if (!groupDials.ContainsKey(mailbox) && !KnownBusy)
-                {
-                    var result=await DialGroup(group,saved,automatic:true,run.Token,first:delay==0);
-                    if (result is DialResult.Connected or DialResult.Declined || run.IsCancellationRequested) break;
-                }
-                delay=Math.Clamp(delay*2,2,20);
-            }
-        }
-        catch (OperationCanceledException) { }
-        catch (IOException ex) { if (!closed) KnownStatus(ex.Message); }
-        finally
-        {
-            if (ReferenceEquals(recovery,run))
-            {
-                recovery=null;
-                recoveryMailbox=null;
-                if (!closed) Refresh();
-            }
-        }
-    }
+    private bool CanReconnect(string id) => attempt?.SavedDevice?.Mailbox!=id &&
+        (!groupDials.TryGetValue(id,out var dial) || dial is { Incoming:false,Offer.Automatic:true,HasReply:false });
 
     private Task Reconnect(RememberedDevice selected) => Reconnect(selected,null);
 
     private async Task Reconnect(RememberedDevice selected,Room? group)
     {
-        // An explicit request to the same device should not interrupt an in-flight recovery.
-        if (attempt is { KnownAutomatic:true,SavedDevice:{ } active } && active.Mailbox==selected.Device.Mailbox)
-            return;
         string mailbox=selected.Device.Mailbox;
+        if (attempt?.SavedDevice?.Mailbox==mailbox) return;
+        if (knownRelay is { IsReady:false } relay) relay.RetryNow();
+        // A foreground action can preempt a silent background probe. Keep an
+        // acknowledged handshake or an incoming request, including its consent.
+        if (groupDials.GetValueOrDefault(mailbox) is { Incoming:false,Offer.Automatic:true,HasReply:false } probe)
+            probe.Stop.Cancel();
         // Crossed offers replace the losing dial. A shortcut must follow the winner through attach.
         while (!closed && groupDials.TryGetValue(mailbox,out var pending))
         {
@@ -462,7 +440,8 @@ internal sealed partial class BrowserWorkspace
         if (closed || LiveSaved(mailbox) is not null || known.Find(mailbox) is not { } latest ||
             latest.Device.PublicKey!=selected.Device.PublicKey || group is not null && !rooms.Contains(group)) return;
         selected=latest;
-        CancelRecovery();
+        recoveries.Remove(mailbox);
+        groupRetries.Remove(mailbox);
         group ??= GroupFor(selected.Device.Mailbox);
         if (group is not null)
         {
@@ -473,8 +452,12 @@ internal sealed partial class BrowserWorkspace
             if (LiveSaved(mailbox) is not null) result=DialResult.Connected;
             if (result!=DialResult.Unavailable)
             {
-                if (result==DialResult.Connected) KnownStatus($"已与「{selected.Device.Name}」恢复直连。");
-                else if (result==DialResult.Declined) KnownStatus("对方未允许此次重连。");
+                if (result==DialResult.Connected) KnownStatus("");
+                else if (result==DialResult.Declined)
+                {
+                    groupRetries[mailbox]=(Environment.TickCount64+30_000,30,true);
+                    KnownStatus("对方未允许此次重连。");
+                }
                 else if (result==DialResult.Busy) KnownStatus("对方正在处理其他连接，请稍后重试。");
                 else if (result==DialResult.DirectFailed) KnownStatus("已联系到对方，但未能建立加密直连。请检查两台电脑间的网络。");
                 else if (!closed) KnownStatus("已停止本次重连。");

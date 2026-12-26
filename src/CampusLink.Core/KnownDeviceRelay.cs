@@ -17,9 +17,12 @@ public sealed class KnownDeviceRelay(Uri origin,string secret)
     };
     private static readonly HttpMessageInvoker WebSocketHttp=new(new SocketsHttpHandler {AllowAutoRedirect=false});
     private volatile TaskCompletionSource ready=Ready();
+    private volatile TaskCompletionSource retryNow=Ready();
     private static TaskCompletionSource Ready() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+    internal event Action? RouteAvailable;
     internal bool IsReady => ready.Task.IsCompletedSuccessfully;
+    internal void RetryNow() => retryNow.TrySetResult();
     public Task WaitAsync(CancellationToken ct) => ready.Task.WaitAsync(TimeSpan.FromSeconds(12),ct);
 
     public async Task SendAsync(string destination,string envelope,CancellationToken ct)
@@ -44,52 +47,70 @@ public sealed class KnownDeviceRelay(Uri origin,string secret)
             ws.Options.KeepAliveTimeout=TimeSpan.FromSeconds(15);
             void Rebind(object? sender,EventArgs args)
             {
+                RetryNow();
                 try { ws.Abort(); }
                 catch (ObjectDisposedException) { }
+                RouteAvailable?.Invoke();
             }
             NetworkChange.NetworkAddressChanged+=Rebind;
             try
             {
-                var uri=new UriBuilder(new Uri(origin,"/api/known/socket")) {
-                    Scheme=origin.Scheme=="https" ? "wss" : "ws",Port=origin.IsDefaultPort ? -1 : origin.Port
-                };
-                using (var connect=CancellationTokenSource.CreateLinkedTokenSource(ct))
+                try
                 {
-                    connect.CancelAfter(TimeSpan.FromSeconds(9));
-                    await ws.ConnectAsync(uri.Uri,WebSocketHttp,connect.Token).ConfigureAwait(false);
+                    await SubscribeAsync(ws,ct).ConfigureAwait(false);
+                    retry=2;
+                    ready.TrySetResult();
+                    RouteAvailable?.Invoke();
+                    await ReceiveAsync(ws,receive,ct).ConfigureAwait(false);
                 }
-                retry=2;
-                ready.TrySetResult();
-                byte[] bytes=new byte[KnownDeviceCrypto.MaxEnvelope];
-                int used=0;
-                while (!ct.IsCancellationRequested)
+                catch (Exception ex) when (ex is WebSocketException or HttpRequestException or IOException or OperationCanceledException) { }
+                finally { if (ready.Task.IsCompletedSuccessfully) ready=Ready(); }
+                if (ct.IsCancellationRequested) return;
+                // Stay subscribed to network changes during the backoff as well.
+                // Expediting a manual retry must never abort a working subscription.
+                try
                 {
-                    var part=await ws.ReceiveAsync(bytes.AsMemory(used),ct).ConfigureAwait(false);
-                    if (part.MessageType!=WebSocketMessageType.Text) break;
-                    used+=part.Count;
-                    if (part.EndOfMessage)
-                    {
-                        try
-                        {
-                            var value=JsonSerializer.Deserialize<KnownEnvelope>(bytes.AsSpan(0,used),KnownDeviceCrypto.Json);
-                            if (value is not null && KnownDeviceCrypto.IsAddress(value.From)) receive(value);
-                        }
-                        catch (JsonException) { }
-                        used=0;
-                    }
-                    else if (used==bytes.Length) break;
+                    await retryNow.Task.WaitAsync(TimeSpan.FromSeconds(retry),ct).ConfigureAwait(false);
+                    retry=2;
                 }
+                catch (TimeoutException) { retry=Math.Min(60,retry*2); }
+                catch (OperationCanceledException) { return; }
+                retryNow=Ready();
             }
-            catch (Exception ex) when (ex is WebSocketException or HttpRequestException or IOException or OperationCanceledException) { }
-            finally
+            finally { NetworkChange.NetworkAddressChanged-=Rebind; }
+        }
+    }
+
+    private async Task SubscribeAsync(ClientWebSocket ws,CancellationToken ct)
+    {
+        var uri=new UriBuilder(new Uri(origin,"/api/known/socket")) {
+            Scheme=origin.Scheme=="https" ? "wss" : "ws",Port=origin.IsDefaultPort ? -1 : origin.Port
+        };
+        using var connect=CancellationTokenSource.CreateLinkedTokenSource(ct);
+        connect.CancelAfter(TimeSpan.FromSeconds(9));
+        await ws.ConnectAsync(uri.Uri,WebSocketHttp,connect.Token).ConfigureAwait(false);
+    }
+
+    private static async Task ReceiveAsync(ClientWebSocket ws,Action<KnownEnvelope> receive,CancellationToken ct)
+    {
+        byte[] bytes=new byte[KnownDeviceCrypto.MaxEnvelope];
+        int used=0;
+        while (!ct.IsCancellationRequested)
+        {
+            var part=await ws.ReceiveAsync(bytes.AsMemory(used),ct).ConfigureAwait(false);
+            if (part.MessageType!=WebSocketMessageType.Text) break;
+            used+=part.Count;
+            if (part.EndOfMessage)
             {
-                NetworkChange.NetworkAddressChanged-=Rebind;
-                if (ready.Task.IsCompletedSuccessfully) ready=Ready();
+                try
+                {
+                    var value=JsonSerializer.Deserialize<KnownEnvelope>(bytes.AsSpan(0,used),KnownDeviceCrypto.Json);
+                    if (value is not null && KnownDeviceCrypto.IsAddress(value.From)) receive(value);
+                }
+                catch (JsonException) { }
+                used=0;
             }
-            if (ct.IsCancellationRequested) return;
-            try { await Task.Delay(TimeSpan.FromSeconds(retry),ct).ConfigureAwait(false); }
-            catch (OperationCanceledException) { return; }
-            retry=Math.Min(60,retry*2);
+            else if (used==bytes.Length) break;
         }
     }
 }

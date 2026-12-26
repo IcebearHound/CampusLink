@@ -13,6 +13,7 @@ internal sealed partial class BrowserWorkspace
 
     private void RefreshCloudPairing()
     {
+        if (CloudStatus.Available==true && knownRelay is { IsReady:false } relay) relay.RetryNow();
         PaintInviteShortcut(inviteShortcut,inviteHint);
         if (dialogScene=="add-device") PaintCloudChoice(addDeviceTarget);
         main.RefreshConnectionView();

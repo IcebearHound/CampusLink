@@ -15,7 +15,7 @@ internal sealed partial class BrowserWorkspace
     private sealed record WorkbenchCard(Border Surface, TextBlock Title, TextBlock Status, StackPanel Devices, WorkspaceBrowser Files)
     {
         public (RoomPeer Peer,string Name,string State,bool Ready,bool Desktop)[] Rows=[];
-        public GroupPairing[] Offline=[];
+        public SavedRow[] Offline=[];
     }
 
     internal bool HasGroups => rooms.Count>0;
@@ -82,14 +82,15 @@ internal sealed partial class BrowserWorkspace
                 host.Children.Add(card.Surface);
             }
             var online=group.Members.Count(Ready);
+            var offline=SavedOffline(group).ToArray();
             card.Title.Text=group.Name;
             card.Status.Text=(group==room ? "当前组 · " : "")+(online>0 ? $"{online} 台已连接" :
-                group.Starting ? "正在准备邀请" : group.Pending.Length>0 ? $"{group.Pending.Length} 个加入请求" : "暂无在线设备");
+                group.Starting ? "正在准备邀请" : group.Pending.Length>0 ? $"{group.Pending.Length} 个加入请求" :
+                offline.Any(row=>row.Progress is not null) ? "正在重连" : "暂无在线设备");
             card.Title.ToolTip=group.Name;
             card.Status.SetResourceReference(TextBlock.ForegroundProperty,online>0 ? "Success" : "Soft");
             AutomationProperties.SetName(card.Surface,"设备组 "+group.Name);
             card.Files.CanSend(online>0,group.Name);
-            var offline=SavedOffline(group).ToArray();
             var rows=group.Members.Where(p=>!p.Ended || p.Pairing?.Mailbox is null).Select(p=>(p,p.Name,p.State,Ready(p),p.Desktop is not null)).ToArray();
             if (card.Devices.Children.Count>0 && rows.SequenceEqual(card.Rows) && offline.SequenceEqual(card.Offline)) continue;
             card.Rows=rows;
@@ -177,24 +178,40 @@ internal sealed partial class BrowserWorkspace
         return new(card,title,status,devices,files);
     }
 
-    private FrameworkElement OfflineDevice(Room group,GroupPairing entry)
+    private FrameworkElement OfflineDevice(Room group,SavedRow saved)
     {
+        var entry=saved.Device;
         var row=new DockPanel { Margin=new(0,4,0,2), MinHeight=32 };
         var reconnect=WorkbenchButton(null,"refresh",async ()=>
         {
             if (known.Find(entry.Mailbox!) is { } item) await Reconnect(item,group);
         },$"重连：{entry.Name}");
+        reconnect.IsEnabled=saved.CanReconnect;
         DockPanel.SetDock(reconnect,Dock.Right);
         row.Children.Add(reconnect);
+        AddDeviceStatus(row,entry.Name,saved.Progress ?? (entry.Paused ? "已断开" : "未连接"),
+            saved.Progress is null ? "Soft" : "Accent");
+        return row;
+    }
+
+    private static void AddDeviceStatus(DockPanel row,string deviceName,string label,string color)
+    {
         var icon=IconTile("monitor",27);
         icon.Margin=new(2,0,7,0);
         row.Children.Add(icon);
-        var name=Text(entry.Name+(entry.Paused ? " · 已断开" : " · 未连接"),13,"Soft");
+        var status=Text(label,13,color);
+        status.TextTrimming=TextTrimming.CharacterEllipsis;
+        status.MaxWidth=215;
+        status.ToolTip=label;
+        status.Margin=new(8,0,8,0);
+        status.VerticalAlignment=VerticalAlignment.Center;
+        DockPanel.SetDock(status,Dock.Right);
+        row.Children.Add(status);
+        var name=Text(deviceName,13,color=="Soft" ? "Soft" : "Ink");
         name.VerticalAlignment=VerticalAlignment.Center;
         name.TextTrimming=TextTrimming.CharacterEllipsis;
-        name.ToolTip=name.Text;
+        name.ToolTip=deviceName+" · "+label;
         row.Children.Add(name);
-        return row;
     }
 
     private FrameworkElement WorkbenchDevice(Room group,RoomPeer peer)
