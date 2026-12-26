@@ -127,10 +127,10 @@ export function workspacePanel({send,inUse,onRemove}) {
   async function requestRemoval(batch,opener) {
     if (removing || !batch.length) return;
     const single = batch.length === 1;
-    const names = batch.slice(0,4).map(f=>"「" + f.path + "」").join("、");
+    const items = batch.map(f=>({name:f.path,detail:f.blob ? bytes(f.blob.size) : "已丢失"}));
     if (!await confirmAction(single ? "移除文件？" : "移除 " + batch.length + " 个文件？",
-      "从本机工作区移除" + names + (batch.length > 4 ? "等 " + batch.length + " 个文件" : "") +
-      "。不会删除对方保存的副本。","移除",opener)) return;
+      single && !batch[0].blob ? "本机文件已丢失，只会移除这条记录。" :
+        "从此浏览器移除后无法恢复。不会删除对方保存的副本。","移除",opener,items)) return;
     if (inUse(batch)) { note("所选文件正在传输或等待续传，请先完成或取消传输。"); return; }
     removing = true;
     paintSelection();
@@ -281,7 +281,7 @@ export function workspacePanel({send,inUse,onRemove}) {
     if (all.checked) for (const file of available) selected.add(file);
     schedule();
   };
-  $("remove-selected").onclick = e => requestRemoval([...selected],e.currentTarget);
+  $("remove-selected").onclick = e => requestRemoval(available.filter(file=>selected.has(file)),e.currentTarget);
   $("send-selected").onclick = e => sendBatch([...selected],e.currentTarget);
   $("workspace-retry").onclick = load;
   void load();

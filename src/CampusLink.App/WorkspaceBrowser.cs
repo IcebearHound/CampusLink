@@ -383,12 +383,10 @@ internal sealed class WorkspaceBrowser : StackPanel
 
     private async void RemoveSelected()
     {
-        var items=selected.ToArray();
+        var items=matches.Where(selected.Contains).ToArray();
         if (items.Length==0) return;
         if (!main.CanRemoveWorkspaceItems) { main.ToastMessage("请在连接和文件操作结束后移除。"); return; }
-        string summary=string.Join("、",items.Take(3).Select(item=>item.Name))+(items.Length>3 ? "…" : "");
-        if (!PopupWindow.Confirm(main,"移出本机工作区？",
-            $"将 {items.Length} 个文件（{summary}）移到工作区旁的 {Path.GetFileName(files.RemovedRoot)} 文件夹。不会删除对方的副本。","移除","trash")) return;
+        if (!WorkspaceRemoval.Confirm(main,"移出本机工作区？",items)) return;
         if (!selected.SetEquals(items)) { main.ToastMessage("所选文件发生变化，请重新选择。"); return; }
         SetSelecting(false);
         var result=await main.RemoveWorkspaceItemsAsync(files,items);

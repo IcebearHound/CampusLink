@@ -186,6 +186,7 @@ test("Cloud pair, two-way verified transfers, clipboard, folder, mobile layout",
     await expect(b.locator("#workspace-files li").filter({hasText:"跨设备 (2).bin"}).getByRole("link")).toBeFocused();
     await b.locator("#clear-history").click();
     await expect(b.locator("#confirm-title")).toHaveText("清除 1 条已结束记录？");
+    await expect(b.locator("#confirm-items")).toBeHidden();
     await b.keyboard.press("Escape");
     await expect(b.locator("#clear-history")).toBeFocused();
     await expect(second).toBeVisible();

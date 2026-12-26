@@ -713,8 +713,8 @@ function renderGroupEditor(selected = selectedGroups()) {
 }
 async function deleteGroups(groups,opener) {
   groups = groups.filter(r=>mesh.rooms.has(r));
-  if (!groups.length || !await confirmAction(groups.length === 1 ? "删除「"+groups[0].name+"」？" : "删除所选的 "+groups.length+" 个设备组？",
-    "这些组的连接和邀请会结束，已保存的文件不受影响。","删除",opener)) return;
+  if (!groups.length || !await confirmAction(groups.length === 1 ? "删除设备组？" : "删除所选的 "+groups.length+" 个设备组？",
+    "所选组的连接和邀请会结束，已保存的文件不受影响。","删除",opener,groups)) return;
   for (const group of groups) mesh.stop(group);
   if (groupEditor.open) renderGroupEditor(new Set());
 }

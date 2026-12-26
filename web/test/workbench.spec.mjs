@@ -73,6 +73,11 @@ test("search and sort files; select across pages without removing hidden matches
   await page.locator("#select-all-files").check();
   await page.locator("#remove-selected").click();
   await expect(page.locator("#confirm-title")).toContainText("63 个文件");
+  const review = page.locator("#confirm-items li");
+  await expect(review).toHaveCount(63);
+  await expect(review.first()).toContainText("示例63.TXT");
+  await expect(review.last()).toContainText("示例1.TXT");
+  await expect(page.locator("#confirm-items")).not.toContainText("保留.csv");
   await page.keyboard.press("Escape");
   await expect(page.locator("#remove-selected")).toBeFocused();
   await page.locator("#remove-selected").click();
@@ -82,6 +87,37 @@ test("search and sort files; select across pages without removing hidden matches
   await expect(rows).toHaveCount(1);
   await expect(rows.first()).toContainText("保留.csv");
   await page.screenshot({path:info.outputPath("retained.png")});
+});
+
+test("long removal lists keep the title, consequences and buttons visible on short screens",async ({page},info)=>{
+  await page.emulateMedia({reducedMotion:"reduce"});
+  await page.goto("./");
+  const names = Array.from({length:6},(_,i)=>"项目"+(i+1)+"·课程设计与分析".repeat(12)+".pdf");
+  await page.locator("#files").setInputFiles(names.map((name,i)=>file(name,i+1)));
+  await page.locator("#file-select").click();
+  await page.locator("#select-all-files").check();
+  const remove=page.locator("#remove-selected"), dialog=page.locator("#confirm-dialog");
+  const review=dialog.getByRole("list",{name:"所选项目"});
+  for (const [width,height] of [[320,568],[740,360]]) {
+    await page.setViewportSize({width,height});
+    await remove.click();
+    const cancel=dialog.getByRole("button",{name:"取消"});
+    await expect(cancel).toBeFocused();
+    await expect(review.locator("bdi")).toHaveText(names);
+    await expect(review).toHaveJSProperty("scrollTop",0);
+    await expect(dialog.locator("#confirm-message")).toContainText("无法恢复");
+    await expect(dialog.locator("#confirm-title")).toBeInViewport({ratio:1});
+    await dialog.screenshot({path:info.outputPath("review-"+width+".png")});
+    await review.focus();
+    await page.keyboard.press("End");
+    await expect(review.locator("li").last()).toBeInViewport();
+    for (const id of ["confirm-title","confirm-message","confirm-action"])
+      await expect(dialog.locator("#"+id)).toBeInViewport({ratio:1});
+    await expect(cancel).toBeInViewport({ratio:1});
+    await page.keyboard.press("Escape");
+    await expect(remove).toBeFocused();
+    await expect(page.locator("#selection-count")).toContainText("已选 6 个");
+  }
 });
 
 test("a stale tab cannot remove a new file under a reused name or part of a batch",async ({page,context})=>{

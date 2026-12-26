@@ -125,6 +125,24 @@ internal static partial class Program
             "Selecting matches should include later pages but should not enable offline sending.");
         Press(main,"勾选 报告 4.pdf");
         Require(Elements<CheckBox>(local).Count(c=>c.IsChecked==true)==14,"Clicking a selected name should uncheck it.");
+        var pending=main.Dispatcher.InvokeAsync(()=>Press(main,"移除所选文件"));
+        var confirm=await WaitWindow("移出本机工作区？",limit.Token);
+        confirm.UpdateLayout();
+        var review=Elements<ItemsControl>(confirm).Single(c=>AutomationProperties.GetName(c)=="待移除项目");
+        var scroll=Elements<ScrollViewer>(review).Single();
+        Require(review.Items.Cast<WorkspaceEntry>().Select(e=>e.Name).SequenceEqual(
+            Enumerable.Range(1,15).Reverse().Where(i=>i!=4).Select(i=>$"报告 {i}.pdf")) &&
+            scroll.ScrollableHeight>0 && FindButton(confirm,"取消") is { IsDefault:true, IsCancel:true },
+            "Review must include all selected pages in display order, with a bounded list and safe default.");
+        if (output is not null) await SaveWindow(confirm,Path.Combine(output,"review-batch.png"));
+        scroll.ScrollToEnd();
+        await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+        Require(Elements<TextBlock>(review).Any(t=>t.IsVisible && t.Text=="报告 1.pdf") && scroll.VerticalOffset>0,
+            "Review must let the user reach the last file.");
+        Press(confirm,"取消");
+        await pending;
+        Require(Elements<CheckBox>(local).Count(c=>c.IsChecked==true)==14 && files.Browse("").Count==17,
+            "Canceling batch review must not change files or selection.");
         input.Text="不存在的文件";
         main.UpdateLayout();
         Require(FindButton(main,"移除所选文件") is { IsEnabled:false } && !Rows(local,"勾选 ").Any(),
@@ -132,8 +150,9 @@ internal static partial class Program
         input.Text="报告 15";
         main.UpdateLayout();
         Press(main,"全选匹配的文件");
-        var pending=main.Dispatcher.InvokeAsync(()=>Press(main,"移除所选文件"));
-        var confirm=await WaitWindow("移出本机工作区？",limit.Token);
+        pending=main.Dispatcher.InvokeAsync(()=>Press(main,"移除所选文件"));
+        confirm=await WaitWindow("移出本机工作区？",limit.Token);
+        if (output is not null) await SaveWindow(confirm,Path.Combine(output,"review-single.png"));
         Press(confirm,"取消");
         await pending;
         Require(files.Browse("").Count==17,"Canceling file removal must keep every file.");
@@ -194,8 +213,26 @@ internal static partial class Program
             await Until(()=>list.Items.Count==16);
             Require(FindButton(widget,"选择文件") is not null && FindButton(widget,"选择文件夹") is not null,
                 "The widget should support both native pickers.");
+            Require(FindButton(widget,"打开已移除文件") is { IsVisible:true },
+                "A recoverable removal must be discoverable directly from the widget.");
             Require(Elements<TextBlock>(widget).Any(t=>t.IsVisible && t.Text=="报告 2.pdf"),"File names should use the same natural sort order as the main workspace.");
             if (output is not null) await SaveWindow(widget,Path.Combine(output,"widget-files.png"));
+            list.SelectAll();
+            widget.UpdateLayout();
+            pending=main.Dispatcher.InvokeAsync(()=>Press(widget,"移除所选"));
+            confirm=await WaitWindow("移出本机共享区？",limit.Token);
+            confirm.UpdateLayout();
+            review=Elements<ItemsControl>(confirm).Single(c=>AutomationProperties.GetName(c)=="待移除项目");
+            Require(review.Items.Count==16 && Elements<TextBlock>(review).Any(t=>t.Text=="文件夹") &&
+                Elements<TextBlock>(review).Any(t=>t.Text=="课程资料") &&
+                Elements<TextBox>(confirm).Any(t=>t.Text.Contains("1 个文件夹及其中的内容")),
+                "The widget must identify folders and explain that the content moves too.");
+            if (output is not null) await SaveWindow(confirm,Path.Combine(output,"review-widget.png"));
+            list.UnselectAll();
+            Press(confirm,"移除");
+            await pending;
+            Require(files.Browse("").Count==16 && ((TextBlock)widget.FindName("NoticeText")).Text.Contains("所选项目发生变化"),
+                "A changed widget selection must invalidate an open review.");
             Press(widget,"搜索文件");
             widget.UpdateLayout();
             var filter=Elements<TextBox>(widget).Single(t=>AutomationProperties.GetName(t)=="搜索小组件文件");

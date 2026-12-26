@@ -120,6 +120,11 @@
   <Setter Property="BorderBrush" Value="{DynamicResource Accent}"/><Setter Property="FontWeight" Value="SemiBold"/>
   <Style.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="{DynamicResource AccentHover}"/></Trigger></Style.Triggers>
  </Style>
+ <Style TargetType="Button" x:Key="Destructive" BasedOn="{StaticResource Control}">
+  <Setter Property="Background" Value="{DynamicResource Warn}"/><Setter Property="Foreground" Value="{DynamicResource Panel}"/>
+  <Setter Property="BorderBrush" Value="{DynamicResource Warn}"/><Setter Property="FontWeight" Value="SemiBold"/>
+  <Style.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter Property="Opacity" Value=".9"/></Trigger></Style.Triggers>
+ </Style>
  <Style TargetType="Button" x:Key="Quiet" BasedOn="{StaticResource Control}">
   <Setter Property="Background" Value="Transparent"/><Setter Property="BorderBrush" Value="Transparent"/><Setter Property="Foreground" Value="{DynamicResource Soft}"/>
   <Style.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="{DynamicResource Hover}"/><Setter Property="Foreground" Value="{DynamicResource Ink}"/></Trigger></Style.Triggers>
@@ -205,6 +210,36 @@
     <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="NavBox" Property="BorderBrush" Value="{DynamicResource Accent}"/></Trigger>
    </ControlTemplate.Triggers>
   </ControlTemplate></Setter.Value></Setter>
+ </Style>
+ <Style x:Key="RemovalItems" TargetType="ItemsControl">
+  <Setter Property="MaxHeight" Value="224"/>
+  <Setter Property="Margin" Value="0,12,0,0"/>
+  <Setter Property="VirtualizingPanel.IsVirtualizing" Value="True"/>
+  <Setter Property="VirtualizingPanel.VirtualizationMode" Value="Recycling"/>
+  <Setter Property="VirtualizingPanel.ScrollUnit" Value="Pixel"/>
+  <Setter Property="ItemsPanel"><Setter.Value><ItemsPanelTemplate><VirtualizingStackPanel/></ItemsPanelTemplate></Setter.Value></Setter>
+  <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ItemsControl">
+   <Border x:Name="Frame" Background="{DynamicResource Inset}" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="10" Padding="1,4">
+    <ScrollViewer Style="{StaticResource PageScroller}" CanContentScroll="True" Focusable="True" AutomationProperties.Name="核对移除清单">
+     <ItemsPresenter/>
+    </ScrollViewer>
+   </Border>
+   <ControlTemplate.Triggers>
+    <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Accent}"/></Trigger>
+   </ControlTemplate.Triggers>
+  </ControlTemplate></Setter.Value></Setter>
+  <Setter Property="ItemTemplate"><Setter.Value><DataTemplate>
+   <DockPanel Margin="11,7">
+    <ui:Glyph x:Name="Icon" DockPanel.Dock="Left" Kind="file" Width="16" Height="16" VerticalAlignment="Top" Margin="0,1,8,0" Foreground="{DynamicResource Accent}"/>
+    <TextBlock x:Name="Size" DockPanel.Dock="Right" Style="{StaticResource Low}" Text="{Binding Size, Converter={StaticResource FileLabel}}" Margin="10,0,0,0"/>
+    <TextBlock Text="{Binding Relative}" TextWrapping="Wrap" FontSize="13" Foreground="{DynamicResource Ink}"/>
+   </DockPanel>
+   <DataTemplate.Triggers>
+    <DataTrigger Binding="{Binding Size}" Value="{x:Null}">
+     <Setter TargetName="Icon" Property="Kind" Value="folder"/><Setter TargetName="Size" Property="Text" Value="文件夹"/>
+    </DataTrigger>
+   </DataTemplate.Triggers>
+  </DataTemplate></Setter.Value></Setter>
  </Style>
  <Style x:Key="CompactFileItem" TargetType="ListBoxItem">
   <Setter Property="Margin" Value="0,0,0,4"/>

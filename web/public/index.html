@@ -458,9 +458,10 @@
   <dialog class="modal confirm-modal" id="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-message">
     <div class="dialog-head">
       <span class="tile dialog-tile"><svg class="icon" aria-hidden="true"><use href="#i-alert"/></svg></span>
+      <h2 id="confirm-title"></h2>
     </div>
-    <h2 id="confirm-title"></h2>
     <p id="confirm-message" class="pair-message"></p>
+    <ol id="confirm-items" aria-label="所选项目" tabindex="0" hidden></ol>
     <form method="dialog" class="dialog-actions">
       <button type="submit" value="cancel" autofocus>取消</button>
       <button type="submit" value="confirm" class="primary" id="confirm-action"></button>

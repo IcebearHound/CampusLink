@@ -406,7 +406,39 @@ footer a { display: inline-flex; align-items: center; gap: 5px; color: var(--sof
   padding: 24px; margin: auto; background: var(--panel); color: var(--ink); border: 1px solid var(--line);
   border-radius: var(--modal-radius); box-shadow: 0 20px 72px #0613296b;
 }
-.confirm-modal { width: min(420px,calc(100% - 28px)); }
+.confirm-modal { width: min(456px,calc(100% - 28px)); max-height: calc(100dvh - 28px); }
+.confirm-modal[open] { display: flex; flex-direction: column; }
+.confirm-modal .dialog-head { align-items: center; justify-content: start; gap: 12px; margin-bottom: 10px; }
+.confirm-modal .dialog-tile { width: 38px; height: 38px; flex: none; }
+#confirm-title { font-size: 1.24rem; }
+#confirm-message { margin: 0; }
+.confirm-modal > :not(#confirm-items) { flex: none; }
+#confirm-items {
+  min-height: 42px; max-height: 300px; margin-top: 14px; padding: 0 12px; border-radius: 10px;
+  background: var(--inset); overflow: auto; overscroll-behavior: contain; counter-reset: item;
+}
+#confirm-items li {
+  display: grid; grid-template-columns: auto minmax(0,1fr) auto; align-items: baseline;
+  padding: 10px 0; gap: 8px; font-size: .91rem; overflow-wrap: anywhere; counter-increment: item;
+}
+#confirm-items li + li { border-top: 1px solid var(--line); }
+#confirm-items li::before { content: counter(item) "."; }
+#confirm-items li::before, #confirm-items small { font-size: .82rem; color: var(--soft); font-variant-numeric: tabular-nums; }
+#confirm-items small { white-space: nowrap; }
+.confirm-modal:has(#confirm-items:not([hidden])) .dialog-tile {
+  color: var(--error); background: color-mix(in srgb,var(--error) 10%,var(--panel));
+}
+.confirm-modal:has(#confirm-items:not([hidden])) #confirm-action {
+  background: var(--error); color: var(--panel);
+}
+.confirm-modal:has(#confirm-items:not([hidden])) #confirm-action:hover { filter: brightness(.92); }
+.confirm-modal .dialog-actions { margin-top: 16px; }
+.confirm-modal button { min-height: 44px; min-width: 78px; }
+@media (max-height: 420px) {
+  .modal.confirm-modal { padding: 14px 18px; }
+  .confirm-modal .dialog-head { margin-bottom: 6px; }
+  #confirm-items, .confirm-modal .dialog-actions { margin-top: 9px; }
+}
 .modal[open] { animation: pair-in .19s ease-out both; }
 .modal::backdrop { background: #09172ba6; }
 @keyframes pair-in { from { opacity: 0; transform: translateY(9px); } }

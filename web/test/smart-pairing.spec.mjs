@@ -76,6 +76,7 @@ test("offline invites add peers to the same group without a server; selection fo
     await host.locator("#group-editor").screenshot({path:info.outputPath("group-editor-mobile.png")});
     await host.locator("#group-delete").click();
     await expect(host.locator("#confirm-dialog")).toBeVisible();
+    await expect(host.locator("#confirm-items li")).toHaveText(["新设备组","新设备组"]);
     await host.keyboard.press("Escape");
     await expect(host.locator("#group-delete")).toBeFocused();
     await expect(host.locator("#group-options input:checked")).toHaveCount(2);

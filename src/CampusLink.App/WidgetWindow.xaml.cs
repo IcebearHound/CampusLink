@@ -122,6 +122,10 @@ public partial class WidgetWindow : Window
     private void MoveWidget(object sender, MouseButtonEventArgs e) { if (!e.Handled && e.ButtonState == MouseButtonState.Pressed) DragMove(); }
     private void OpenMain(object sender, RoutedEventArgs e) => ((App)Application.Current).ShowMain();
     private void OpenFolder(object sender, RoutedEventArgs e) => main.OpenWorkspace(Files);
+    private void OpenRemoved(object sender, RoutedEventArgs e)
+    {
+        if (displayedFiles is { } files && ReferenceEquals(files,Files)) main.OpenRemovedWorkspaceFolder(files);
+    }
     private void HideWidget(object sender, RoutedEventArgs e)
     {
         if (transfer is null) ((App)Application.Current).HideWidget();
@@ -169,6 +173,9 @@ public partial class WidgetWindow : Window
 
     private void UpdateWorkspaceList(WorkspaceFiles files,IReadOnlyList<WorkspaceEntry>? entries)
     {
+        bool hasRemoved = Directory.Exists(files.RemovedRoot);
+        RemovedFiles.Visibility = hasRemoved ? Visibility.Visible : Visibility.Collapsed;
+        DragHint.Visibility = hasRemoved ? Visibility.Collapsed : Visibility.Visible;
         bool same=ReferenceEquals(displayedFiles,files);
         if (same && workspaceEntries is not null && entries is not null && workspaceEntries.SequenceEqual(entries))
         {
@@ -435,12 +442,12 @@ public partial class WidgetWindow : Window
         var selected = SelectedRows();
         if (selected.Length == 0 || displayedFiles is not { } files) return;
         if (!CanRemoveSelection) { Notice("请在连接和文件操作结束后移除。"); return; }
-        string target = selected.Length == 1 ? $"「{selected[0].Name}」" : $"所选的 {selected.Length} 项";
-        if (main.Prompt("移出本机共享区？",
-            $"{target}将移到「已移除文件」，不会永久删除，也不会影响对端已收到的副本。可在工作区文件夹旁的 -removed 文件夹找回。",
-            [("取消", 0), ("移除", 1)], owner: this) != 1) return;
+        var items = selected.Select(row => row.Entry).ToArray();
+        if (!WorkspaceRemoval.Confirm(this,"移出本机共享区？",items)) return;
         if (!ReferenceEquals(files,Files)) { Notice("工作区已切换，未移除文件。"); return; }
-        var result = await main.RemoveWorkspaceItemsAsync(files,selected.Select(row => row.Entry).ToArray());
+        if (!SelectedRows().Select(row=>row.Entry).ToHashSet().SetEquals(items))
+        { Notice("所选项目发生变化，请重新选择。"); return; }
+        var result = await main.RemoveWorkspaceItemsAsync(files,items);
         if (result is null) { Notice("工作区正在处理文件，请稍后移除。"); return; }
         WorkspaceList.UnselectAll();
         Notice(result.Value.Failed == 0 ? $"已移除 {result.Value.Removed} 项，可找回。" :

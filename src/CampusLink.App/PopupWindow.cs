@@ -36,10 +36,11 @@ internal sealed class PopupWindow : Window
 
     internal static void Notice(string title, string detail) => Message(null, title, detail, null);
 
-    internal static bool Confirm(Window? owner, string title, string detail, string action, string? icon = null) =>
-        Message(owner, title, detail, action, icon);
+    internal static bool Confirm(Window? owner, string title, string detail, string action, string? icon = null,
+        FrameworkElement? review = null) => Message(owner, title, detail, action, icon, review);
 
-    private static bool Message(Window? owner, string title, string detail, string? action, string? icon = null)
+    private static bool Message(Window? owner, string title, string detail, string? action, string? icon = null,
+        FrameworkElement? review = null)
     {
         var window = new PopupWindow(title, 465, owner);
         var body = new DockPanel { Margin = new(22,8,22,20) };
@@ -56,7 +57,7 @@ internal sealed class PopupWindow : Window
         if (action is not null)
         {
             var accept = new Button { Content = action, Margin = new(8,0,0,0) };
-            accept.SetResourceReference(StyleProperty, "Primary");
+            accept.SetResourceReference(StyleProperty, icon == "trash" ? "Destructive" : "Primary");
             if (icon is not null) CampusLink.UI.Glyph.SetIcon(accept, icon);
             accept.Click += (_, _) => window.DialogResult = true;
             buttons.Children.Add(accept);
@@ -70,6 +71,11 @@ internal sealed class PopupWindow : Window
         message.SetResourceReference(ForegroundProperty, "Soft");
         System.Windows.Automation.AutomationProperties.SetName(message, "提示内容");
         body.Children.Add(message);
+        if (review is not null)
+        {
+            DockPanel.SetDock(message, Dock.Top);
+            body.Children.Add(review);
+        }
         window.Loaded += (_, _) => dismiss.Focus();
         return window.ShowDialog() == true;
     }

@@ -151,7 +151,9 @@
      <Button DockPanel.Dock="Right" ui:Glyph.Icon="external" Content="打开共享文件夹" Click="OpenFolder" Style="{StaticResource Quiet}" Padding="5,3" MinHeight="28" FontSize="12"/>
      <Button DockPanel.Dock="Right" ui:Glyph.Icon="widget" Click="OpenMain" Style="{StaticResource Quiet}" Padding="5,3" MinHeight="25"
       ToolTip="打开主窗口" AutomationProperties.Name="打开主窗口"/>
-     <TextBlock Text="可拖出文件或文件夹" Style="{StaticResource Low}" FontSize="12" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+     <Button DockPanel.Dock="Left" x:Name="RemovedFiles" Visibility="Collapsed" ui:Glyph.Icon="history" Click="OpenRemoved" Content="已移除文件"
+      AutomationProperties.Name="打开已移除文件" Style="{StaticResource Quiet}" Padding="5,3" MinHeight="28" FontSize="12"/>
+     <TextBlock x:Name="DragHint" Text="可拖出文件或文件夹" Style="{StaticResource Low}" FontSize="12" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
     </DockPanel>
     <DockPanel x:Name="SelectionFooter" Visibility="Collapsed">
      <Button x:Name="SendSelection" DockPanel.Dock="Right" Style="{StaticResource Primary}" ui:Glyph.Icon="send" Content="发送" Click="ShareMenu"
