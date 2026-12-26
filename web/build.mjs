@@ -23,8 +23,11 @@ const index = (await readFile("public/index.html", "utf8")).replaceAll("__VERSIO
 await writeFile("dist/index.html", index);
 const files = ["index.html", ...bundles.sort(), "style.css", "theme.js", "campuslink.svg", "icon-180.png", "icon-192.png",
   "icon-512.png", "icon-maskable-512.png", "manifest.webmanifest"];
-const cache = createHash("sha256");
+// A change to the installation policy also needs an isolated cache while an
+// older worker is still serving connected tabs.
+const worker = await readFile("sw.js", "utf8");
+const cache = createHash("sha256").update(worker);
 for (const file of files) cache.update(await readFile("dist/" + file));
-await writeFile("dist/sw.js", (await readFile("sw.js", "utf8")).replace('"__CACHE__"', JSON.stringify("campuslink-" + cache.digest("hex").slice(0,16)))
+await writeFile("dist/sw.js", worker.replace('"__CACHE__"', JSON.stringify("campuslink-" + cache.digest("hex").slice(0,16)))
   .replace('"__FILES__"', JSON.stringify(files)));
 await writeFile("dist/.nojekyll", "");

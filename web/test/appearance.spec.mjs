@@ -68,6 +68,27 @@ test("Vector brand and the installed app icons load from the app shell", async (
   } finally { await context.setOffline(false); }
 });
 
+test("a new worker never stores the previous release's fresh HTTP cache entries", async ({ page, context }) => {
+  test.skip(!!process.env.CAMPUSLINK_WEB_TEST_ORIGIN, "Uses the local server's previous release fixture");
+  // Start on the same origin before the app has registered a service worker.
+  await page.goto("./theme.js");
+  const cached = await page.evaluate(async () => {
+    const names = ["./index.html", "./style.css"];
+    for (const path of names) await (await fetch(path, {headers:{"x-test-shell":"previous"}})).text();
+    return Promise.all(names.map(async path => (await (await fetch(path)).text()).includes("Previous shell")));
+  });
+  expect(cached).toEqual([true,true]);
+  await page.evaluate(async () => { await navigator.serviceWorker.register("./sw.js"); });
+  await expect.poll(() => page.evaluate(() => Boolean(navigator.serviceWorker.controller))).toBe(true);
+  await context.setOffline(true);
+  try {
+    await page.goto("./");
+    await expect(page.locator("#workspace-state")).toContainText("工作区还没有文件");
+    await expect(page.locator("body")).toHaveCSS("background-color", "rgb(244, 247, 252)");
+    await expect(page.locator("#create[data-unavailable] .tile")).toHaveCSS("background-color", "rgb(237, 243, 255)");
+  } finally { await context.setOffline(false); }
+});
+
 test("Narrow dark workspace keeps appearance and download accessible", async ({ page }, info) => {
   await page.setViewportSize({ width: 320, height: 850 });
   await page.emulateMedia({ colorScheme: "dark" });

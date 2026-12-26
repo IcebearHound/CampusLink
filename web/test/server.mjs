@@ -27,6 +27,11 @@ createServer(async (req,res) => {
   const name = path === "/CampusLink/" ? "index.html" : /^\/CampusLink\/([\w.-]+)$/.exec(path)?.[1];
   const type = name && headers[name.slice(name.lastIndexOf("."))];
   if (!type || name === "." || name === "..") return res.writeHead(404).end();
+  // Seed the normal HTTP cache with a still-fresh response from a prior release.
+  if (req.headers["x-test-shell"] === "previous" && (name === "index.html" || name === "style.css")) {
+    res.writeHead(200,{"Content-Type":type,"Cache-Control":"public, max-age=600"});
+    return res.end(name === "index.html" ? "<title>Previous shell</title>" : "/* Previous shell */");
+  }
   const file = fileURLToPath(new URL(name,dir));
   if (!(await stat(file).catch(() => null))?.isFile()) return res.writeHead(404).end();
   res.writeHead(200,{"Content-Type":type});

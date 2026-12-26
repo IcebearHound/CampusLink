@@ -1,7 +1,12 @@
 const cacheName = "__CACHE__";
 const files = "__FILES__";
 const urls = files.map(path => new URL(path, self.location).href);
-self.addEventListener("install", event => event.waitUntil(caches.open(cacheName).then(cache => cache.addAll(urls))));
+self.addEventListener("install", event => event.waitUntil((async () => {
+  // Pages can still have a fresh HTTP cache entry for the previous index and
+  // styles. Fetch this release together, without disturbing open sessions.
+  const cache = await caches.open(cacheName);
+  await cache.addAll(urls.map(url => new Request(url, {cache:"reload"})));
+})()));
 self.addEventListener("activate", event => event.waitUntil((async () => {
   for (const key of await caches.keys()) if (key.startsWith("campuslink-") && key !== cacheName) await caches.delete(key);
   await self.clients.claim();
