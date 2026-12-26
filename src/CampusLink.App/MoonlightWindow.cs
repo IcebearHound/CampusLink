@@ -49,6 +49,7 @@ internal sealed class MoonlightWindow
         var body=new StackPanel { Margin=new(22,8,22,20) };
         Window=new PopupWindow("IPv6 串流 · Moonlight",525,owner)
         {
+            Icon=RemoteDesktopTaskbar.CampusLinkIcon,
             MaxHeight=Math.Max(410,SystemParameters.WorkArea.Height-35),
             Content=new ScrollViewer { Content=body,VerticalScrollBarVisibility=ScrollBarVisibility.Auto }
         };
@@ -281,8 +282,10 @@ internal sealed class MoonlightWindow
             await target.CheckControlPortAsync(ip,timeout.Token);
             if (closing.IsCancellationRequested) return;
             var display=!pair && Adaptive ? MoonlightStream.DisplayMode(Window) : default;
-            using var launched=Process.Start(MoonlightStream.Command(path,target.MoonlightAddress(ip),pair,preset,overlay,display,
+            var launched=Process.Start(MoonlightStream.Command(path,target.MoonlightAddress(ip),pair,preset,overlay,display,
                 gameMouse:gameMouse.IsChecked==true));
+            if (pair) launched?.Dispose();
+            else if (launched is not null) _=BrandStandaloneStreamAsync(launched);
             string result=pair ? "请在 Sunshine 管理页输入 Moonlight 显示的 PIN；成功后回来开始串流。" :
                 preset==MoonlightQuality.Adaptive ? "已打开 Moonlight V+。实际分辨率和码率可在串流统计中查看。" :
                 "已打开 Moonlight。连接进度、画质统计和错误将显示在 Moonlight 中。";
@@ -298,6 +301,25 @@ internal sealed class MoonlightWindow
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
         { feedback.Text=ex.Message; }
         finally { if (!closing.IsCancellationRequested) form.IsEnabled=true; }
+    }
+
+    // The settings dialog may close before the decoder creates its SDL window.
+    private static async Task BrandStandaloneStreamAsync(Process launched)
+    {
+        using (launched)
+        {
+            var start=Stopwatch.GetTimestamp();
+            while (!launched.HasExited && Stopwatch.GetElapsedTime(start)<TimeSpan.FromSeconds(30))
+            {
+                var stream=MoonlightViewer.FindStreamWindow(launched.Id,hideLauncher:false);
+                if (stream!=0)
+                {
+                    RemoteDesktopTaskbar.BrandStream(stream);
+                    return;
+                }
+                await Task.Delay(150);
+            }
+        }
     }
 
     private void OpenGuide()

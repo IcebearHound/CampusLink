@@ -29,7 +29,7 @@ internal static partial class Program
         var target=new Window
         {
             Title=AppProbeTitle,Width=610,Height=420,Left=140,Top=100,WindowStartupLocation=WindowStartupLocation.Manual,
-            Icon=BitmapFrame.Create(new Uri("pack://application:,,,/CampusLink;component/Assets/RemoteDesktop.ico")),
+            Icon=RemoteDesktopTaskbar.CampusLinkIcon,
             Content=new Grid
             {
                 Background=new SolidColorBrush(NoteColor),

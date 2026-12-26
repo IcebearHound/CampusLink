@@ -541,6 +541,7 @@ internal static class StreamingDesktopProbe
             await WaitForOverlayAsync();
             Check((GetWindowLong(hwnd,-16)&windowChrome)==windowChrome,
                 "The windowed stream must have native caption buttons and a resize frame.");
+            CheckStreamIcons(hwnd);
             string[] names=["最小化","退出全屏","关闭远程桌面"];
             var buttons=names.Select(name=>Elements<Button>(viewer).Single(button=>AutomationProperties.GetName(button)==name)).ToArray();
             Check(buttons.All(button=>!button.IsVisible) &&
@@ -749,6 +750,7 @@ internal static class StreamingDesktopProbe
                 ()=>false,_=>true,priorView:minimizedView);
             try
             {
+                CheckStreamIcons(replacementHwnd);
                 Check(replacementViewer.CaptureView() is { Fullscreen:true, Minimized:true, Hud.Visible:false } restoredView &&
                     restoredView.Hud==movedState with { Visible=false } && !replacementViewer.AllowUpshift && replacementViewer.AllowDownshift,
                     "Replacing the video window must retain fullscreen, minimized state, HUD layout and the session switching options.");
@@ -808,6 +810,29 @@ internal static class StreamingDesktopProbe
     private readonly record struct Rect(int Left,int Top,int Right,int Bottom);
     [StructLayout(LayoutKind.Sequential)]
     private struct NativePoint { public int X,Y; }
+    private static void CheckStreamIcons(nint hwnd)
+    {
+        static byte[] Pixels(nint handle)
+        {
+            var image=Imaging.CreateBitmapSourceFromHIcon(handle,Int32Rect.Empty,BitmapSizeOptions.FromEmptyOptions());
+            var pixels=new byte[image.PixelWidth*image.PixelHeight*4];
+            image.CopyPixels(pixels,image.PixelWidth*4,0);
+            return pixels;
+        }
+
+        for (int kind=0;kind<=1;kind++)
+        {
+            var size=kind==0 ? System.Windows.Forms.SystemInformation.SmallIconSize : System.Windows.Forms.SystemInformation.IconSize;
+            using var source=Application.GetResourceStream(new("pack://application:,,,/CampusLink;component/Assets/CampusLink.ico")).Stream;
+            using var expected=new System.Drawing.Icon(source,size);
+            Check(SendMessageTimeout(hwnd,0x7f,kind,0,2,500,out var icon)!=0 && icon!=0 &&
+                Pixels(icon).AsSpan().SequenceEqual(Pixels(expected.Handle)),
+                $"The native Moonlight window must use the CampusLink icon (WM_GETICON {kind}).");
+        }
+    }
+
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)]
+    private static extern nint SendMessageTimeout(nint hwnd,uint message,nint wParam,nint lParam,uint flags,uint timeout,out nint result);
     [DllImport("user32.dll")] private static extern bool GetWindowRect(nint hwnd,out Rect rect);
     [DllImport("user32.dll")] private static extern bool GetClientRect(nint hwnd,out Rect rect);
     [DllImport("user32.dll")] private static extern bool ClientToScreen(nint hwnd,ref NativePoint point);

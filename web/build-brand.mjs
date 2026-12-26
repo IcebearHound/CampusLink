@@ -8,9 +8,9 @@ const mark = await readFile(fromHere("public/campuslink.svg"), "utf8");
 const folderSource = await readFile(fromHere("../ui/WorkspaceFolder.svg"), "utf8");
 const defs = mark.match(/<defs>[\s\S]*?<\/defs>/)[0];
 const folder = folderSource.replace("<path", defs + "\n  <path").replace("../web/public/campuslink.svg#relay", "#relay");
-// Only system-masked assets carry a full-bleed plate; the app and web use the bare letters.
-const maskable = mark.replace(/<use id="brand-mark"[^>]*\/>/,
-  '<rect width="64" height="64" fill="#10234D"/>\n  <use href="#relay" fill="#F3F7FF" transform="translate(6.4 6.4) scale(.8)"/>');
+// System masks supply the corners. Keep both letters inside the 80% safe circle.
+const maskable = mark.replace('rx="16"', 'rx="0"')
+  .replace(/<use [^>]+\/>/, '<g transform="translate(3.84 3.84) scale(.88)">$&</g>');
 
 const browser = await chromium.launch({ channel: "chromium" });
 try {

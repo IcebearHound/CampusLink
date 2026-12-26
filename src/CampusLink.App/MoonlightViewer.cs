@@ -37,11 +37,12 @@ internal sealed partial class MoonlightViewer : Window
         Action<bool> focusChanged,Action stop,Action displayOff,Func<bool> getSystemShortcuts,Func<bool,bool> setSystemShortcuts,
         WindowState initialState=WindowState.Normal,
         ViewState? priorView=null,bool clipboardEnabled=true,Action? openApps=null,Action<Window>? openTransfer=null,
-        bool initialGameMouse=false)
+        bool initialGameMouse=false,RemoteDeviceShortcut? shortcut=null)
     {
         this.stream=stream;
         this.focusChanged=focusChanged;
         Title=title;
+        Icon=RemoteDesktopTaskbar.CampusLinkIcon;
         WindowStyle=WindowStyle.None;
         ResizeMode=ResizeMode.NoResize;
         WindowStartupLocation=WindowStartupLocation.Manual;
@@ -52,6 +53,7 @@ internal sealed partial class MoonlightViewer : Window
         Width=Height=1;
         new WindowInteropHelper(this).Owner=stream;
         _=SetWindowText(stream,title);
+        RemoteDesktopTaskbar.BrandStream(stream,shortcut);
         EnsureWindowedFrame();
         if (priorView is { } prior && prior.Placement.Length!=0) _=SetWindowPlacement(stream,prior.Placement);
         else if (initialState==WindowState.Maximized) _=ShowWindow(stream,3); // SW_MAXIMIZE
@@ -348,7 +350,9 @@ internal sealed partial class MoonlightViewer : Window
     [GeneratedRegex(@"Video stream is ([1-9][0-9]{0,4})x([1-9][0-9]{0,4})x([1-9][0-9]{0,2}) \(format 0x[0-9a-f]+\)")]
     private static partial Regex StreamMode();
 
-    internal static nint FindStreamWindow(int process)
+    internal static nint FindStreamWindow(int process) => FindStreamWindow(process,hideLauncher:true);
+
+    internal static nint FindStreamWindow(int process,bool hideLauncher)
     {
         nint found=0;
         var name=new StringBuilder(64);
@@ -362,7 +366,7 @@ internal sealed partial class MoonlightViewer : Window
             {
                 if (found==0) found=hwnd;
             }
-            else if (windowClass.StartsWith("Qt",StringComparison.Ordinal) &&
+            else if (hideLauncher && windowClass.StartsWith("Qt",StringComparison.Ordinal) &&
                 windowClass.Contains("QWindow",StringComparison.Ordinal))
                 _=ShowWindowAsync(hwnd,0); // SW_HIDE. Keep the Qt launcher alive to run the CLI.
             return true;

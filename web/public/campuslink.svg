@@ -1,14 +1,24 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
   <title>CampusLink</title>
-  <style>
-    :root { color: #3D62ED; }
-    @media (prefers-color-scheme: dark) { :root { color: #9CB9FF; } }
-  </style>
   <defs>
+    <linearGradient id="blue" x1=".12" y1="0" x2=".85" y2="1">
+      <stop stop-color="#259FFF"/>
+      <stop offset=".52" stop-color="#225BF0"/>
+      <stop offset="1" stop-color="#3331B7"/>
+    </linearGradient>
+    <linearGradient id="ice" gradientUnits="userSpaceOnUse" x1="17" y1="32" x2="29" y2="49">
+      <stop stop-color="#FFF"/>
+      <stop offset="1" stop-color="#A8D5FF"/>
+    </linearGradient>
+    <linearGradient id="mint" x1="0" y1="1" x2=".75" y2=".4">
+      <stop stop-color="#3EDDD9"/>
+      <stop offset="1" stop-color="#85FFE1"/>
+    </linearGradient>
     <g id="relay">
-      <path d="M46 10H28C15.9 10 7 19.6 7 32s8.9 22 21 22h2l4.2-10.5H28c-6.3 0-10.3-4.6-10.3-11.5S21.7 20.5 28 20.5h12Z"/>
-      <path d="M46.2 26h12L47.9 43.5h11.6L53.3 54H35Z"/>
+      <path fill="url(#ice)" d="M44 13H29a19 19 0 1 0 0 38h2l4.62-8H29a11 11 0 1 1 0-22h10.38Z"/>
+      <path fill="url(#mint)" d="M39 25h9.24L37.85 43H54l-4.62 8H29a19 19 0 0 1-4.68-.59Z"/>
     </g>
   </defs>
-  <use id="brand-mark" href="#relay" fill="currentColor"/>
+  <rect width="64" height="64" rx="16" fill="url(#blue)"/>
+  <use href="#relay" transform="translate(.75 0)"/>
 </svg>

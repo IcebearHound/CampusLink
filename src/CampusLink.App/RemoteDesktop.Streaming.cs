@@ -518,7 +518,7 @@ internal sealed partial class RemoteDesktop
                 ()=>ForwardStreamSystemShortcuts,TrySetStreamSystemShortcuts,
                 s.Viewer?.WindowState ?? WindowState.Normal,viewState,clipboardEnabled,
                 s.Peer.Wire.SupportsRemoteAppWindows ? ()=>OpenAppPicker(s) : null,openTransfer:TransferAction(s),
-                initialGameMouse:gameMouse);
+                initialGameMouse:gameMouse,shortcut:s.Peer.Shortcut);
             if (session!=s) { viewer.Dismiss(); return; }
             s.StreamViewer=viewer;
             viewer.Closed+=(_,_)=> { if (session==s) TrySend(s.Peer,s.Id,DesktopMessage.StreamAdminInput,[0]); };
