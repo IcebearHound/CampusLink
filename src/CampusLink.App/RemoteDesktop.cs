@@ -275,7 +275,12 @@ internal sealed partial class RemoteDesktop : IDisposable
             { End(s,"无法验证本机的设备身份，未发起远程桌面。",send:false); return; }
             if (!TrySend(s.Peer,s.Id,s.Streaming ? DesktopMessage.StreamRequest : s.App ? DesktopMessage.AppRequest : DesktopMessage.Request,proof ?? []))
                 RequestFailed(s,"请求无法发送。");
-            else if (!s.Peer.Wire.SupportsRequestReceipt)
+            else if (s.Streaming && WorkspaceOwner is { } workspace)
+            {
+                // Local extraction only. Neither pairing nor launching is allowed before StreamReady.
+                s.PreparedClient=PrepareClient(workspace,s.Life.Token);
+            }
+            if (session==s && !s.Peer.Wire.SupportsRequestReceipt)
             {
                 s.Viewer?.WaitingForPeer(received:false);
                 s.AppPicker?.SetStatus("请求已发送，等待对方同意…");

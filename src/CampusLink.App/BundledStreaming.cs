@@ -103,6 +103,9 @@ internal sealed class BundledStreaming(string profileRoot,string? appRoot=null)
         // V+ defaults to a native floating menu. The managed window uses DesktopHud instead.
         changed|=Set("overlaymenuplacement","0");
         changed|=Set("connwarnings","false");
+        // Desktop mode intentionally uses an absolute mouse. V+ otherwise holds
+        // every launch for a 3.5 s game warning in its hidden StreamSegue window.
+        changed|=Set("confwarnings","false");
         if (!changed) return;
 
         bool Set(string key,string value)

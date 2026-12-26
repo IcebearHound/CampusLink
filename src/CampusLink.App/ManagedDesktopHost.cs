@@ -23,6 +23,12 @@ internal sealed class ManagedDesktopHost : IDisposable
     private bool hasStreamed;
     internal int InitialClientCount { get; private set; }
     internal StreamSourceSize? SourceSize { get; private set; }
+    private Task<StreamSourceSize?>? pairingMeasurement;
+
+    internal async Task FinishPairingMeasurementAsync()
+    {
+        if (pairingMeasurement is { } measurement) SourceSize=await measurement;
+    }
 
     internal static async Task<ManagedDesktopHost> StartAsync(string root,string executable,string verifiedKey,CancellationToken token)
     {
@@ -100,7 +106,11 @@ internal sealed class ManagedDesktopHost : IDisposable
                                 if (process.Process.HasExited) throw new IOException("内置 Sunshine 启动时已退出。");
                                 await Task.Delay(100,startup.Token);
                             }
-                            host.SourceSize=await capture.WaitForSizeAsync(startup.Token,token);
+                            // PIN exchange only needs the authenticated API and control port.
+                            // Keep measuring in parallel; only the actual stream needs the size.
+                            if (host.InitialClientCount==0)
+                                host.pairingMeasurement=capture.WaitForSizeAsync(token,token);
+                            else host.SourceSize=await capture.WaitForSizeAsync(startup.Token,token);
                             token.ThrowIfCancellationRequested();
                             if (!host.Running) throw new IOException("内置 Sunshine 启动时已退出。");
                             return host;

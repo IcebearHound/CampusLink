@@ -7,6 +7,9 @@ internal sealed partial class RemoteDesktop
     private sealed record LinkCheck(Peer Peer,Guid Id,DesktopLinkMonitor Monitor);
     private LinkCheck? linkCheck;
 
+    internal static bool EnoughLinkSamples(DesktopLinkQuality quality) =>
+        quality is { Bars:4,ProbeCount:>=3,TimeoutCount:0 } or { ProbeCount:>=5 };
+
     internal async Task<DesktopLinkQuality?> CheckLinkAsync(Peer peer,CancellationToken token,Action<DesktopLinkQuality> report)
     {
         var wire=peer.Wire;
@@ -23,7 +26,11 @@ internal sealed partial class RemoteDesktop
                 if (disposed || linkCheck!=check) return null;
                 int queued=wire.BufferedBytes;
                 check.Monitor.Tick(queued);
-                report(check.Monitor.Snapshot());
+                var quality=check.Monitor.Snapshot();
+                // Three clean replies are enough for the automatic preset. Keep the
+                // full probe window for jitter, queues and outstanding replies.
+                if (EnoughLinkSamples(quality)) return quality;
+                report(quality);
                 if (sample<5 && queued<384*1024)
                 {
                     int length=check.Monitor.StartProbe(request,requestQueue:true);

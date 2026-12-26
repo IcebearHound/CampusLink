@@ -6,12 +6,20 @@ using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
 using CampusLink.App;
+using CampusLink.Core;
 
 internal static class StreamStartupChecks
 {
     internal static async Task RunAsync(CancellationToken token)
     {
         CheckFirewallRules();
+        var clean=new DesktopLinkQuality(4,12,2,0,3,0,0);
+        Check(RemoteDesktop.EnoughLinkSamples(clean) &&
+            !RemoteDesktop.EnoughLinkSamples(clean with { ProbeCount=2 }) &&
+            !RemoteDesktop.EnoughLinkSamples(clean with { Bars=3 }) &&
+            !RemoteDesktop.EnoughLinkSamples(clean with { Bars=2,TimeoutCount=1 }) &&
+            RemoteDesktop.EnoughLinkSamples(clean with { Bars=2,ProbeCount=5 }),
+            "only finish early on clean links or after all five results");
         int reads=0;
         Check(await RemoteDesktop.WaitForPairedClient(_=>Task.FromResult(++reads<3 ? 0 : 1),token)==1 && reads==3,
             "do not require another PIN while Sunshine publishes the first pairing");
@@ -81,6 +89,31 @@ internal static class StreamStartupChecks
             var timer=Stopwatch.StartNew();
             Check(!await ManagedDesktopHost.PortsOccupiedAsync(port,0,token),"closed listener should allow launch");
             Console.WriteLine($"PASS managed stream startup: prior encoder, guarded fallback, capture readiness, free port check {timer.Elapsed.TotalMilliseconds:F1} ms");
+        }
+        finally { root.Delete(true); }
+    }
+
+    internal static async Task CheckLoopbackAsync(CancellationToken token)
+    {
+        var root=Directory.CreateTempSubdirectory("campuslink-linkcheck-");
+        try
+        {
+            using var a=new BrowserRtc(true,useStun:false,desktopEnabled:true);
+            using var b=new BrowserRtc(false,useStun:false,desktopEnabled:true);
+            using var left=new BrowserTransfers(root.FullName);
+            using var right=new BrowserTransfers(root.FullName);
+            b.RemoteDescription(await a.LocalDescriptionAsync(true,token),true);
+            a.RemoteDescription(await b.LocalDescriptionAsync(false,token),false);
+            await Task.WhenAll(left.AttachAsync(a,token),right.AttachAsync(b,token));
+            using var viewer=new RemoteDesktop(new(),_=>{});
+            using var host=new RemoteDesktop(new(),_=>{});
+            var peer=viewer.Track(left.Desktop,"Host")!;
+            host.Track(right.Desktop,"Viewer");
+            var timer=Stopwatch.StartNew();
+            var sample=await viewer.CheckLinkAsync(peer,token,_=>{});
+            Check(sample is { ProbeCount:>=3,LatencyMs:not null } && !viewer.SessionActive && !host.SessionActive,
+                "preflight must measure the live channel without requesting control");
+            Console.WriteLine($"PASS loopback preflight: {sample!.Value.ProbeCount} results in {timer.ElapsedMilliseconds} ms, {sample.Value.Bars} bars");
         }
         finally { root.Delete(true); }
     }

@@ -214,9 +214,6 @@ internal sealed partial class RemoteDesktop
             s.RequestReceived=s.StreamPeerApproved=true;
             Interlocked.Exchange(ref s.LastHeard,clock.GetTimestamp());
             s.Viewer?.SetPending("对方已允许控制，正在准备两端的串流组件…");
-            // Prepare the local client while the peer starts Sunshine. Launch only after StreamReady.
-            if (WorkspaceOwner is { } workspace)
-                s.PreparedClient=PrepareClient(workspace,s.Life.Token);
         }
         // The host sends only a profile mask. The viewer can report a failed launch,
         // but only a local user action can start the administrator helper.
@@ -360,6 +357,8 @@ internal sealed partial class RemoteDesktop
             if (session!=s || !s.AwaitingPin) return;
             if (clients!=1)
             { End(s,"Sunshine 未完成此设备的配对，请重新发起。"); return; }
+            await host.FinishPairingMeasurementAsync();
+            if (session!=s || !s.AwaitingPin || token.IsCancellationRequested) return;
             s.AwaitingPin=false;
             ReadyToStream(s);
         }

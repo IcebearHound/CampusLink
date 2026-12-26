@@ -513,10 +513,13 @@ internal sealed partial class BrowserWorkspace
             current.Lifetime.CancelAfter(limit);
             var ct=current.Lifetime.Token;
             if (!automatic || knownNotice.Text.Length==0) KnownStatus($"正在联系「{target.Name}」…");
-            relayOperation=true;
-            await relay.WaitAsync(ct);
-            relayOperation=false;
-            var sdp=await current.Rtc.LocalDescriptionAsync(true,ct);
+            // A cold mailbox and ICE gathering are independent. Do not post an offer
+            // until the reply subscription is live, or dispose the RTC while gathering.
+            var subscription=relay.WaitAsync(ct);
+            var description=current.Rtc.LocalDescriptionAsync(true,ct);
+            try { await Task.WhenAll(subscription,description); }
+            catch { relayOperation=!subscription.IsCompletedSuccessfully; throw; }
+            var sdp=await description;
             relayOperation=true;
             bool expectsReceipt=canWake && target.ReconnectReceipt;
             var offer=new KnownSignal(current.SavedRequest,"offer",current.KnownExpires,sdp,Automatic:automatic,Receipt:expectsReceipt);

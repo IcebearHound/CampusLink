@@ -69,14 +69,14 @@ internal static class MoonlightProbe
             expected[3]="screencombinationmode=-1";
             expected[4]="streamresolutionscale=false";
             expected[5]="remotefps=false";
-            Check(File.ReadAllLines(managedIni).SequenceEqual(expected.Take(1).Append("connwarnings=false").Append("overlaymenuplacement=0").Append("sunshineabr=true").Concat(expected.Skip(1))) && File.ReadAllText(ini)==savedPreferences,
+            Check(File.ReadAllLines(managedIni).SequenceEqual(expected.Take(1).Append("confwarnings=false").Append("connwarnings=false").Append("overlaymenuplacement=0").Append("sunshineabr=true").Concat(expected.Skip(1))) && File.ReadAllText(ini)==savedPreferences,
                 "The managed client must ignore copied scaling, layout and FPS overrides without disturbing standalone preferences.");
-            File.WriteAllText(managedIni,savedPreferences.Replace("screencombinationmode=3","sunshineabr=false\ncustomscreenmode=3",StringComparison.Ordinal));
+            File.WriteAllText(managedIni,savedPreferences.Replace("screencombinationmode=3","sunshineabr=false\nconfwarnings=true\ncustomscreenmode=3",StringComparison.Ordinal));
             await bundle.PrepareAsync(BundledStreaming.Client,token,managedClient:true);
             Check(File.ReadAllLines(managedIni).SequenceEqual(new[] { "[General]", "connwarnings=false", "overlaymenuplacement=0", "screencombinationmode=-1",
-                "width=2560", "height=1440", "sunshineabr=true", "customscreenmode=3", "streamresolutionscale=false",
+                "width=2560", "height=1440", "sunshineabr=true", "confwarnings=false", "customscreenmode=3", "streamresolutionscale=false",
                 "remotefps=false", "remotefpsrate=60", "[hosts]", "1\\hostname=测试电脑" }),
-                "An existing managed profile must not pin the host to its saved 60 FPS override.");
+                "An existing managed profile must skip the hidden launch warning and ignore its saved 60 FPS override.");
             var window=new MoonlightWindow(null,profile,app).Window;
             var content=(ScrollViewer)window.Content;
             content.Measure(new Size(525,525));
