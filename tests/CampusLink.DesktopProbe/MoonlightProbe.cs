@@ -61,7 +61,7 @@ internal static class MoonlightProbe
             Check(!File.Exists(snapshot),"An upgraded managed host would restore the old display mode on startup.");
             BundledStreamHost.PrepareDisplayRecovery(host,managed:false);
             Check(File.ReadAllText(snapshot)=="previous display mode","A managed connection lost standalone display recovery.");
-            const string savedPreferences="[General]\nwidth=2560\nheight=1440\nscreencombinationmode=3\nstreamresolutionscale=true\nremotefps=true\nremotefpsrate=60\n[hosts]\n1\\hostname=测试电脑\n";
+            const string savedPreferences="[General]\nwidth=2560\nheight=1440\nscreencombinationmode=3\nstreamresolutionscale=true\nremotefps=true\nremotefpsrate=60\npointerregionlock=2\n[hosts]\n1\\hostname=测试电脑\n";
             File.WriteAllText(ini,savedPreferences);
             string managed=await bundle.PrepareAsync(BundledStreaming.Client,token,managedClient:true);
             string managedIni=Path.Combine(Path.GetDirectoryName(managed)!,"Moonlight Game Streaming Project","Moonlight.ini");
@@ -69,12 +69,14 @@ internal static class MoonlightProbe
             expected[3]="screencombinationmode=-1";
             expected[4]="streamresolutionscale=false";
             expected[5]="remotefps=false";
+            expected[7]="pointerregionlock=1";
             Check(File.ReadAllLines(managedIni).SequenceEqual(expected.Take(1).Append("autoupdatecheck=false").Append("mdns=false")
                 .Append("confwarnings=false").Append("connwarnings=false").Append("overlaymenuplacement=0").Append("sunshineabr=true").Concat(expected.Skip(1))) && File.ReadAllText(ini)==savedPreferences,
                 "The managed client must ignore copied scaling, layout and FPS overrides without disturbing standalone preferences.");
-            File.WriteAllText(managedIni,savedPreferences.Replace("screencombinationmode=3","sunshineabr=false\nconfwarnings=true\ncustomscreenmode=3",StringComparison.Ordinal));
+            File.WriteAllText(managedIni,savedPreferences.Replace("pointerregionlock=2\n","",StringComparison.Ordinal)
+                .Replace("screencombinationmode=3","sunshineabr=false\nconfwarnings=true\ncustomscreenmode=3",StringComparison.Ordinal));
             await bundle.PrepareAsync(BundledStreaming.Client,token,managedClient:true);
-            Check(File.ReadAllLines(managedIni).SequenceEqual(new[] { "[General]", "autoupdatecheck=false", "mdns=false", "connwarnings=false", "overlaymenuplacement=0", "screencombinationmode=-1",
+            Check(File.ReadAllLines(managedIni).SequenceEqual(new[] { "[General]", "autoupdatecheck=false", "mdns=false", "connwarnings=false", "pointerregionlock=1", "overlaymenuplacement=0", "screencombinationmode=-1",
                 "width=2560", "height=1440", "sunshineabr=true", "confwarnings=false", "customscreenmode=3", "streamresolutionscale=false",
                 "remotefps=false", "remotefpsrate=60", "[hosts]", "1\\hostname=测试电脑" }),
                 "An existing managed profile must skip the hidden launch warning and ignore its saved 60 FPS override.");

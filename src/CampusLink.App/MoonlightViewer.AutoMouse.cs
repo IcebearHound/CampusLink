@@ -41,7 +41,7 @@ internal sealed partial class MoonlightViewer
             }
             return;
         }
-        if (directInput || !AutoMouse || pointerLocked is not { } locked || hud.Menu.IsOpen || hud.Dragging ||
+        if (!AutoMouse || pointerLocked is not { } locked || hud.Menu.IsOpen || hud.Dragging ||
             desktopCover.IsVisible || inputNotice.IsVisible || IsIconic(stream)) return;
         if (autoMousePaused)
         {
@@ -58,10 +58,10 @@ internal sealed partial class MoonlightViewer
 
         // A one-time administrator grant must not be lost to an automatic switch.
         // A trusted helper can resume when the game returns to desktop input.
-        if (sendSurface is not null && !automaticAdmin) return;
+        if (sendAdmin is not null && !automaticAdmin) return;
         if (!streamActive)
         {
-            if (automaticAdmin && CanSendSurface && PointerOverStream()) _=SetForegroundWindow(stream);
+            if (automaticAdmin && CanSendAdmin && PointerOverStream()) _=SetForegroundWindow(stream);
             return;
         }
         if (locked && !PointerOverStream()) return;

@@ -7,7 +7,7 @@ internal sealed partial class MoonlightViewer
 {
     // Non-zero alpha makes a layered HWND take clicks instead of passing the
     // same event to SDL. Keep the HUD above it and the native frame outside it.
-    private readonly Border inputSurface=new()
+    private readonly Border adminSurface=new()
     {
         Background=new SolidColorBrush(Color.FromArgb(1,0,0,0)),Focusable=true,Visibility=Visibility.Collapsed
     };
@@ -18,32 +18,10 @@ internal sealed partial class MoonlightViewer
         Visibility=Visibility.Collapsed,IsHitTestVisible=false,
         Child=new TextBlock { Text="管理员控制已开启 · 点击画面操作",Foreground=Brushes.White,TextWrapping=TextWrapping.Wrap }
     };
-    private Action<DesktopInput>? sendSurface;
+    private Action<DesktopInput>? sendAdmin;
     private bool automaticAdmin;
-    private bool directInput;
-    private MenuItem? directChoice;
     private MenuItem? inputChoice;
     private Action? switchInput;
-
-    internal void OfferDirectInput(bool enabled,Action<bool> select)
-    {
-        if (directChoice is not null) return;
-        directChoice=new MenuItem
-        {
-            Header="桌面鼠标兼容模式",IsCheckable=true,IsChecked=enabled,
-            ToolTip="远程指针被困在小范围时开启。直接按画面位置控制，暂停游戏鼠标和管理员控制。"
-        };
-        directChoice.SetResourceReference(Control.ForegroundProperty,"Ink");
-        directChoice.Click+=(_,_)=>select(directChoice.IsChecked);
-        hud.Menu.Items.Insert(hud.Menu.Items.IndexOf(gameMouse),directChoice);
-        UpdateDirectChoice();
-    }
-
-    private void UpdateDirectChoice()
-    {
-        if (directChoice is not null)
-            directChoice.IsEnabled=!GameMouse && (sendSurface is null || automaticAdmin || directInput);
-    }
 
     internal void ShowInputChoice(Action? change,bool normal)
     {
@@ -59,81 +37,70 @@ internal sealed partial class MoonlightViewer
         inputChoice.Visibility=change is null ? Visibility.Collapsed : Visibility.Visible;
     }
     private StreamSourceSize source;
-    private DesktopKeyboardCapture? surfaceKeys;
+    private DesktopKeyboardCapture? adminKeys;
     private readonly HashSet<int> buttons=[];
-    private bool CanSendSurface=>sendSurface is not null && desktopCover.Visibility!=Visibility.Visible &&
-        !closed && IsActive && inputSurface.IsKeyboardFocused;
+    private bool CanSendAdmin=>sendAdmin is not null && desktopCover.Visibility!=Visibility.Visible &&
+        !closed && IsActive && adminSurface.IsKeyboardFocused;
 
-    internal void SetAdminInput(StreamSourceSize? size,Action<DesktopInput>? send,bool automatic=false) =>
-        SetSurfaceInput(size,send,automatic,direct:false);
-
-    internal void SetDirectInput(StreamSourceSize size,Action<DesktopInput>? send) =>
-        SetSurfaceInput(size,send,automatic:false,direct:send is not null);
-
-    private void SetSurfaceInput(StreamSourceSize? size,Action<DesktopInput>? send,bool automatic,bool direct)
+    internal void SetAdminInput(StreamSourceSize? size,Action<DesktopInput>? send,bool automatic=false)
     {
-        ReleaseSurfaceInput();
-        surfaceKeys?.Dispose();
-        surfaceKeys=null;
-        if (directInput && !direct) ShowMouseHint(false);
-        sendSurface=send;
+        ReleaseAdminInput();
+        adminKeys?.Dispose();
+        adminKeys=null;
+        sendAdmin=send;
         automaticAdmin=automatic;
-        directInput=direct;
-        autoMouse.IsEnabled=!direct;
-        if (directChoice is not null) directChoice.IsChecked=direct;
-        UpdateDirectChoice();
         gameMouse.IsEnabled=send is null;
-        inputSurface.Visibility=send is null ? Visibility.Collapsed : Visibility.Visible;
+        adminSurface.Visibility=send is null ? Visibility.Collapsed : Visibility.Visible;
         if (size is { } area && send is not null)
         {
             source=area;
-            if (!direct) inputNotice.Visibility=Visibility.Collapsed;
-            ShowMouseHint(direct,"桌面鼠标兼容模式 · 点击画面操作");
-            surfaceKeys=new(Dispatcher,new WindowInteropHelper(this).Handle,()=>CanSendSurface,
+            ShowMouseHint(false);
+            inputNotice.Visibility=Visibility.Collapsed;
+            adminKeys=new(Dispatcher,new WindowInteropHelper(this).Handle,()=>CanSendAdmin,
                 vk=>vk==0x7a || vk==0x1b && fullscreen,
                 (vk,down)=>send(new(down ? DesktopInputKind.KeyDown : DesktopInputKind.KeyUp,Detail:vk)));
         }
-        adminNotice.Visibility=!direct && send is not null && desktopCover.Visibility!=Visibility.Visible ?
+        adminNotice.Visibility=send is not null && desktopCover.Visibility!=Visibility.Visible ?
             Visibility.Visible : Visibility.Collapsed;
     }
 
-    private void AttachSurfaceInput(Func<bool> forwardShortcuts)
+    private void AttachAdminInput(Func<bool> forwardShortcuts)
     {
         bool PointAt(MouseEventArgs e,out ushort x,out ushort y) =>
-            MapInput(source,inputSurface.RenderSize,e.GetPosition(inputSurface),inputSurface.IsMouseCaptured,out x,out y);
-        inputSurface.MouseDown+=(_,e)=>Button(e,true);
-        inputSurface.MouseUp+=(_,e)=>Button(e,false);
+            MapInput(source,adminSurface.RenderSize,e.GetPosition(adminSurface),adminSurface.IsMouseCaptured,out x,out y);
+        adminSurface.MouseDown+=(_,e)=>Button(e,true);
+        adminSurface.MouseUp+=(_,e)=>Button(e,false);
         void Button(MouseButtonEventArgs e,bool down)
         {
-            if (sendSurface is null || desktopCover.IsVisible || !PointAt(e,out ushort x,out ushort y)) return;
+            if (sendAdmin is null || desktopCover.IsVisible || !PointAt(e,out ushort x,out ushort y)) return;
             int button=e.ChangedButton switch { MouseButton.Left=>1,MouseButton.Right=>2,MouseButton.Middle=>3,MouseButton.XButton1=>4,_=>5 };
             if (down)
             {
                 if (!IsActive) Activate();
-                inputSurface.Focus();
-                if (!CanSendSurface || !inputSurface.CaptureMouse()) return;
-                if (forwardShortcuts()) surfaceKeys?.TryInstall(prioritize:true);
+                adminSurface.Focus();
+                if (!CanSendAdmin || !adminSurface.CaptureMouse()) return;
+                if (forwardShortcuts()) adminKeys?.TryInstall(prioritize:true);
                 buttons.Add(button);
             }
             else if (!buttons.Remove(button)) return;
-            sendSurface(new(down ? DesktopInputKind.MouseDown : DesktopInputKind.MouseUp,x,y,button));
-            if (!down && buttons.Count==0) inputSurface.ReleaseMouseCapture();
+            sendAdmin(new(down ? DesktopInputKind.MouseDown : DesktopInputKind.MouseUp,x,y,button));
+            if (!down && buttons.Count==0) adminSurface.ReleaseMouseCapture();
             e.Handled=true;
         }
-        inputSurface.MouseMove+=(_,e)=>
+        adminSurface.MouseMove+=(_,e)=>
         {
-            if (CanSendSurface && PointAt(e,out ushort x,out ushort y)) sendSurface!(new(DesktopInputKind.Move,x,y));
+            if (CanSendAdmin && PointAt(e,out ushort x,out ushort y)) sendAdmin!(new(DesktopInputKind.Move,x,y));
         };
-        inputSurface.MouseWheel+=(_,e)=>
+        adminSurface.MouseWheel+=(_,e)=>
         {
-            if (CanSendSurface && PointAt(e,out ushort x,out ushort y))
-                sendSurface!(new(DesktopInputKind.Wheel,x,y,Math.Clamp(e.Delta,-1200,1200)));
+            if (CanSendAdmin && PointAt(e,out ushort x,out ushort y))
+                sendAdmin!(new(DesktopInputKind.Wheel,x,y,Math.Clamp(e.Delta,-1200,1200)));
         };
-        inputSurface.PreviewKeyDown+=(_,e)=>KeyEvent(e,true);
-        inputSurface.PreviewKeyUp+=(_,e)=>KeyEvent(e,false);
+        adminSurface.PreviewKeyDown+=(_,e)=>KeyEvent(e,true);
+        adminSurface.PreviewKeyUp+=(_,e)=>KeyEvent(e,false);
         void KeyEvent(KeyEventArgs e,bool down)
         {
-            if (!CanSendSurface) return;
+            if (!CanSendAdmin) return;
             var key=e.Key==Key.System ? e.SystemKey : e.Key;
             if (key==Key.F11 || key==Key.Escape && fullscreen)
             {
@@ -141,23 +108,23 @@ internal sealed partial class MoonlightViewer
                 e.Handled=true;
                 return;
             }
-            if (surfaceKeys?.Installed==true) return;
+            if (adminKeys?.Installed==true) return;
             int vk=KeyInterop.VirtualKeyFromKey(key);
             if (vk is <=0 or >254 or 0x5b or 0x5c) return;
-            sendSurface!(new(down ? DesktopInputKind.KeyDown : DesktopInputKind.KeyUp,Detail:vk));
+            sendAdmin!(new(down ? DesktopInputKind.KeyDown : DesktopInputKind.KeyUp,Detail:vk));
             e.Handled=true;
         }
-        inputSurface.LostMouseCapture+=(_,_)=> { if (buttons.Count!=0) ReleaseSurfaceInput(); };
-        inputSurface.LostKeyboardFocus+=(_,_)=>ReleaseSurfaceInput();
-        Deactivated+=(_,_)=>ReleaseSurfaceInput();
+        adminSurface.LostMouseCapture+=(_,_)=> { if (buttons.Count!=0) ReleaseAdminInput(); };
+        adminSurface.LostKeyboardFocus+=(_,_)=>ReleaseAdminInput();
+        Deactivated+=(_,_)=>ReleaseAdminInput();
     }
 
-    private void ReleaseSurfaceInput()
+    private void ReleaseAdminInput()
     {
-        surfaceKeys?.Reset();
+        adminKeys?.Reset();
         buttons.Clear();
-        if (inputSurface.IsMouseCaptured) inputSurface.ReleaseMouseCapture();
-        sendSurface?.Invoke(new(DesktopInputKind.ReleaseAll));
+        if (adminSurface.IsMouseCaptured) adminSurface.ReleaseMouseCapture();
+        sendAdmin?.Invoke(new(DesktopInputKind.ReleaseAll));
     }
 
     internal static bool MapInput(StreamSourceSize source,Size viewport,Point point,bool captured,out ushort x,out ushort y)

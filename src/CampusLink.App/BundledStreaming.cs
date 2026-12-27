@@ -102,6 +102,10 @@ internal sealed class BundledStreaming(string profileRoot,string? appRoot=null)
         changed|=Set("remotefps","false");
         // V+ defaults to a native floating menu. The managed window uses DesktopHud instead.
         changed|=Set("overlaymenuplacement","0");
+        // V+ 6.5.11: PRL_OFF=1. Absolute mouse mode does not disable
+        // pointer-region locking. Do not inherit a saved fullscreen/always
+        // confinement from the standalone client into the managed window.
+        changed|=Set("pointerregionlock","1");
         changed|=Set("connwarnings","false");
         // Desktop mode intentionally uses an absolute mouse. V+ otherwise holds
         // every launch for a 3.5 s game warning in its hidden StreamSegue window.

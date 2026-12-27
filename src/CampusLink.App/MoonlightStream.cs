@@ -195,6 +195,9 @@ internal static class MoonlightStream
     {
         var command=Command(executable,address,pair:false,MoonlightQuality.Adaptive,statistics:false,display,fps,bitrateKbps,gameMouse);
         command.Environment.Remove("MOONLIGHT_CLIPBOARD_HELPER");
+        // --absolute-mouse alone can preserve a saved video cursor. Keep
+        // desktop motion local even when the host drops frames under load.
+        if (!gameMouse) command.ArgumentList.Add("--show-local-cursor");
         command.ArgumentList.Add("--display-mode");
         command.ArgumentList.Add("windowed");
         // CampusLink's fullscreen changes the Win32 frame, not Moonlight's SDL display mode.

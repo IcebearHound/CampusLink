@@ -7,27 +7,6 @@ namespace CampusLink.App;
 
 internal sealed class DesktopInputTarget(Drawing.Rectangle monitor) : DesktopInjector(monitor)
 {
-    // The compatibility surface sends normalized desktop coordinates, not
-    // relative motion. Use the physical pixel directly, without a second
-    // virtual-desktop scaling pass or a synthesized absolute mouse move.
-    internal void ApplyDirect(DesktopInput input)
-    {
-        if (input.Kind is DesktopInputKind.KeyDown or DesktopInputKind.KeyUp or DesktopInputKind.ReleaseAll)
-        {
-            ApplyDesktop(input);
-            return;
-        }
-        DesktopPosition(input,out int x,out int y);
-        if (!SetCursorPos(x,y) || !GetCursorPos(out var actual) || actual.X!=x || actual.Y!=y)
-        {
-            // Respect a real foreground clip. Never click at a different
-            // location or leave a pressed button down on failure.
-            if (input.Kind==DesktopInputKind.MouseUp) Release();
-            return;
-        }
-        if (input.Kind!=DesktopInputKind.Move) ApplyPointerAction(input);
-    }
-
     internal void Apply(DesktopInput input,RemoteAppWindows.Target? surface=null,Drawing.Size size=default)
     {
         if (input.Kind == DesktopInputKind.ReleaseAll) { Release(); return; }
@@ -104,5 +83,4 @@ internal sealed class DesktopInputTarget(Drawing.Rectangle monitor) : DesktopInj
         out uint value,int size,out int required);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern bool EnumDisplayDevices(string device,uint index,ref DisplayDevice display,uint flags);
     [DllImport("user32.dll")] private static extern bool GetCursorPos(out NativePoint point);
-    [DllImport("user32.dll")] private static extern bool SetCursorPos(int x,int y);
 }

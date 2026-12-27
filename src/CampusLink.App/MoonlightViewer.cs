@@ -7,8 +7,8 @@ using System.Windows.Threading;
 
 namespace CampusLink.App;
 
-// Moonlight owns decoding and normal input. The user can instead select a
-// desktop input surface, or the host can grant administrator input.
+// Moonlight owns decoding and normal input. Only an explicit, session-scoped
+// administrator grant turns the click-through viewport into an input surface.
 internal sealed partial class MoonlightViewer : Window
 {
     private const int StyleIndex=-16, WindowChrome=0x00cf0000;
@@ -19,6 +19,7 @@ internal sealed partial class MoonlightViewer : Window
     private readonly DispatcherTimer tracking;
     private readonly Action<bool> focusChanged;
     private readonly DesktopKeyboardCapture keys;
+    private readonly ViewerPointerGuard pointerGuard=new();
     private readonly MenuItem full;
     private readonly MenuItem gameMouse;
     private readonly MenuItem downshift;
@@ -145,8 +146,8 @@ internal sealed partial class MoonlightViewer : Window
             }
         };
         hintTimer.Tick+=(_,_)=>ShowMouseHint(false);
-        var viewport=new Grid { Children={inputSurface,hud,mouseHint,inputNotice,adminNotice,fullscreenControls,desktopCover} };
-        AttachSurfaceInput(getSystemShortcuts);
+        var viewport=new Grid { Children={adminSurface,hud,mouseHint,inputNotice,adminNotice,fullscreenControls,desktopCover} };
+        AttachAdminInput(getSystemShortcuts);
         Content=viewport;
         hud.Attach(viewport,()=> { if (IsActive) ActivateStream(); });
         keys=new(Dispatcher,stream,()=>IsVisible,vk=>
@@ -173,6 +174,7 @@ internal sealed partial class MoonlightViewer : Window
         Closed+=(_,_) =>
         {
             closed=true;
+            pointerGuard.Track(stream,false,false);
             SetAdminInput(null,null);
             tracking.Stop();
             hintTimer.Stop();
@@ -200,7 +202,8 @@ internal sealed partial class MoonlightViewer : Window
         fullscreenControls.Visibility=fullscreen || !HasWindowedFrame(GetWindowLong(stream,StyleIndex))
             ? Visibility.Visible : Visibility.Collapsed;
         var foreground=GetForegroundWindow();
-        bool streamActive=foreground==stream;
+        bool streamActive=foreground==stream && !IsIconic(stream);
+        pointerGuard.Track(stream,streamActive,GameMouse);
         // SDL regrabs system keys on focus gain. Keep the fullscreen Escape ahead of its hook.
         if (streamActive && !streamForeground) keys.TryInstall(prioritize:true);
         streamForeground=streamActive;
@@ -255,7 +258,7 @@ internal sealed partial class MoonlightViewer : Window
         autoMousePending=0;
         autoMousePaused=false;
         gameMouse.IsChecked=relative;
-        UpdateDirectChoice();
+        if (!relative) pointerGuard.Track(stream,GetForegroundWindow()==stream && !IsIconic(stream),false);
         if (relative && streamForeground) keys.TryInstall(prioritize:true);
         hud.ShowGameMouse(relative);
         ShowMouseHint(relative);
@@ -360,10 +363,9 @@ internal sealed partial class MoonlightViewer : Window
     {
         if (paused || inputBlocked) ShowMouseHint(false);
         desktopCover.Visibility=paused ? Visibility.Visible : Visibility.Collapsed;
-        if (paused || inputBlocked && directInput) ReleaseSurfaceInput();
-        bool admin=sendSurface is not null && !directInput;
-        adminNotice.Visibility=!paused && admin ? Visibility.Visible : Visibility.Collapsed;
-        inputNotice.Visibility=!paused && inputBlocked && !admin ? Visibility.Visible : Visibility.Collapsed;
+        if (paused) ReleaseAdminInput();
+        adminNotice.Visibility=!paused && sendAdmin is not null ? Visibility.Visible : Visibility.Collapsed;
+        inputNotice.Visibility=!paused && inputBlocked && sendAdmin is null ? Visibility.Visible : Visibility.Collapsed;
     }
 
     internal void UpdateMonitor(DesktopLinkQuality quality,StreamPerformance? sample,bool waitingForPeer=false)

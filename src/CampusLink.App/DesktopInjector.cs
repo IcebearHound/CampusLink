@@ -28,11 +28,9 @@ internal class DesktopInjector(Drawing.Rectangle monitor)
     {
         if (input.Kind==DesktopInputKind.ReleaseAll) { Release(); return; }
         if (input.Kind is DesktopInputKind.KeyDown or DesktopInputKind.KeyUp) { ApplyKey(input,true); return; }
-        DesktopPosition(input,out int x,out int y);
+        Position(input,monitor,out int x,out int y);
         ApplyPointer(input,x,y);
     }
-
-    protected void DesktopPosition(DesktopInput input,out int x,out int y) => Position(input,monitor,out x,out y);
 
     protected static void Position(DesktopInput input,Drawing.Rectangle area,out int x,out int y)
     {
@@ -60,21 +58,14 @@ internal class DesktopInjector(Drawing.Rectangle monitor)
         int absY = (int)(((long)(y-desktop.Y)*65536+32768) / Math.Max(1,desktop.Height));
         var move = Mouse(0xc001,0,absX,absY); // pixel-center, absolute virtual-desktop coordinates
         if (input.Kind == DesktopInputKind.Move) Submit([move]);
-        else ApplyPointerAction(input,move);
-    }
-
-    protected void ApplyPointerAction(DesktopInput input) => ApplyPointerAction(input,null);
-
-    private void ApplyPointerAction(DesktopInput input,NativeInput? move)
-    {
-        bool SendAction(NativeInput action) => move is { } position ? Submit([position,action]) : Submit([action]);
-        if (input.Kind == DesktopInputKind.Wheel) SendAction(Mouse(0x800,unchecked((uint)input.Detail)));
+        else if (input.Kind == DesktopInputKind.Wheel) Submit([move,Mouse(0x800,unchecked((uint)input.Detail))]);
         else
         {
             int button = input.Detail;
             bool down = input.Kind == DesktopInputKind.MouseDown;
             if (buttons.Contains(button) == down) return;
-            if (SendAction(Button(button,down)))
+            uint count = SendInput(2,[move,Button(button,down)],Marshal.SizeOf<NativeInput>());
+            if (count == 2)
             {
                 if (down) buttons.Add(button);
                 else buttons.Remove(button);
