@@ -128,8 +128,9 @@ internal static partial class Program
                     Rect.Intersect(left,right) is { Width:>0.001,Height:>0.001 })).Any())
                 throw new IOException("Remote app tiles overlapped or did not fill the work area.");
         }
-        await CheckAppPauseUi(preview);
-        Console.WriteLine("PASS catalog validation, multi-selection, proportional tiling and one-click restore without remote mouse input.");
+        var icon=CheckAppBadge(preview);
+        await CheckAppPauseUi(preview,icon);
+        Console.WriteLine("PASS catalog validation, multi-selection, proportional tiling, remote desktop badge and one-click restore without remote mouse input.");
     }
 
 
@@ -256,7 +257,7 @@ internal static partial class Program
                 throw new IOException("The fixture's actual application icon was not extracted.");
             if (ImageBits(actualIcon).AsSpan().SequenceEqual(ImageBits(RemoteAppWindows.BadgedIcon(null))) ||
                 !ImageBits(actualIcon).AsSpan().SequenceEqual(ImageBits(RemoteAppWindows.BadgedIcon(original))))
-                throw new IOException("The taskbar icon did not combine the selected app with the CL badge.");
+                throw new IOException("The taskbar icon did not combine the selected app with the remote desktop badge.");
             CheckPixels(image);
             if (preview is not null)
             {
@@ -427,14 +428,38 @@ internal static partial class Program
             { RoutedEvent=Mouse.MouseUpEvent });
     }
 
-    private static async Task CheckAppPauseUi(string? preview)
+    private static BitmapSource CheckAppBadge(string? preview)
+    {
+        var original=Imaging.CreateBitmapSourceFromHIcon(System.Drawing.SystemIcons.Information.Handle,
+            Int32Rect.Empty,BitmapSizeOptions.FromWidthAndHeight(RemoteAppWindows.IconSize,RemoteAppWindows.IconSize));
+        var icon=RemoteAppWindows.BadgedIcon(ImageBits(new FormatConvertedBitmap(original,PixelFormats.Bgra32,null,0)));
+        if (ImageBits(icon).AsSpan().SequenceEqual(ImageBits(RemoteAppWindows.BadgedIcon(null))))
+            throw new IOException("The badge replaced the application icon.");
+        var desktop=new IconBitmapDecoder(new Uri("pack://application:,,,/CampusLink;component/Assets/RemoteDesktop.ico"),
+            BitmapCreateOptions.None,BitmapCacheOption.OnLoad).Frames.Single(frame=>frame.PixelWidth==20);
+        // Compare the opaque interior, excluding the rounded corners over the white outline.
+        byte[] expected=new byte[16*16*4],actual=new byte[expected.Length];
+        new FormatConvertedBitmap(desktop,PixelFormats.Pbgra32,null,0).CopyPixels(new Int32Rect(2,2,16,16),expected,64,0);
+        icon.CopyPixels(new Int32Rect(29,29,16,16),actual,64,0);
+        if (!actual.AsSpan().SequenceEqual(expected))
+            throw new IOException("The bottom-right badge must match the remote desktop icon.");
+        if (preview is not null)
+        {
+            var png=new PngBitmapEncoder { Frames={BitmapFrame.Create(icon)} };
+            using var file=File.Create(Path.ChangeExtension(preview,".badge.png"));
+            png.Save(file);
+        }
+        return icon;
+    }
+
+    private static async Task CheckAppPauseUi(string? preview,BitmapSource icon)
     {
         foreach (bool control in new[]{true,false})
         {
             int restores=0,inputs=0;
             var bar=new RemoteAppTaskbar(_=>{},_=>{},()=>{},true,()=>{});
             var viewer=new DesktopViewer("测试电脑",_=>inputs++,_=>false,()=>{},_=>{},_=>{},_=>{},
-                ("项目周报","CampusLink.RemoteApp.Probe",WindowTaskbar.CampusLinkIcon),
+                ("项目周报","CampusLink.RemoteApp.Probe",icon),
                 focusApp:control ? ()=>restores++ : null,taskbar:bar) { ShowActivated=false };
             viewer.Accepted(control,false);
             viewer.Show();

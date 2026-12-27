@@ -228,7 +228,8 @@ internal static class RemoteAppWindows
 
     internal static BitmapSource BadgedIcon(byte[]? pixels)
     {
-        var cl=BitmapFrame.Create(new Uri("pack://application:,,,/CampusLink;component/Assets/CampusLink.png"));
+        // Use the native 20 px frame rather than scaling the ICO's first (16 px) frame.
+        var badge=WindowTaskbar.DesktopIcon.Decoder!.Frames.Single(frame=>frame.PixelWidth==20);
         ImageSource? app=pixels?.Length==IconBytes
             ? BitmapSource.Create(IconSize,IconSize,96,96,PixelFormats.Bgra32,null,pixels,IconSize*4)
             : null;
@@ -242,7 +243,7 @@ internal static class RemoteAppWindows
                 dc.DrawRoundedRectangle(Brushes.WhiteSmoke,null,new Rect(6,13,35,23),3,3);
             }
             dc.DrawRoundedRectangle(Brushes.White,null,new Rect(26,26,22,22),5,5);
-            dc.DrawImage(cl,new Rect(27,27,20,20));
+            dc.DrawImage(badge,new Rect(27,27,20,20));
         }
         var output=new RenderTargetBitmap(IconSize,IconSize,96,96,PixelFormats.Pbgra32);
         output.Render(visual);

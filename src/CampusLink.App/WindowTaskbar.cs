@@ -20,7 +20,7 @@ internal static class WindowTaskbar
     private static readonly PropertyKey preventPinningKey = new(appProperties,9);
 
     private static readonly Uri desktopUri=new("pack://application:,,,/CampusLink;component/Assets/RemoteDesktop.ico");
-    internal static ImageSource DesktopIcon => BitmapFrame.Create(desktopUri);
+    internal static BitmapFrame DesktopIcon => BitmapFrame.Create(desktopUri);
     internal static ImageSource CampusLinkIcon => BitmapFrame.Create(new Uri("pack://application:,,,/CampusLink;component/Assets/CampusLink.ico"));
 
     internal static void InitializeProcess() => _=SetCurrentProcessExplicitAppUserModelID(WorkbenchId);
