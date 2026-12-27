@@ -104,7 +104,12 @@ internal sealed partial class BrowserWorkspace
         backup.Click+=(_,_)=>Choose(RemoteDesktop.Mode.Screen);
         checkAgain.Click+=async (_,_)=>await MeasureAsync();
         presets.SelectionChanged+=(_,_)=>RefreshDialog();
-        popup.Loaded+=async (_,_)=>await MeasureAsync();
+        popup.Loaded+=async (_,_)=>
+        {
+            if (!desktop.SessionActive && StreamingBlocker(peer.Engine,Current()) is null)
+                _=new BundledStreaming(main.LocalProfilePath).WarmManagedClientAsync();
+            await MeasureAsync();
+        };
         RefreshDialog();
         if (popup.ShowDialog()==true && chosen is { } mode && Current() is { } remote)
             desktop.Request(remote,mode,chosenPreset,!measuring && remote==sampledPeer ? sample : null);

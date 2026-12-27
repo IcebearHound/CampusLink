@@ -291,8 +291,13 @@ internal sealed partial class MoonlightViewer : Window
     internal ViewState CaptureView()
     {
         if (fullscreen) return new(placement,true,IsIconic(stream),hud.State,AllowUpshift,AllowDownshift,AutoMouse);
+        return new(PlacementOf(stream),false,IsIconic(stream),hud.State,AllowUpshift,AllowDownshift,AutoMouse);
+    }
+
+    internal static WindowPlacement PlacementOf(nint window)
+    {
         WindowPlacement state=new() { Length=Marshal.SizeOf<WindowPlacement>() };
-        return new(GetWindowPlacement(stream,ref state) ? state : default,false,IsIconic(stream),hud.State,AllowUpshift,AllowDownshift,AutoMouse);
+        return GetWindowPlacement(window,ref state) ? state : default;
     }
 
     internal bool RequestStreamClose() => PostMessage(stream,0x0010,0,0); // WM_CLOSE

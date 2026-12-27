@@ -23,6 +23,9 @@ internal sealed class DesktopViewer : Window
     private readonly MenuItem? appAction;
     private readonly DesktopHud hud=new();
     private readonly StackPanel lockPanel=new() { Margin=new(18,12,18,4),Visibility=Visibility.Collapsed };
+    private readonly StackPanel? streamWaiting;
+    internal bool Previewing { get; private set; }
+    private bool forwardShortcuts=true;
     private readonly TextBlock? appStatus;
     private readonly Border? appCover;
     private readonly Button? showDesktop,restoreApp;
@@ -58,7 +61,8 @@ internal sealed class DesktopViewer : Window
         HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center
     };
     private bool inputPaused;
-    internal bool CanForwardInput=>control && DisplayAwake==true && !inputPaused && !hostPaused;
+    internal bool PreviewStale=>Previewing && lastFrame!=0 && Stopwatch.GetElapsedTime(lastFrame)>StreamPreview.MaxAge;
+    internal bool CanForwardInput=>control && DisplayAwake==true && !inputPaused && !hostPaused && !PreviewStale;
     private DesktopInput? move;
     private WriteableBitmap? bitmap;
     private bool control, canSendText, fullscreen, remotePointerVisible;
@@ -174,9 +178,9 @@ internal sealed class DesktopViewer : Window
             var header=new DockPanel { Children={cancel,
                 MainWindow.CardHeading(reconnecting ? "正在恢复远程桌面" : "正在连接远程桌面","monitor")} };
             lockPanel.Margin=new(0,12,0,0);
-            var waiting=new StackPanel { Margin=new(18,16,18,61),Children={header,lockPanel,progress} };
+            streamWaiting=new StackPanel { Margin=new(18,16,18,61),Children={header,lockPanel,progress} };
             hud.Margin=new(18,0,18,14);
-            viewport.Children.Add(waiting);
+            viewport.Children.Add(streamWaiting);
         }
         else
         {
@@ -264,7 +268,7 @@ internal sealed class DesktopViewer : Window
         stage.LostMouseCapture += (_,_) => { if (pressed.Count != 0) Release(); };
         stage.GotKeyboardFocus += (_,_) =>
         {
-            if (!control || bitmap is null) return;
+            if (!control || bitmap is null || !forwardShortcuts) return;
             keyboard ??= new(Dispatcher,new WindowInteropHelper(this).Handle,HasRemoteKeyboardFocus,
                 vk=>vk==0x7a || (vk==0x1b && (fullscreen || textPanel.IsVisible)),SendKey);
             stage.ToolTip=keyboard.TryInstall() ? null : "未能接管 Windows 快捷键。请切换焦点后重试。";
@@ -357,6 +361,37 @@ internal sealed class DesktopViewer : Window
         RenderHud();
         if (canControl) moves.Start();
         activity.Start();
+    }
+
+    internal void BeginPreview(bool forwardSystemShortcuts)
+    {
+        if (Previewing || streamWaiting is null) return;
+        Previewing=true;
+        forwardShortcuts=forwardSystemShortcuts;
+        // Stop sizing to the short progress panel before it is collapsed.
+        // Otherwise WPF can keep its old height through the native handoff.
+        SizeToContent=SizeToContent.Manual;
+        streamWaiting.Visibility=Visibility.Collapsed;
+        control=true;
+        close.Header="结束会话";
+        moves.Start();
+    }
+
+    internal MoonlightViewer.ViewState PreviewPlacement() =>
+        new(MoonlightViewer.PlacementOf(new WindowInteropHelper(this).Handle),fullscreen,
+            WindowState==WindowState.Minimized,hud.State,false,false,true);
+
+    internal void EndPreview()
+    {
+        if (!Previewing || streamWaiting is null) return;
+        Release();
+        moves.Stop();
+        control=Previewing=false;
+        bitmap=null;
+        image.Source=null;
+        stage.Visibility=full.Visibility=Visibility.Collapsed;
+        streamWaiting.Visibility=Visibility.Visible;
+        RenderHud();
     }
 
     internal const string SecureDesktopText="Windows 正在显示受保护的系统界面，请在目标电脑上处理。返回桌面后会自动继续。";
@@ -521,7 +556,7 @@ internal sealed class DesktopViewer : Window
         }
         stage.Visibility=full.Visibility=Visibility.Visible;
         UpdateInputResume();
-        hud.ShowSignal();
+        if (!Previewing) hud.ShowSignal();
         fileAction.Visibility=workspaceAvailable ? Visibility.Visible : Visibility.Collapsed;
         clipboardAction.Visibility=clipboardAvailable ? Visibility.Visible : Visibility.Collapsed;
         if (workspaceAvailable && Width>=880 && fileDock.Visibility!=Visibility.Visible)
@@ -545,6 +580,11 @@ internal sealed class DesktopViewer : Window
         if (control && DisplayAwake is null)
         {
             hud.Text="无法检测本机显示状态 · 键鼠已暂停";
+            return;
+        }
+        if (Previewing)
+        {
+            hud.Text="可操作 · 正在启动高清串流…";
             return;
         }
         if (bitmap is null)

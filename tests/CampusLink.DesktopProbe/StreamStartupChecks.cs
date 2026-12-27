@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Compression;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading;
@@ -30,6 +31,7 @@ internal static class StreamStartupChecks
         var root=Directory.CreateTempSubdirectory("campuslink-startup-");
         try
         {
+            await CheckPreparationAsync(root,token);
             await StreamingDesktopProbe.CheckAppCatalogAsync(root.FullName,token);
             const string prefix="[2026-12-11 16:15:32.024]: Info: ";
             const string found=prefix+"Found H.264 encoder: h264_amf [amdvce]\r\n";
@@ -122,6 +124,56 @@ internal static class StreamStartupChecks
         finally { root.Delete(true); }
     }
 
+    private static async Task CheckPreparationAsync(DirectoryInfo root,CancellationToken token)
+    {
+        var packages=root.CreateSubdirectory("StreamComponents");
+        var component=BundledStreaming.Client;
+        string archive=Path.Combine(packages.FullName,component.Archive);
+        var bundle=new BundledStreaming(root.FullName,root.FullName);
+        var installs=Path.Combine(root.FullName,"stream-components");
+        void Package(bool invalid)
+        {
+            using var zip=ZipFile.Open(archive,ZipArchiveMode.Create);
+            zip.CreateEntry(component.Executable);
+            zip.CreateEntry("portable.dat");
+            zip.CreateEntry("qml/");
+            for (int i=0;i<64;i++)
+            {
+                using var writer=new StreamWriter(zip.CreateEntry($"qml/group-{i%4}/{i}.qml").Open());
+                writer.Write(i);
+            }
+            if (invalid) zip.CreateEntry("../outside.txt");
+        }
+
+        Package(invalid:true);
+        try
+        {
+            await bundle.PrepareAsync(component,token,managedClient:true);
+            throw new IOException("An invalid ZIP was published.");
+        }
+        catch (InvalidDataException) { }
+        Check(Directory.GetFileSystemEntries(installs).Length==0,"no escaped, partial or staged files after a failed extraction");
+        File.Delete(archive);
+        Package(invalid:false);
+        using var cancel=new CancellationTokenSource();
+        cancel.Cancel();
+        try
+        {
+            await bundle.PrepareAsync(component,cancel.Token,managedClient:true);
+            throw new IOException("A canceled request installed a component.");
+        }
+        catch (OperationCanceledException) { }
+        Check(Directory.GetFileSystemEntries(installs).Length==0,"no files after cancellation");
+        var warm=bundle.WarmManagedClientAsync();
+        var path=await bundle.PrepareAsync(component,token,managedClient:true);
+        await warm;
+        Check(File.Exists(path) && Directory.GetFileSystemEntries(installs).Length==1,"single atomic managed install");
+        for (int i=0;i<64;i++)
+            Check(File.ReadAllText(Path.Combine(Path.GetDirectoryName(path)!,$"qml/group-{i%4}/{i}.qml"))==i.ToString(),
+                "parallel ZIP readers must not mix entry data");
+        Console.WriteLine("PASS managed preflight, concurrent first use, canceled extraction and rejected ZIP paths");
+    }
+
     internal static async Task CheckLoopbackAsync(CancellationToken token)
     {
         var root=Directory.CreateTempSubdirectory("campuslink-linkcheck-");
@@ -145,10 +197,14 @@ internal static class StreamStartupChecks
             Console.WriteLine($"PASS loopback preflight: {sample!.Value.ProbeCount} results in {timer.ElapsedMilliseconds} ms, {sample.Value.Bars} bars");
             // Both RTC readers remain live while the viewer's UI thread is busy
             // for longer than the one-second probe deadline.
-            var pending=viewer.CheckLinkAsync(peer,token,_=>{});
-            Thread.Sleep(1150);
-            var busy=await pending;
-            Check(busy is { TimeoutCount:0,ProbeCount:>=3,LatencyMs:not null },
+            bool blocked=false;
+            var busy=await viewer.CheckLinkAsync(peer,token,_=>
+            {
+                if (blocked) return;
+                blocked=true;
+                Thread.Sleep(1150); // Block only after sending, including on immediate recheck.
+            });
+            Check(blocked && busy is { TimeoutCount:0,ProbeCount:>=3,LatencyMs:not null },
                 "a reply that arrived before the deadline must not time out behind a busy dispatcher");
             Console.WriteLine("PASS preflight during a busy dispatcher: no false timeouts");
         }

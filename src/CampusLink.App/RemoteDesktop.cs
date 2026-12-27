@@ -36,7 +36,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         public bool CanRepair => Wire.SupportsRequestReceipt && Repair is not null;
         public bool NeedsFreshChannel;
         public long LastRequest;
-        public long LastLinkCheck;
+        public long LastLinkCheck,LastLinkProbe;
     }
 
     internal enum Mode { Screen, Streaming, App }
@@ -55,6 +55,9 @@ internal sealed partial class RemoteDesktop : IDisposable
         public ManagedDesktopHost? StreamHost;
         public ManagedDesktopProcess? StreamProcess;
         public Task<string>? PreparedClient;
+        public StreamPreview? PreviewHost;
+        public volatile bool PreviewAllowed;
+        public int PreviewSequence;
         public StreamRecovery? Recovery;
         public StreamProfiles FirewallIssue;
         public MoonlightViewer? StreamViewer;
@@ -236,9 +239,14 @@ internal sealed partial class RemoteDesktop : IDisposable
         { Retried=retried,AppInitiator=app,StreamPreset=streaming ? preset : null };
         if (streaming)
         {
-            ShowStreamRequest(s);
-            _=Watch(s);
+            // Let the host start while WPF builds the first viewer. Replies
+            // re-enter through this dispatcher, after the window is assigned.
             _=BeginRequest(s);
+            if (session!=s) return;
+            ShowStreamRequest(s);
+            if (session!=s) return;
+            if (s.RequestSent && !s.Peer.Wire.SupportsRequestReceipt) s.Viewer?.WaitingForPeer(received:false);
+            _=Watch(s);
             return;
         }
         if (app)
@@ -309,6 +317,7 @@ internal sealed partial class RemoteDesktop : IDisposable
             while (await timer.WaitForNextTickAsync(ct))
             {
                 if (!IsCurrent(s) || EndIfExpired(s)) return;
+                if (s.Viewer is { PreviewStale:true }) FinishPreview(s);
                 if (s.Phase==Phase.WaitingUnlock)
                 {
                     ResumeUnlockedRequest(s);
@@ -483,6 +492,15 @@ internal sealed partial class RemoteDesktop : IDisposable
                     else if (kind==DesktopMessage.RequestReceived && !s.App && s.Peer.Wire.SupportsLockWait)
                         await main.Dispatcher.InvokeAsync(()=>RequestReceipt(s,body),DispatcherPriority.Input);
                     else if (s.TargetLocked && kind is not (DesktopMessage.End or DesktopMessage.Decline)) continue;
+                    else if (s.Streaming && kind==DesktopMessage.StreamPreview && !body.IsEmpty)
+                    {
+                        if (s.PreviewAllowed && StreamPreview.Read(body.Span) is { } frame &&
+                            frame.Sequence==s.PreviewSequence+1)
+                        {
+                            s.PreviewSequence=frame.Sequence;
+                            await Display(s,frame).ConfigureAwait(false);
+                        }
+                    }
                     else if (s.Streaming)
                         await main.Dispatcher.InvokeAsync(()=>StreamSignal(s,kind,body),DispatcherPriority.Input);
                     else if (kind==DesktopMessage.Presented && body.Length==4 && s.Phase==Phase.Hosting)
@@ -547,7 +565,7 @@ internal sealed partial class RemoteDesktop : IDisposable
 
     private async Task Display(Session s, DesktopFrame frame)
     {
-        (s.Metrics ?? (s.Parent?.AppGroup==true ? s.Parent.Metrics : null))?.NativeFrame(frame,sent:false);
+        if (!s.Streaming) (s.Metrics ?? (s.Parent?.AppGroup==true ? s.Parent.Metrics : null))?.NativeFrame(frame,sent:false);
         if (frame.Format==DesktopPixels.Scroll)
         {
             if (!s.Peer.Wire.LocalScroll) throw new IOException("对方发送了未经协商的滚动区域。");
@@ -603,10 +621,18 @@ internal sealed partial class RemoteDesktop : IDisposable
 
     private async Task Present(Session s,int sequence,Action<DesktopViewer> paint)
     {
-        Interlocked.Exchange(ref s.LastHeard,clock.GetTimestamp());
+        // A startup picture must not extend the consent or startup deadline.
+        if (!s.Streaming) Interlocked.Exchange(ref s.LastHeard,clock.GetTimestamp());
         bool drawn=await main.Dispatcher.InvokeAsync(() =>
         {
             if (!IsCurrent(s) || s.Peer.Wire.Closed.IsCancellationRequested || s.Viewer is null) return false;
+            if (s.Streaming)
+            {
+                if (!s.PreviewAllowed || s.DesktopPaused || s.AwaitingPin) return false;
+                s.Viewer.BeginPreview(ForwardStreamSystemShortcuts);
+                paint(s.Viewer);
+                return true;
+            }
             paint(s.Viewer);
             (s.Metrics ?? (s.Parent?.AppGroup==true ? s.Parent.Metrics : null))?.Presented();
             return true;
@@ -1080,7 +1106,8 @@ internal sealed partial class RemoteDesktop : IDisposable
 
     private void SendInput(Session s,DesktopInput input)
     {
-        if (!IsCurrent(s) || s.Phase!=Phase.Viewing || !s.Control ||
+        bool allowed=s.Streaming ? s.PreviewAllowed && s.Viewer?.Previewing==true : s.Phase==Phase.Viewing && s.Control;
+        if (!IsCurrent(s) || !allowed ||
             input.Kind!=DesktopInputKind.ReleaseAll && s.Viewer?.CanForwardInput!=true) return;
         if (input.Kind!=DesktopInputKind.ReleaseAll && s.Peer.Wire.BufferedBytes>96*1024)
         {
@@ -1143,6 +1170,8 @@ internal sealed partial class RemoteDesktop : IDisposable
             return;
         }
         session=null;
+        s.PreviewAllowed=false;
+        s.PreviewHost?.Stop();
         s.InputHelper?.Stop();
         ClearInputSigner(s);
         s.TransferWidget?.Close();

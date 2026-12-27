@@ -63,7 +63,12 @@ internal static class MoonlightProbe
             Check(File.ReadAllText(snapshot)=="previous display mode","A managed connection lost standalone display recovery.");
             const string savedPreferences="[General]\nwidth=2560\nheight=1440\nscreencombinationmode=3\nstreamresolutionscale=true\nremotefps=true\nremotefpsrate=60\npointerregionlock=2\n[hosts]\n1\\hostname=测试电脑\n";
             File.WriteAllText(ini,savedPreferences);
+            var warming=bundle.WarmManagedClientAsync();
             string managed=await bundle.PrepareAsync(BundledStreaming.Client,token,managedClient:true);
+            await warming;
+            Check(Directory.GetFiles(Path.GetDirectoryName(managed)!,"*",SearchOption.AllDirectories).Length==
+                Directory.GetFiles(Path.GetDirectoryName(client)!,"*",SearchOption.AllDirectories).Length-1,
+                "Only the standalone clipboard helper should be omitted from the managed client.");
             string managedIni=Path.Combine(Path.GetDirectoryName(managed)!,"Moonlight Game Streaming Project","Moonlight.ini");
             var expected=File.ReadAllLines(ini);
             expected[3]="screencombinationmode=-1";

@@ -33,7 +33,9 @@ internal sealed class ManagedDesktopHost : IDisposable
     internal static async Task<ManagedDesktopHost> StartAsync(string root,string executable,string verifiedKey,CancellationToken token)
     {
         await BundledStreamHost.StartupGate.WaitAsync(token);
-        try { return await StartExclusiveAsync(root,executable,verifiedKey,token); }
+        // The port table, profile I/O, process creation and local TLS handshake
+        // shouldn't queue behind WPF (or block the sharing bar's Stop action).
+        try { return await Task.Run(()=>StartExclusiveAsync(root,executable,verifiedKey,token),token); }
         finally { BundledStreamHost.StartupGate.Release(); }
     }
 

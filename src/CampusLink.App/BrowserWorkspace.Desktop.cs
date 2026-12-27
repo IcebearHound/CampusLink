@@ -110,6 +110,7 @@ internal sealed partial class BrowserWorkspace
             shortcutDial=mailbox;
             try
             {
+                if (app is null) _=new BundledStreaming(main.LocalProfilePath).WarmManagedClientAsync();
                 await Reconnect(target);
                 if (!closed && !ActivateExisting()) OpenLiveTarget();
             }

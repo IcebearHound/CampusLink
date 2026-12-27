@@ -4,7 +4,10 @@ namespace CampusLink.App;
 
 internal sealed partial class RemoteDesktop
 {
-    private sealed record LinkCheck(Peer Peer,Guid Id,DesktopLinkMonitor Monitor);
+    private sealed record LinkCheck(Peer Peer,Guid Id,DesktopLinkMonitor Monitor)
+    {
+        internal readonly TaskCompletionSource<DesktopLinkQuality> Finished=new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
     private volatile LinkCheck? linkCheck;
 
     internal static bool EnoughLinkSamples(DesktopLinkQuality quality) =>
@@ -20,6 +23,13 @@ internal sealed partial class RemoteDesktop
         try
         {
             await wire.WaitReadyAsync(ct).WaitAsync(TimeSpan.FromSeconds(1),ct);
+            // A just-finished check can be restarted before the responder's
+            // 175 ms rate limit has elapsed. Space the first probe as well.
+            if (peer.LastLinkProbe!=0)
+            {
+                var cooldown=TimeSpan.FromMilliseconds(250)-Stopwatch.GetElapsedTime(peer.LastLinkProbe);
+                if (cooldown>TimeSpan.Zero) await Task.Delay(cooldown,ct);
+            }
             var request=new byte[sizeof(long)+1];
             for (int sample=0;;sample++)
             {
@@ -34,10 +44,18 @@ internal sealed partial class RemoteDesktop
                     if (sample==8 || EnoughLinkSamples(quality)) return quality;
                     length=sample<5 && queued<384*1024 ? check.Monitor.StartProbe(request,requestQueue:true) : 0;
                 }
-                if (length>0 && !TrySend(peer,check.Id,DesktopMessage.LinkCheck,request.AsSpan(0,length))) return null;
+                if (length>0)
+                {
+                    if (!TrySend(peer,check.Id,DesktopMessage.LinkCheck,request.AsSpan(0,length))) return null;
+                    peer.LastLinkProbe=Stopwatch.GetTimestamp();
+                }
                 report(quality);
-                // Leave time for the last probe to reach its one-second timeout.
-                await Task.Delay(250,ct);
+                // Keep the cadence and timeout accounting, but don't hold the final
+                // result for another quarter of a second after the reply arrives.
+                var finished=check.Finished.Task;
+                await Task.WhenAny(finished,Task.Delay(250,ct));
+                ct.ThrowIfCancellationRequested();
+                if (finished.IsCompleted && !disposed && linkCheck==check) return await finished;
             }
         }
         catch (Exception ex) when (ex is TimeoutException or OperationCanceledException) { return null; }
@@ -51,7 +69,12 @@ internal sealed partial class RemoteDesktop
         {
             // Measure at receipt, not when WPF gets around to painting the dialog.
             if (linkCheck is { } check && check.Peer==peer && check.Id==id)
-                lock (check) check.Monitor.ReceiveReply(body);
+                lock (check)
+                {
+                    if (!check.Monitor.ReceiveReply(body)) return;
+                    var quality=check.Monitor.Snapshot();
+                    if (EnoughLinkSamples(quality)) check.Finished.TrySetResult(quality);
+                }
             return;
         }
 

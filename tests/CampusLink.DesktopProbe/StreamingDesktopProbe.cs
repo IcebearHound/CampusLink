@@ -98,7 +98,8 @@ internal static class StreamingDesktopProbe
             var clipboardTransitions=new System.Collections.Generic.List<bool>();
             remote.ClipboardSessionChanged+=(_,active)=>clipboardTransitions.Add(active);
             var wire=peerFiles.Desktop!;
-            Check(BrowserWorkspace.StreamingBlocker(localFiles,tracked) is null && tracked.Wire.SupportsStreamingClipboard,
+            Check(BrowserWorkspace.StreamingBlocker(localFiles,tracked) is null && tracked.Wire.SupportsStreamingClipboard &&
+                tracked.Wire.SupportsStreamPreview && peerFiles.Desktop!.SupportsStreamPreview,
                 "The peer did not negotiate the new capability on the existing link.");
             var address=RemoteDesktop.StreamAddress(tracked.Wire.SelectedAddresses().Remote);
             Check(address is not null,"The established peer has no usable direct endpoint.");
@@ -199,10 +200,11 @@ internal static class StreamingDesktopProbe
                 "A remote stop must report native picture statistics without disconnecting paired devices.");
             Console.WriteLine("PASS streaming availability guidance, scoped trust, request/receipt, cancel and decline without disconnecting files");
 
-            async Task<Guid> StartStream(string phase)
+            async Task<Guid> StartStream(string phase,bool previewStartup=false)
             {
                 remote.Request(tracked,streaming:true);
                 Guid requestId=await Read(DesktopMessage.StreamRequest);
+                if (previewStartup) await ExercisePreview(requestId);
                 // Stand in only for the handoff to the external media programs. Exercise
                 // the real watchdog, ordered WebRTC channel and end-of-session path.
                 var active=typeof(RemoteDesktop).GetField("session",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(remote)!;
@@ -262,7 +264,69 @@ internal static class StreamingDesktopProbe
 
             // Exercise the real media loop against owned native windows. Only
             // Moonlight launch and SDL window discovery are replaced by the fixture.
-            Guid recovering=await StartStream("Viewing");
+            async Task ExercisePreview(Guid id)
+            {
+                // Use synthetic pixels, not a screenshot of the test machine.
+                var area=new System.Drawing.Rectangle(0,0,1920,1080);
+                using var surface=new DesktopCapture(area,StreamPreview.Edge);
+                surface.Pixels.Fill(72);
+                var packet=surface.EncodeStartupFrame(1)!;
+                Check(StreamPreview.Read(packet) is { Region.Width:960,Region.Height:540 } &&
+                    StreamPreview.Read(packet.AsSpan(0,packet.Length-1)) is null &&
+                    StreamPreview.Read(new byte[StreamPreview.MaxJpeg+9]) is null,"Malformed preview accepted.");
+                var wrongSize=packet.ToArray();
+                wrongSize[4]++;
+                Check(StreamPreview.Read(wrongSize) is null,"Invalid preview dimensions accepted.");
+                var view=remote.Viewer!;
+                DesktopProtocol.Send(wire,DesktopMessage.StreamPreview,id,packet);
+                DesktopProtocol.Send(wire,DesktopMessage.RequestReceived,id);
+                while (!Elements<TextBlock>(view).Any(t=>t.Text.Contains("对方已收到"))) await Task.Delay(10,token);
+                Check(!view.Previewing && !view.CanForwardInput,"Preview opened before approval.");
+
+                var sender=new StreamPreview(area);
+                int captures=0;
+                var timer=Stopwatch.StartNew();
+                DesktopProtocol.Send(wire,DesktopMessage.RequestReceived,id,[1]);
+                DesktopProtocol.Send(wire,DesktopMessage.StreamPreview,Guid.NewGuid(),packet);
+                DesktopProtocol.Send(wire,DesktopMessage.StreamPreview,id,wrongSize);
+                var sending=Task.Run(()=>sender.SendFrames(wire,id,token,sequence=>
+                {
+                    Interlocked.Increment(ref captures);
+                    return surface.EncodeStartupFrame(sequence);
+                }),token);
+                try
+                {
+                    await Read(DesktopMessage.Presented,id);
+                    long elapsed=timer.ElapsedMilliseconds;
+                    Check(view.Previewing && Elements<Image>(view).Any(i=>i.Source is WriteableBitmap { PixelWidth:960 }) &&
+                        Elements<TextBlock>(view).Any(t=>t.IsVisible && t.Text.Contains("可操作")),
+                        "Authorized preview did not appear while the host was starting.");
+                    sender.Presented(2);
+                    await Task.Delay(170,token);
+                    Check(!sender.HasFreshFrame && captures==1,"A stale acknowledgement released preview credit.");
+                    sender.Presented(1);
+                    Check(sender.HasFreshFrame,"The painted frame didn't enable temporary desktop input.");
+                    await Read(DesktopMessage.Presented,id);
+                    Check(captures==2,"Preview did not resume after the acknowledgement.");
+                    Check(view.ActualHeight>=Math.Min(450,SystemParameters.WorkArea.Height)-1,
+                        "The desktop was constrained to the height of the progress panel.");
+                    if (preview is not null) SavePreview(view,Path.ChangeExtension(preview,"startup.png"));
+                    var forward=(Action<DesktopInput>)typeof(DesktopViewer).GetField("send",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(view)!;
+                    forward(new(DesktopInputKind.ReleaseAll));
+                    await Read(DesktopMessage.Input,id);
+                    Check(DesktopInput.TryRead(inbox.Current.AsSpan(DesktopProtocol.HeaderSize),out var action) &&
+                        action.Kind==DesktopInputKind.ReleaseAll,"Temporary input did not use the approved session.");
+                    Console.WriteLine($"PASS authorized preview: synthetic 960×540 over WebRTC, approval to first paint acknowledgement {elapsed} ms");
+                }
+                finally
+                {
+                    sender.Stop();
+                    await sending;
+                }
+                Check(!sender.HasFreshFrame,"Preview input was still active after stop.");
+            }
+
+            Guid recovering=await StartStream("Viewing",previewStartup:true);
             const BindingFlags flags=BindingFlags.NonPublic|BindingFlags.Instance;
             var active=typeof(RemoteDesktop).GetField("session",flags)!.GetValue(remote)!;
             var sessionType=active.GetType();
@@ -300,6 +364,9 @@ internal static class StreamingDesktopProbe
                 throw new IOException("Stream ended instead of recovering.");
             }
             var desktopViewer=await NextViewer(null);
+            await Read(DesktopMessage.StreamPreview,recovering);
+            Check(inbox.Current.Length==DesktopProtocol.HeaderSize && remote.Viewer is null,
+                "Temporary input and picture should stop on the Moonlight handoff.");
             await Read(DesktopMessage.StreamAdminInput,recovering);
             await Read(DesktopMessage.StreamAdminInput,recovering);
             Check(inbox.Current.AsSpan(DesktopProtocol.HeaderSize) is [1,2],"Desktop mouse must advertise signed input support.");

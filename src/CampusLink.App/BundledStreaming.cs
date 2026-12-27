@@ -22,11 +22,24 @@ internal sealed class BundledStreaming(string profileRoot,string? appRoot=null)
 
     internal string HostPath => Path.Combine(root,Path.GetFileNameWithoutExtension(Host.Archive),Host.Executable);
 
+    internal async Task WarmManagedClientAsync()
+    {
+        // Local files only. PrepareAsync's installation gate also covers a
+        // request arriving while the first extraction is still in progress.
+        if (!Available(Client) || File.Exists(Path.Combine(InstallFolder(Client,true),Client.Executable))) return;
+        try { await PrepareAsync(Client,CancellationToken.None,managedClient:true).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
+        { /* A subsequent desktop request will surface any install error. */ }
+    }
+
+    private string InstallFolder(StreamComponent component,bool managed) =>
+        Path.Combine(root,(managed ? "managed-" : "")+Path.GetFileNameWithoutExtension(component.Archive));
+
     internal async Task<string> PrepareAsync(StreamComponent component,CancellationToken token,bool managedClient=false)
     {
         string archive=Path.Combine(packages,component.Archive);
-        string standalone=Path.Combine(root,Path.GetFileNameWithoutExtension(component.Archive));
-        string install=managedClient ? Path.Combine(root,"managed-"+Path.GetFileName(standalone)) : standalone;
+        string standalone=InstallFolder(component,false);
+        string install=InstallFolder(component,managedClient);
         string executable=Path.Combine(install,component.Executable);
         await installGate.WaitAsync(token).ConfigureAwait(false);
         try
@@ -39,13 +52,13 @@ internal sealed class BundledStreaming(string profileRoot,string? appRoot=null)
             }
             if (!Available(component)) throw new IOException("安装包缺少串流组件。请用完整的 CampusLink 安装包更新。");
             if (Directory.Exists(install)) throw new IOException("串流组件不完整。请先备份该版本的串流配置，再移走损坏的组件目录后重试。");
-            return await Task.Run(() =>
+            return await Task.Run(async () =>
             {
                 // Keep the stage on the same volume as the profile so publication is a directory rename.
                 string stage=Path.Combine(root,"extract-"+Guid.NewGuid().ToString("N"));
                 try
                 {
-                    ZipFile.ExtractToDirectory(archive,stage);
+                    await ExtractAsync(archive,stage,token).ConfigureAwait(false);
                     string stagedExecutable=Path.Combine(stage,component.Executable);
                     if (!File.Exists(stagedExecutable)) throw new InvalidDataException("安装包中的串流组件不完整。");
                     string folder=Path.GetDirectoryName(stagedExecutable)!;
@@ -82,6 +95,35 @@ internal sealed class BundledStreaming(string profileRoot,string? appRoot=null)
             },token).ConfigureAwait(false);
         }
         finally { installGate.Release(); }
+    }
+
+    private static Task ExtractAsync(string archive,string stage,CancellationToken token)
+    {
+        // Moonlight contains over 1,300 files. Give each worker its own ZIP
+        // reader (ZipArchive shares a seek position), never its own staging tree.
+        string root=Directory.CreateDirectory(stage).FullName+Path.DirectorySeparatorChar;
+        int next=-1;
+        int workers=Math.Min(4,Environment.ProcessorCount);
+        return Task.WhenAll(Enumerable.Range(0,workers).Select(_=>Task.Run(()=>
+        {
+            using var zip=ZipFile.OpenRead(archive);
+            var directories=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var entries=zip.Entries;
+            int index;
+            while ((index=Interlocked.Increment(ref next))<entries.Count)
+            {
+                token.ThrowIfCancellationRequested();
+                var entry=entries[index];
+                string path=Path.GetFullPath(Path.Combine(root,entry.FullName));
+                if (Path.IsPathRooted(entry.FullName) || entry.FullName.Contains(':') ||
+                    !path.StartsWith(root,StringComparison.Ordinal))
+                    throw new InvalidDataException("串流组件包含无效路径。");
+                string folder=Path.GetDirectoryName(path)!;
+                if (directories.Add(folder)) Directory.CreateDirectory(folder);
+                if (Path.GetFileName(path).Length>0) entry.ExtractToFile(path,overwrite:false);
+                else if (entry.Length!=0) throw new InvalidDataException("串流组件目录无效。");
+            }
+        },token)));
     }
 
     private static void ConfigureManagedClient(string preferences)

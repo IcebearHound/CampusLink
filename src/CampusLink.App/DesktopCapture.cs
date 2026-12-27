@@ -70,6 +70,25 @@ internal sealed class DesktopCapture : IDisposable
     internal unsafe Span<byte> Pixels=>new((void*)pixels,previous.Length);
     internal DesktopRegion Screen=>new(width,height,0,0,width,height);
 
+    // Temporary startup frames have no delta dependencies. Never queue fragments
+    // ahead of the control messages that start the full-quality stream.
+    internal byte[]? StartupFrame(int sequence)
+    {
+        CopyGdi();
+        return EncodeStartupFrame(sequence);
+    }
+
+    internal byte[]? EncodeStartupFrame(int sequence)
+    {
+        for (int quality=64;quality>=8;quality/=2)
+        {
+            Encode(bitmap,quality);
+            if (encoded.Length<=StreamPreview.MaxJpeg)
+                return StreamPreview.Packet(sequence,Screen,encoded.GetBuffer().AsSpan(0,(int)encoded.Length));
+        }
+        return null;
+    }
+
     internal DesktopFrame? Capture(int motionQuality,DesktopDuplication? gpu,bool highRefresh,out FrameCost cost,DesktopVideoPipeline? video=null,DesktopVideoRequest request=default)
     {
         long started=Stopwatch.GetTimestamp();

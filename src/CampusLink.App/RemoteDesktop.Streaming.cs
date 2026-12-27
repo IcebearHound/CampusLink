@@ -40,7 +40,7 @@ internal sealed partial class RemoteDesktop
 
     private void ShowStreamRequest(Session s,string? status=null)
     {
-        var window=new DesktopViewer(s.Peer.Name,_=>{},_=>false,()=>End(s),_=>{},_=>{},_=>{},streaming:true,
+        var window=new DesktopViewer(s.Peer.Name,input=>SendInput(s,input),_=>false,()=>End(s),_=>{},_=>{},_=>{},streaming:true,
             shortcut:s.Peer.Shortcut,reconnecting:status is not null)
         { ShowActivated=status is null };
         window.UseNativeFrame();
@@ -72,7 +72,7 @@ internal sealed partial class RemoteDesktop
         {
             grant=Trusted?.FindStream(key);
             if (grant is not null && (grant.Clipboard.HasValue || !supportsClipboard))
-            { _=StartStreamHost(s,remember:false,grant.Clipboard==true); return; }
+            { _=StartStreamHost(s,remember:false,grant.Clipboard==true,trustedReconnect:true); return; }
         }
         catch (IOException ex) { notify(ex.Message); }
         var prompt=requests.Create("远程桌面请求",out var panel,448);
@@ -101,7 +101,7 @@ internal sealed partial class RemoteDesktop
 
     private static bool CanShareStreamingClipboard(Peer peer) => peer.Wire.SupportsStreamingClipboard && peer.Clipboard is not null;
 
-    private async Task StartStreamHost(Session s,bool remember,bool clipboard,bool trustAdmin=false)
+    private async Task StartStreamHost(Session s,bool remember,bool clipboard,bool trustAdmin=false,bool trustedReconnect=false)
     {
         if (session!=s || s.LaunchingStream || WorkspaceOwner is not { } workspace || s.VerifiedKey is not { } key) return;
         if (!DesktopInputTarget.IsInteractiveDesktop() || !DesktopInputTarget.CanControl)
@@ -118,9 +118,15 @@ internal sealed partial class RemoteDesktop
         var token=s.Life.Token;
         try
         {
-            var firewall=StreamFirewall.InspectAsync(workspace.LocalProfilePath);
+            // This path is only for a verified, previously granted desktop,
+            // after showing the local stop UI. Never guess which screen to share.
+            if (trustedReconnect && s.Peer.Wire.SupportsStreamPreview && !SessionLocked() &&
+                System.Windows.Forms.Screen.AllScreens is [var screen] && screen.Primary)
+                _=RunPreview(s,screen.Bounds,token);
             string executable=await new BundledStreaming(workspace.LocalProfilePath).PrepareAsync(BundledStreaming.Host,token);
-            var host=await ManagedDesktopHost.StartAsync(workspace.LocalProfilePath,executable,key,token);
+            var starting=ManagedDesktopHost.StartAsync(workspace.LocalProfilePath,executable,key,token);
+            var firewall=StreamFirewall.InspectAsync(workspace.LocalProfilePath);
+            var host=await starting;
             if (session!=s) {host.Dispose(); return;}
             s.StreamHost=host;
             int count=host.InitialClientCount;
@@ -142,6 +148,7 @@ internal sealed partial class RemoteDesktop
             Interlocked.Exchange(ref s.LastHeard,clock.GetTimestamp());
             if (s.AwaitingPin)
             {
+                s.PreviewHost?.Stop();
                 _=ExpireInitialPairing(s,token);
                 Send(s,DesktopMessage.StreamReady,[1]);
             }
@@ -150,6 +157,32 @@ internal sealed partial class RemoteDesktop
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex) when (StreamFailure(ex))
         { if (session==s) End(s,ex is IOException ? ex.Message : "无法启动内置 Sunshine。",decline:s.Phase==Phase.Approval); }
+    }
+
+    private async Task RunPreview(Session s,System.Drawing.Rectangle screen,CancellationToken token)
+    {
+        var preview=s.PreviewHost=new StreamPreview(screen);
+        try
+        {
+            await Task.Factory.StartNew(()=>preview.Run(s.Peer.Wire,s.Id,token),token,
+                TaskCreationOptions.LongRunning,TaskScheduler.Default);
+        }
+        catch (Exception ex) when (StreamFailure(ex) || ex is ArgumentException or System.Runtime.InteropServices.ExternalException)
+        { /* GDI is optional. A failed preview must not interrupt Sunshine. */ }
+        finally
+        {
+            preview.Stop();
+            s.PreviewHost=null;
+            if (session==s) TrySend(s.Peer,s.Id,DesktopMessage.StreamPreview);
+        }
+    }
+
+    private static void FinishPreview(Session s,bool notifyHost=true)
+    {
+        s.PreviewAllowed=false;
+        if (s.Viewer is not { Previewing:true } viewer) return;
+        viewer.EndPreview();
+        if (notifyHost) TrySend(s.Peer,s.Id,DesktopMessage.StreamPreview);
     }
 
     private async Task ReportFirewallAsync(Session s,Task<StreamFirewallState?> inspection)
@@ -235,6 +268,27 @@ internal sealed partial class RemoteDesktop
     private void StreamSignal(Session s,DesktopMessage kind,ReadOnlyMemory<byte> body)
     {
         if (session!=s) return;
+        if (kind==DesktopMessage.StreamPreview && body.IsEmpty)
+        {
+            s.PreviewHost?.Stop();
+            FinishPreview(s,notifyHost:false);
+            return;
+        }
+        if (s.PreviewHost is { } preview)
+        {
+            if (s.Peer.Wire.Closed.IsCancellationRequested) { preview.Stop(); return; }
+            if (kind==DesktopMessage.Presented && body.Length==4)
+            {
+                preview.Presented(System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(body.Span));
+                return;
+            }
+            if (kind==DesktopMessage.Input)
+            {
+                if (DesktopInput.TryRead(body.Span,out var input)) preview.Apply(input);
+                return;
+            }
+            if (kind==DesktopMessage.StreamAdminInput) preview.Stop();
+        }
         if (kind==DesktopMessage.StreamAdminInput) { AdminInputSignal(s,body.Span); return; }
         if (kind==DesktopMessage.RequestReceived && s.Phase==Phase.Requesting && !s.RequestReceived && body.IsEmpty)
         {
@@ -246,6 +300,7 @@ internal sealed partial class RemoteDesktop
             body.Length==1 && body.Span[0]==1)
         {
             s.RequestReceived=s.StreamPeerApproved=true;
+            s.PreviewAllowed=s.Peer.Wire.SupportsStreamPreview;
             Interlocked.Exchange(ref s.LastHeard,clock.GetTimestamp());
             s.Viewer?.SetPending("对方已允许控制，正在准备两端的串流组件…");
         }
@@ -280,6 +335,7 @@ internal sealed partial class RemoteDesktop
             s.Phase=Phase.Viewing;
             Interlocked.Exchange(ref s.LastHeard,clock.GetTimestamp());
             bool pairing=body.Span[0]==1;
+            if (pairing) FinishPreview(s);
             if (!pairing && s.Clipboard) SetClipboardSession(s,true);
             _=LaunchStreamClient(s,pairing);
         }
@@ -303,6 +359,7 @@ internal sealed partial class RemoteDesktop
             s.Phase==Phase.Viewing && body.Length==1 && body.Span[0]<=1)
         {
             s.DesktopPaused=body.Span[0]==1;
+            if (s.DesktopPaused) FinishPreview(s);
             s.StreamViewer?.SetDesktopState(s.DesktopPaused,s.StreamInputBlocked);
         }
         else if (kind==DesktopMessage.StreamPointerLock && s.Phase==Phase.Viewing && !s.AwaitingPin &&
@@ -492,7 +549,8 @@ internal sealed partial class RemoteDesktop
             bool forwardSystemShortcuts=ForwardStreamSystemShortcuts;
             var command=MoonlightStream.ManagedCommand(path,endpoint,resolutions[quality.Resolution],quality.Current,
                 quality.Bitrate(preset,resolutions),forwardSystemShortcuts,gameMouse);
-            using var process=startProcess(command);
+            using var process=await Task.Run(()=>startProcess(command),token);
+            token.ThrowIfCancellationRequested();
             process.BeginStartup();
             quality.Started();
             recovery.Started();
@@ -556,6 +614,9 @@ internal sealed partial class RemoteDesktop
                 continue;
             }
             retry=null;
+            if (s.Viewer is { Previewing:true } preview)
+                viewState=preview.PreviewPlacement();
+            FinishPreview(s);
             var viewer=new MoonlightViewer(stream,"远程桌面 · "+s.Peer.Name,s.Clipboard,enabled=>
             {
                 clipboardEnabled=enabled;
