@@ -126,7 +126,7 @@ internal sealed partial class MoonlightViewer : Window
             HorizontalAlignment=HorizontalAlignment.Center, VerticalAlignment=VerticalAlignment.Top,
             Child=new TextBlock
             {
-                Text="Windows 已限制远程键鼠。请在被控电脑的共享条点「⋯ → 允许控制管理员应用」，或切回普通窗口。",
+                Text="Windows 已限制远程键鼠。可在被控电脑的「远程访问」为此设备开启管理员控制，或切回普通窗口。",
                 Foreground=Brushes.WhiteSmoke,TextWrapping=TextWrapping.Wrap
             }
         };

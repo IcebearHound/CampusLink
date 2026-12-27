@@ -20,15 +20,17 @@ internal static class TrustedInputSetup
     internal static bool Enabled=>File.Exists(Devices);
     internal static bool Allows(string key)=>Enabled && File.ReadAllLines(Devices).Contains(key);
 
-    internal static async Task<bool> SetAsync(bool enable)
+    internal static async Task<bool> SetAsync(bool enable,string? deviceKey=null)
     {
+        if (!enable && deviceKey is not null) throw new ArgumentException(nameof(deviceKey));
         string app=Path.Combine(AppContext.BaseDirectory,"CampusLink.exe");
         if (!UpdateAccess.SamePath(app,Environment.ProcessPath!)) return false;
         var start=new ProcessStartInfo(app)
         {
             UseShellExecute=true,Verb="runas",WorkingDirectory=Environment.SystemDirectory,
-            ArgumentList={Switch,Sid,enable ? "enable" : "disable"}
+            ArgumentList={Switch,Sid,deviceKey is not null ? "enroll" : enable ? "enable" : "disable"}
         };
+        if (deviceKey is not null) start.ArgumentList.Add(deviceKey);
         using var process=await Task.Run(()=>Process.Start(start)) ?? throw new IOException();
         await process.WaitForExitAsync();
         if (process.ExitCode==2) return false;
@@ -45,7 +47,11 @@ internal static class TrustedInputSetup
         return true;
     }
 
-    internal static int Configure(string account,bool enable)
+    // The public key selects a local record, never a new grant supplied by the caller.
+    internal static IReadOnlyList<StreamGrant> SelectGrants(DesktopTrustedDevices trusted,string? deviceKey) =>
+        deviceKey is null ? trusted.StreamGrants : [trusted.FindStream(deviceKey) ?? throw new IOException()];
+
+    internal static int Configure(string account,bool enable,string? deviceKey=null)
     {
         if (DesktopInjector.CanControl || account!=Sid || !DesktopInjector.IsInteractiveDesktop()) return 1;
         try
@@ -59,13 +65,16 @@ internal static class TrustedInputSetup
                 return 0;
             }
             if (Enabled) return 1;
-            var grants=new DesktopTrustedDevices(Profile.DefaultRoot).StreamGrants;
+            var trusted=new DesktopTrustedDevices(Profile.DefaultRoot);
+            var grants=SelectGrants(trusted,deviceKey);
             foreach (var device in grants) using (OpenVerifier(device.Key)) { }
             string list=grants.Count==0 ? "暂无已信任设备。" :
                 string.Join("\n",grants.Select(g=>"• "+Label(g.Name)+"  ·  "+g.Key[^13..]));
-            if (!PopupWindow.Confirm(null,"为可信设备开启管理员控制？",
-                "下列远程桌面信任设备以后可直接操作管理员应用、修改系统设置。新增设备在首次信任时确认。\n\n"+
-                list+"\n\n将安装仅在当前账户登录时按需运行的键鼠助手，不保存 Windows 密码。可在「远程访问」关闭。","开启并授权")) return 2;
+            if (!PopupWindow.Confirm(null,"启用管理员键鼠？",
+                "以下设备连接远程桌面时将自动获得管理员键鼠权限，可以修改系统设置。\n\n"+
+                list+"\n\n将为当前账户安装按需运行的键鼠助手，不保存 Windows 密码。可在「远程访问」撤销。","确认设备并启用")) return 2;
+            if (!DesktopInjector.IsInteractiveDesktop() ||
+                !grants.SequenceEqual(SelectGrants(new DesktopTrustedDevices(Profile.DefaultRoot),deviceKey))) return 1;
 
             if (!Directory.Exists(Folder)) UpdateAccess.CreateProtectedDirectory(Folder,new SecurityIdentifier(account));
             UpdateAccess.TrustedTree(Folder);

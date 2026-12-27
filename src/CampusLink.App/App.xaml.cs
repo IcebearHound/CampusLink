@@ -25,8 +25,12 @@ public partial class App : Application
         base.OnStartup(e);
         if (e.Args.FirstOrDefault()==TrustedInputSetup.Switch)
         {
-            Shutdown(e.Args is [_,var account,"enable" or "disable"]
-                ? TrustedInputSetup.Configure(account,e.Args[2]=="enable") : 1);
+            Shutdown(e.Args switch
+            {
+                [_,var account,"enable" or "disable"] => TrustedInputSetup.Configure(account,e.Args[2]=="enable"),
+                [_,var account,"enroll",var key] => TrustedInputSetup.Configure(account,true,key),
+                _ => 1
+            });
             return;
         }
         if (e.Args.FirstOrDefault()==StreamInputHelper.Switch)

@@ -106,6 +106,9 @@ internal sealed class BundledStreaming(string profileRoot,string? appRoot=null)
         // Desktop mode intentionally uses an absolute mouse. V+ otherwise holds
         // every launch for a 3.5 s game warning in its hidden StreamSegue window.
         changed|=Set("confwarnings","false");
+        // The managed CLI already has an endpoint and is updated with CampusLink.
+        changed|=Set("mdns","false");
+        changed|=Set("autoupdatecheck","false");
         if (!changed) return;
 
         bool Set(string key,string value)

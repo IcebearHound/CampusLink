@@ -3,10 +3,10 @@ using System.Text.RegularExpressions;
 
 namespace CampusLink.App;
 
-/// <summary>Reads Foundation's encoder choice from the last connected session, never its display dimensions.</summary>
-internal static partial class StreamEncoderHint
+/// <summary>Reuse only the backend and codec proven by this peer's previous session, never its dimensions.</summary>
+internal sealed partial record StreamEncoderHint(string Backend,bool SkipAv1)
 {
-    internal static async Task<string?> ReadAsync(string logPath,string executable,CancellationToken token)
+    internal static async Task<StreamEncoderHint?> ReadAsync(string logPath,string executable,CancellationToken token)
     {
         // Explicit encoder selection overrides Foundation's interrupted-driver guard. If
         // one exists, let Foundation consume it and choose the next candidate itself.
@@ -18,28 +18,49 @@ internal static partial class StreamEncoderHint
                 FileShare.ReadWrite | FileShare.Delete,4096,useAsync:true);
             byte[] prefix=new byte[(int)Math.Min(log.Length,256*1024)];
             await log.ReadExactlyAsync(prefix,token).ConfigureAwait(false);
-            string? encoder=null;
+            string? encoder=null,hevc=null;
+            string? connectedBackend=null;
+            bool usingHevc=false;
             foreach (Match match in ProbeLines().Matches(Encoding.UTF8.GetString(prefix)))
             {
-                if (match.Groups[1].Success) encoder=match.Groups[1].Value;
-                else return encoder is "nvenc" or "amdvce" or "quicksync" or "vulkan" ? encoder : null;
+                var groups=match.Groups;
+                if (groups["backend"].Success)
+                {
+                    encoder=groups["backend"].Value;
+                    hevc=null;
+                }
+                else if (groups["hevc"].Success && groups["device"].Value==encoder) hevc=groups["hevc"].Value;
+                else if (groups["connected"].Success)
+                {
+                    if (encoder is not ("nvenc" or "amdvce" or "quicksync" or "vulkan")) return null;
+                    connectedBackend=encoder;
+                    usingHevc=false;
+                }
+                else if (connectedBackend is not null && groups["codec"].Success) usingHevc=groups["codec"].Value==hevc;
+                else if (connectedBackend is not null && groups["video"].Success) return new(connectedBackend,usingHevc);
             }
+            if (connectedBackend is not null) return new(connectedBackend,false);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } // Hint only.
         return null;
     }
 
-    [GeneratedRegex(@"^\[[^\]\r\n]{1,40}\]: Info: (?:Found H\.264 encoder: [^\s]+ \[([a-z0-9_]+)\]|CLIENT CONNECTED)\r?$",RegexOptions.Multiline)]
+    [GeneratedRegex(@"^\[[^\]\r\n]{1,40}\]: Info: (?:Found H\.264 encoder: \S+ \[(?<backend>[a-z0-9_]+)\]|"+
+        @"Found HEVC encoder: (?<hevc>\w+) \[(?<device>[a-z0-9_]+)\]|(?<connected>CLIENT CONNECTED)|"+
+        @"Creating encoder \[(?<codec>\w+)\],[^\r\n]*|(?<video>First video packet sent:)[^\r\n]*)\r?$",RegexOptions.Multiline)]
     private static partial Regex ProbeLines();
 }
 
 /// <summary>A single display needs only one matching capture measurement. With other topologies,
 /// keep the whole-probe check so conflicting measurements don't select the wrong aspect ratio.</summary>
-internal sealed class StreamStartupProbe(StreamSourceSize? onlyScreen)
+internal sealed class StreamStartupProbe(StreamSourceSize? onlyScreen,TimeProvider? time=null)
 {
+    private readonly TimeProvider clock=time ?? TimeProvider.System;
     private readonly TaskCompletionSource<StreamSourceSize?> capture=new(TaskCreationOptions.RunContinuationsAsynchronously);
     private StreamSourceSize? measured;
+    private long? probeStarted;
     private bool ambiguous;
+    private volatile bool singleMatch;
     private volatile bool disconnected;
     internal bool ClientDisconnected=>disconnected;
     internal Task<StreamSourceSize?> Result=>capture.Task;
@@ -53,11 +74,19 @@ internal sealed class StreamStartupProbe(StreamSourceSize? onlyScreen)
         if (capture.Task.IsCompleted) return;
         if (line is null || line.Contains("]: Info: [startup] encoder probe ",StringComparison.Ordinal))
             capture.TrySetResult(ambiguous ? null : measured);
+        else if (line.EndsWith("]: Info: Probing for supported encoders...",StringComparison.Ordinal))
+            probeStarted=clock.GetTimestamp();
         else if (StreamSourceSize.FromProbeLine(line) is { } size)
         {
+            // V+ gives a saved host 2 s for serverinfo, then sleeps 3 s before retrying.
+            // On a slow GPU the first SDR capture can precede readiness by several
+            // seconds. Overlap the client with the final (HDR) pass instead.
+            bool slowFirstPass=measured is null && probeStarted is { } start &&
+                clock.GetElapsedTime(start)>=TimeSpan.FromMilliseconds(600);
             ambiguous|=measured.HasValue && size!=measured.Value;
             measured=size;
-            if (!ambiguous && size==onlyScreen) capture.TrySetResult(size);
+            singleMatch=!ambiguous && size==onlyScreen;
+            if (!slowFirstPass && singleMatch) capture.TrySetResult(size);
         }
     }
 
@@ -68,7 +97,7 @@ internal sealed class StreamStartupProbe(StreamSourceSize? onlyScreen)
         try { return await Result.WaitAsync(TimeSpan.FromSeconds(4),startup); }
         catch (TimeoutException) { }
         catch (OperationCanceledException) when (!session.IsCancellationRequested) { }
-        capture.TrySetResult(null);
-        return null;
+        capture.TrySetResult(singleMatch ? onlyScreen : null);
+        return await Result;
     }
 }

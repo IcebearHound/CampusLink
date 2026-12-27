@@ -54,10 +54,15 @@ internal sealed class ManagedDesktopHost : IDisposable
         command.CreateNoWindow=true;
         command.RedirectStandardOutput=true;
         command.ArgumentList.Add(config);
-        if (await StreamEncoderHint.ReadAsync(Path.Combine(folder,"sunshine.log"),executable,token) is { } encoder)
-            command.ArgumentList.Add("encoder="+encoder); // Foundation validates it, then tries the others on failure.
+        if (await StreamEncoderHint.ReadAsync(Path.Combine(folder,"sunshine.log"),executable,token) is { } hint)
+        {
+            command.ArgumentList.Add("encoder="+hint.Backend); // Foundation validates it and retains fallback.
+            // A working HEVC stream doesn't need AV1's two extra encoder startups.
+            if (hint.SkipAv1) command.ArgumentList.Add("av1_mode=1");
+        }
         token.ThrowIfCancellationRequested();
         var process=ManagedDesktopProcess.Start(command);
+        process.BeginStartup();
         string pending="启动管理服务（TCP 47990）";
         try
         {
@@ -113,6 +118,7 @@ internal sealed class ManagedDesktopHost : IDisposable
                             else host.SourceSize=await capture.WaitForSizeAsync(startup.Token,token);
                             token.ThrowIfCancellationRequested();
                             if (!host.Running) throw new IOException("内置 Sunshine 启动时已退出。");
+                            process.EndStartup();
                             return host;
                         }
                         catch (Exception ex) when ((ex is HttpRequestException or OperationCanceledException) &&
@@ -251,6 +257,7 @@ internal sealed class ManagedDesktopProcess : IDisposable
 {
     private readonly SafeFileHandle job;
     internal Process Process { get; }
+    private bool boosted;
     private ManagedDesktopProcess(SafeFileHandle job,Process process) { this.job=job; Process=process; }
 
     internal static ManagedDesktopProcess Start(ProcessStartInfo command)
@@ -278,6 +285,46 @@ internal sealed class ManagedDesktopProcess : IDisposable
             throw;
         }
     }
+
+    // Both the headless host and the hidden Qt launcher compete as background
+    // windows. Give their initialization work a short boost, not the live stream.
+    internal void BeginStartup()
+    {
+        try
+        {
+            if (Process.PriorityClass!=ProcessPriorityClass.Normal) return;
+            Process.PriorityClass=ProcessPriorityClass.AboveNormal;
+            boosted=true;
+            SetStartupQos(true);
+        }
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException) { }
+    }
+
+    internal void EndStartup()
+    {
+        if (!boosted) return;
+        boosted=false;
+        try
+        {
+            SetStartupQos(false);
+            Process.Refresh();
+            if (Process.PriorityClass==ProcessPriorityClass.AboveNormal)
+                Process.PriorityClass=ProcessPriorityClass.Normal;
+        }
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException) { }
+    }
+
+    private void SetStartupQos(bool starting)
+    {
+        // ProcessPowerThrottling: opt out of execution-speed throttling only
+        // during startup, then return scheduling to Windows. Optional on old builds.
+        const uint executionSpeed=1;
+        uint[] policy=[1,starting ? executionSpeed : 0,0];
+        SetProcessInformation(Process.SafeHandle,4,policy,12);
+    }
+
+    [DllImport("kernel32.dll")]
+    private static extern bool SetProcessInformation(SafeProcessHandle process,int infoClass,[In] uint[] policy,int size);
 
     public void Dispose()
     {

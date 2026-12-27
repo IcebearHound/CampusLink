@@ -89,19 +89,11 @@ internal sealed partial class RemoteDesktop
         var remember=new CheckBox {Content="信任此设备：免确认远程桌面和查看主屏应用",Margin=new(0,8,0,0),
             IsEnabled=Trusted is not null,Visibility=grant is null ? Visibility.Visible : Visibility.Collapsed };
         panel.Children.Add(remember);
-        bool offerAdmin=grant is null && WorkspaceOwner.LocalProfilePath==Profile.DefaultRoot && TrustedInputSetup.Enabled;
-        var admin=new CheckBox { Content="同时允许控制管理员应用（首次信任需本机确认）",
-            Margin=new(20,6,0,0),IsChecked=true,Visibility=Visibility.Collapsed };
-        if (offerAdmin)
-        {
-            remember.Checked+=(_,_)=>admin.Visibility=Visibility.Visible;
-            remember.Unchecked+=(_,_)=>admin.Visibility=Visibility.Collapsed;
-            panel.Children.Add(admin);
-        }
+        var admin=AddAdminTrustOption(panel,remember,WorkspaceOwner.LocalProfilePath);
         var actions=Buttons(panel);
         ActionButton(actions,"拒绝",()=>End(s,decline:true));
         ActionButton(actions,"允许控制",()=>_ = StartStreamHost(s,grant is not null || remember.IsChecked==true,
-            clipboard.IsChecked==true,offerAdmin && remember.IsChecked==true && admin.IsChecked==true),primary:true);
+            clipboard.IsChecked==true,remember.IsChecked==true && admin?.IsChecked==true),primary:true);
         panel.Children.Add(new StreamFirewallPanel(WorkspaceOwner.LocalProfilePath,hideWhenReady:true));
         prompt.Closed+=(_,_)=> { if (session==s && s.Window==prompt) End(s,decline:true,close:false); };
         requests.Show(prompt);
@@ -145,10 +137,8 @@ internal sealed partial class RemoteDesktop
             s.Phase=Phase.Hosting;
             s.SharedArea=System.Windows.Forms.Screen.PrimaryScreen?.Bounds;
             // A diagnostic only. Never hold an unattended trusted connection for a local prompt.
-            if (await Task.WhenAny(firewall,Task.Delay(250,token))==firewall && await firewall is { } state)
-                s.FirewallIssue=state.Missing;
+            _=ReportFirewallAsync(s,firewall);
             if (session!=s || token.IsCancellationRequested) return;
-            if (s.FirewallIssue!=0) TrySend(s.Peer,s.Id,DesktopMessage.StreamFirewall,[(byte)s.FirewallIssue]);
             Interlocked.Exchange(ref s.LastHeard,clock.GetTimestamp());
             if (s.AwaitingPin)
             {
@@ -160,6 +150,13 @@ internal sealed partial class RemoteDesktop
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex) when (StreamFailure(ex))
         { if (session==s) End(s,ex is IOException ? ex.Message : "无法启动内置 Sunshine。",decline:s.Phase==Phase.Approval); }
+    }
+
+    private async Task ReportFirewallAsync(Session s,Task<StreamFirewallState?> inspection)
+    {
+        if (await inspection is not { Missing:not 0 } state || session!=s || s.Metrics is not null) return;
+        s.FirewallIssue=state.Missing;
+        TrySend(s.Peer,s.Id,DesktopMessage.StreamFirewall,[(byte)state.Missing]);
     }
 
     private void ReadyToStream(Session s)
@@ -232,7 +229,7 @@ internal sealed partial class RemoteDesktop
         }
         // The host sends only a profile mask. The viewer can report a failed launch,
         // but only a local user action can start the administrator helper.
-        else if (kind==DesktopMessage.StreamFirewall && s.Phase==Phase.Requesting && s.StreamPeerApproved &&
+        else if (kind==DesktopMessage.StreamFirewall && s.Phase is Phase.Requesting or Phase.Viewing && s.StreamPeerApproved &&
             body.Length==1 && (StreamProfiles)body.Span[0] is StreamProfiles.Private or StreamProfiles.Public or StreamProfiles.Both)
             s.FirewallIssue=(StreamProfiles)body.Span[0];
         else if (kind==DesktopMessage.StreamFirewall && s.Phase==Phase.Hosting && s.FirewallIssue!=0 &&
@@ -468,6 +465,7 @@ internal sealed partial class RemoteDesktop
             var command=MoonlightStream.ManagedCommand(path,endpoint,resolutions[quality.Resolution],quality.Current,
                 quality.Bitrate(preset,resolutions),forwardSystemShortcuts,gameMouse);
             using var process=startProcess(command);
+            process.BeginStartup();
             quality.Started();
             recovery.Started();
             s.StreamVideo=null;
@@ -516,6 +514,7 @@ internal sealed partial class RemoteDesktop
                 if (stream!=0) break;
                 await Task.Delay(60,token);
             }
+            process.EndStartup();
             if (stream==0)
             {
                 if (process.Process.HasExited) await process.Process.WaitForExitAsync(token);

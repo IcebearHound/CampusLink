@@ -4,6 +4,17 @@ namespace CampusLink.App;
 
 internal sealed partial class RemoteDesktop
 {
+    internal static CheckBox? AddAdminTrustOption(Panel panel,CheckBox remember,string root)
+    {
+        if (root!=Profile.DefaultRoot || !remember.IsEnabled || remember.Visibility!=Visibility.Visible) return null;
+        var admin=new CheckBox { Content="自动控制管理员应用（可修改系统设置）",
+            Margin=new(20,6,0,0),IsChecked=true,Visibility=Visibility.Collapsed };
+        remember.Checked+=(_,_)=>admin.Visibility=Visibility.Visible;
+        remember.Unchecked+=(_,_)=>admin.Visibility=Visibility.Collapsed;
+        panel.Children.Add(admin);
+        return admin;
+    }
+
     private void AddAdminInputAction(Session s,ContextMenu menu,TextBlock info,Button icon)
     {
         var action=DesktopHud.AddAction(menu,"允许控制管理员应用…","keyboard",()=>_ = ToggleAdminInputAsync(s));
@@ -45,15 +56,28 @@ internal sealed partial class RemoteDesktop
         catch (Exception ex) when (TrustedInputSetup.Expected(ex)) { return false; }
     }
 
+    private bool installingInput;
+
     private void StartTrustedInput(Session s)
     {
-        if (session==s && !s.AutoInputStopped && s.SignedInputAvailable && s.AdminInputAvailable &&
+        if (session==s && !installingInput && !s.AutoInputStopped && s.SignedInputAvailable && s.AdminInputAvailable &&
             s.InputHelper is null && CanAutoControl(s.VerifiedKey)) _=ToggleAdminInputAsync(s,true);
     }
 
     internal async Task ChangeTrustedInputAsync(StreamGrant grant,bool add)
     {
-        if (WorkspaceOwner?.LocalProfilePath!=Profile.DefaultRoot || Trusted?.FindStream(grant.Key) is null) return;
+        if (installingInput || WorkspaceOwner?.LocalProfilePath!=Profile.DefaultRoot || Trusted?.FindStream(grant.Key) is null) return;
+        // Only a local trust/settings action can provision the worker. The first
+        // enrollment must not import unrelated devices from the ordinary profile.
+        if (add && !TrustedInputSetup.Enabled)
+        {
+            // The installer's readiness check needs the same pipe as the session.
+            installingInput=true;
+            try { if (!await TrustedInputSetup.SetAsync(true,grant.Key)) return; }
+            finally { installingInput=false; }
+            if (session is { } active && active.VerifiedKey==grant.Key) StartTrustedInput(active);
+            return;
+        }
         await UpdateInputPolicyAsync(grant,add);
     }
 

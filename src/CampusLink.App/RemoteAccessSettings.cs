@@ -17,6 +17,7 @@ internal sealed class RemoteAccessSettings
     private readonly ComboBox saved=new() { MinWidth=190,Margin=new(0,6,0,7),DisplayMemberPath=nameof(RemoteComputer.Name) };
     private readonly TextBox name=new() { MaxLength=48 }, host=new() { MaxLength=253 }, mac=new() { MaxLength=23 };
     private readonly StackPanel trusted=new();
+    private CheckBox? inputToggle;
     private readonly TextBlock trustStatus=new() {TextWrapping=TextWrapping.Wrap,Visibility=Visibility.Collapsed};
     private readonly TextBlock status=new() { TextWrapping=TextWrapping.Wrap,Margin=new(0,4,0,0) };
     private List<RemoteComputer> computers=[];
@@ -142,8 +143,8 @@ internal sealed class RemoteAccessSettings
 
     private void AddTrustedInputSetting(Panel root)
     {
-        var toggle=MainWindow.SettingsToggle(root,"keyboard","允许可信设备控制管理员应用",
-            "本机授权一次，已信任的远程桌面设备重连时免确认。新设备在首次信任时确认。");
+        var toggle=inputToggle=MainWindow.SettingsToggle(root,"keyboard","允许可信设备控制管理员应用",
+            "新设备首次信任时默认勾选。已信任设备可在下方单独开启，重连时自动生效。直接开启总开关会核对全部设备。");
         if (profileRoot!=Profile.DefaultRoot || desktop.Trusted is null) { toggle.IsEnabled=false; return; }
         toggle.IsChecked=TrustedInputSetup.Enabled;
         toggle.Click+=async (_,_) =>
@@ -231,7 +232,7 @@ internal sealed class RemoteAccessSettings
                 };
                 Note(row,grant.Name+" · 远程桌面（可操作）");
                 trusted.Children.Add(row);
-                if (profileRoot==Profile.DefaultRoot && TrustedInputSetup.Enabled)
+                if (profileRoot==Profile.DefaultRoot && inputToggle is { } toggle)
                 {
                     var admin=new CheckBox { Content="允许控制管理员应用",Margin=new(0,4,0,6),
                         IsChecked=desktop.CanAutoControl(grant.Key) };
@@ -239,7 +240,7 @@ internal sealed class RemoteAccessSettings
                     trusted.Children.Add(admin);
                     admin.Click+=async (_,_) =>
                     {
-                        trusted.IsEnabled=false;
+                        toggle.IsEnabled=trusted.IsEnabled=false;
                         try
                         {
                             await desktop.ChangeTrustedInputAsync(grant,admin.IsChecked==true);
@@ -249,7 +250,8 @@ internal sealed class RemoteAccessSettings
                         { ShowTrustError("未能更改管理员权限，请结束共享后重试。"); }
                         finally
                         {
-                            trusted.IsEnabled=true;
+                            toggle.IsChecked=TrustedInputSetup.Enabled;
+                            toggle.IsEnabled=trusted.IsEnabled=true;
                             admin.IsChecked=desktop.CanAutoControl(grant.Key);
                         }
                     };

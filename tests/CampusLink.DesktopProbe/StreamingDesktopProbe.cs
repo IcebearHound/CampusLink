@@ -43,6 +43,10 @@ internal static class StreamingDesktopProbe
         using (var observer=Process.GetProcessById(owned.Process.Id))
         {
             var exited=observer.WaitForExitAsync(token);
+            owned.BeginStartup();
+            owned.EndStartup();
+            observer.Refresh();
+            Check(observer.PriorityClass!=ProcessPriorityClass.AboveNormal,"The startup boost must not outlive the launch.");
             Check(!exited.IsCompleted,"The process fixture was not running before closing the streaming job.");
             owned.Dispose();
             await exited.WaitAsync(TimeSpan.FromSeconds(5),token);
@@ -65,6 +69,12 @@ internal static class StreamingDesktopProbe
             Check(new DesktopTrustedDevices(root.FullName).StreamGrants.Single().Clipboard==false,
                 "An explicit clipboard opt-out must stay distinct from an unanswered grant.");
             grants.TrustStream(new("device","设备",Clipboard:true));
+            grants.TrustStream(new("other","其他设备",Clipboard:false));
+            Check(TrustedInputSetup.SelectGrants(grants,"device").Single().Key=="device" &&
+                TrustedInputSetup.SelectGrants(grants,null).Count==2,"First enrollment must only offer the selected device.");
+            try { TrustedInputSetup.SelectGrants(grants,"unknown"); throw new InvalidOperationException("Unknown device enrolled."); }
+            catch (IOException) { }
+            grants.RevokeStream("other");
             Check(new DesktopTrustedDevices(root.FullName).StreamGrants.Single().Clipboard==true,"Streaming clipboard permission did not persist");
             using (var controller=new RemoteDesktop(main,_=>{},grants))
             {
@@ -501,6 +511,19 @@ internal static class StreamingDesktopProbe
     private static async Task CheckAdminInputAsync(string? preview,CancellationToken token)
     {
         // Inspect a definition only; never register a task or ask for UAC in CI.
+        var panel=new StackPanel();
+        var remember=new CheckBox();
+        Check(RemoteDesktop.AddAdminTrustOption(panel,remember,"secondary") is null,"A secondary profile offered elevation.");
+        var admin=RemoteDesktop.AddAdminTrustOption(panel,remember,Profile.DefaultRoot)!;
+        Check(admin.Visibility==Visibility.Collapsed,"Temporary access cannot enroll an administrator device.");
+        remember.IsChecked=true;
+        Check(admin.Visibility==Visibility.Visible && admin.IsChecked==true,"First trust should offer automatic admin input by default.");
+        admin.IsChecked=false;
+        remember.IsChecked=false;
+        remember.IsChecked=true;
+        Check(admin.IsChecked==false,"Respect a local opt-out when toggling trust.");
+        remember.Visibility=Visibility.Collapsed;
+        Check(RemoteDesktop.AddAdminTrustOption(panel,remember,Profile.DefaultRoot) is null,"Clipboard confirmation cannot request elevation.");
         var definition=TrustedInputSetup.Definition();
         Check((int)definition.Triggers.Count==0 && (int)definition.Actions.Count==1 &&
             (int)definition.Principal.LogonType==3 && (int)definition.Principal.RunLevel==1 &&
