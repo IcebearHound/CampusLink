@@ -184,7 +184,8 @@ internal sealed partial class RemoteDesktop
             while (await timer.WaitForNextTickAsync(token))
             {
                 if (session!=s) return;
-                if (!s.DesktopPaused && detector.Observe(StreamPointerLock.Sample(screen)) is { } locked)
+                var foreground=RemoteAppWindows.Foreground;
+                if (!s.DesktopPaused && detector.Observe(StreamPointerLock.Sample(screen,foreground),foreground) is { } locked)
                     TrySend(s.Peer,s.Id,DesktopMessage.StreamPointerLock,[(byte)(locked ? 1 : 0)]);
             }
         }
@@ -205,10 +206,19 @@ internal sealed partial class RemoteDesktop
                     if (session!=s) return;
                     if (inactive)
                     {
+                        s.Input?.Release();
+                        s.Input=null;
+                        s.DirectInput=false;
                         s.InputHelper?.Stop();
                         TrySend(s.Peer,s.Id,DesktopMessage.StreamInactive);
                     }
                     if (sample is not { } active) continue;
+                    if (s.Input is null && s.SharedArea is { } area &&
+                        host.SourceSize is { } size && size.Width==area.Width && size.Height==area.Height)
+                    {
+                        s.Input=new DesktopInputTarget(area);
+                        if (!Send(s,DesktopMessage.StreamDesktopInput,size.Encode())) return;
+                    }
                     BeginMetrics(s).UpdateStream(active);
                     TrySend(s.Peer,s.Id,DesktopMessage.StreamMetrics,active.Encode());
                 }
@@ -234,6 +244,7 @@ internal sealed partial class RemoteDesktop
     private void StreamSignal(Session s,DesktopMessage kind,ReadOnlyMemory<byte> body)
     {
         if (session!=s) return;
+        if (kind==DesktopMessage.StreamDesktopInput) { DirectInputSignal(s,body.Span); return; }
         if (kind==DesktopMessage.StreamAdminInput) { AdminInputSignal(s,body.Span); return; }
         if (kind==DesktopMessage.RequestReceived && s.Phase==Phase.Requesting && !s.RequestReceived && body.IsEmpty)
         {
@@ -347,6 +358,7 @@ internal sealed partial class RemoteDesktop
     private void UpdateStreamDesktopState(Session s)
     {
         bool paused=!DesktopInputTarget.IsInteractiveDesktop();
+        if (paused || PeerSilence(s)>SilenceTime) s.Input?.Release();
         if (s.Peer.Wire.SupportsRemoteAppWindows && paused!=s.DesktopPaused)
         {
             s.DesktopPaused=paused;
@@ -360,6 +372,7 @@ internal sealed partial class RemoteDesktop
             else helper.Post(paused ? new DesktopInput(DesktopInputKind.ReleaseAll) : null);
         }
         bool blocked=!paused && s.InputHelper?.Active!=true && DesktopInputTarget.ForegroundIsElevated();
+        if (blocked) s.Input?.Release();
         if (blocked==s.StreamInputBlocked) return;
         s.StreamInputBlocked=blocked;
         // On the same authenticated control lane as the pause state. Older viewers ignore this message.
@@ -517,6 +530,12 @@ internal sealed partial class RemoteDesktop
                     if (mouseToggled)
                     {
                         gameMouse=!gameMouse;
+                        if (gameMouse && s.DirectInput)
+                        {
+                            s.StreamViewer?.SetAdminInput(null,null);
+                            s.DirectInput=false;
+                            TrySend(s.Peer,s.Id,DesktopMessage.StreamDesktopInput,[0]);
+                        }
                         s.StreamViewer?.SetNativeMouseMode(gameMouse);
                         if (s.StreamViewer is not null) AdvertiseInput(s,!gameMouse);
                     }
@@ -571,6 +590,7 @@ internal sealed partial class RemoteDesktop
             if (s.PreferNormalInput) ShowInputChoice(s,viewer);
             viewer.Closed+=(_,_)=> { if (session==s) AdvertiseInput(s,false); };
             if (!gameMouse) AdvertiseInput(s,true);
+            if (s.DirectInputSize is { } directSize) OfferDirectInput(s,viewer,directSize);
             viewer.SetDesktopState(s.DesktopPaused,s.StreamInputBlocked);
             viewer.SetStreamHealth(streamPoor);
             viewer.SetPerformance(BeginMetrics(s).LiveStream);

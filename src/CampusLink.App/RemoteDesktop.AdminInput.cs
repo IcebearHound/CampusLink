@@ -32,7 +32,7 @@ internal sealed partial class RemoteDesktop
 
     private void AdvertiseInput(Session s,bool available)
     {
-        if (s.PreferNormalInput) available=false;
+        if (s.PreferNormalInput || s.DirectInput) available=false;
         if (!available)
         {
             s.StreamViewer?.SetAdminInput(null,null);
@@ -173,6 +173,7 @@ internal sealed partial class RemoteDesktop
             if (body.Length==1 && body[0]<=1)
             {
                 s.AdminInputAvailable=body[0]==1;
+                if (s.AdminInputAvailable) { s.Input?.Release(); s.DirectInput=false; }
                 s.SignedInputAvailable=false;
                 if (!s.AdminInputAvailable) s.InputHelper?.Stop();
                 s.RefreshInputMenu?.Invoke();
@@ -189,7 +190,7 @@ internal sealed partial class RemoteDesktop
             }
             return;
         }
-        if (s.Phase!=Phase.Viewing || s.StreamViewer is not { StreamClosed:false } viewer) return;
+        if (s.Phase!=Phase.Viewing || s.DirectInput || s.StreamViewer is not { StreamClosed:false } viewer) return;
         if (body.IsEmpty)
         {
             viewer.SetAdminInput(null,null);

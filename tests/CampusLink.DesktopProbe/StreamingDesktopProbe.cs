@@ -21,6 +21,39 @@ using CampusLink.Core;
 
 internal static class StreamingDesktopProbe
 {
+    // Explicit, interactive diagnostic only. Never part of the automated
+    // desktop suite: this actually moves the pointer, without clicking.
+    internal static void CheckLivePointer()
+    {
+        var screen=System.Windows.Forms.Screen.PrimaryScreen!.Bounds;
+        var start=System.Windows.Forms.Cursor.Position;
+        Check(DesktopInputTarget.IsInteractiveDesktop() && screen.Contains(start) &&
+            System.Windows.Forms.Control.MouseButtons==System.Windows.Forms.MouseButtons.None,
+            "Use an unlocked primary display with no mouse buttons held.");
+        var target=new DesktopInputTarget(screen);
+        bool matched=true;
+        try
+        {
+            foreach (var (x,y) in new[]{(32,32),(screen.Width-33,screen.Height-33),(screen.Width-33,32),(32,screen.Height-33)})
+            {
+                static ushort Pixel(int p,int size)=>(ushort)((p*65535L+size-2)/(size-1));
+                var move=new DesktopInput(DesktopInputKind.Move,Pixel(x,screen.Width),Pixel(y,screen.Height));
+                var expected=new System.Drawing.Point(screen.Left+x,screen.Top+y);
+                target.ApplyDesktop(move);
+                Thread.Sleep(65);
+                var absolute=System.Windows.Forms.Cursor.Position;
+                target.ApplyDirect(move);
+                Thread.Sleep(65);
+                var direct=System.Windows.Forms.Cursor.Position;
+                matched &= direct==expected;
+                Console.WriteLine($"Target {expected} | absolute SendInput {absolute} | direct {direct}");
+            }
+        }
+        finally { System.Windows.Forms.Cursor.Position=start; }
+        Check(matched && System.Windows.Forms.Cursor.Position==start,"Direct placement or cursor restoration failed.");
+        Console.WriteLine("PASS direct placement near all four corners and original position restored");
+    }
+
     internal static async Task RunAsync(string? preview,CancellationToken token)
     {
         CheckKeyboardCapture();
@@ -303,10 +336,60 @@ internal static class StreamingDesktopProbe
             await Read(DesktopMessage.StreamAdminInput,recovering);
             await Read(DesktopMessage.StreamAdminInput,recovering);
             Check(inbox.Current.AsSpan(DesktopProtocol.HeaderSize) is [1,2],"Desktop mouse must advertise signed input support.");
+            var streamSize=new StreamSourceSize(2560,1600);
+            sessionType.GetField("StreamSource")!.SetValue(active,streamSize);
+            var menu=Elements<DesktopHud>(desktopViewer).Single().Menu;
+            MenuItem? DirectChoice()=>menu.Items.OfType<MenuItem>().SingleOrDefault(item=>Equals(item.Header,"桌面鼠标兼容模式"));
+            DesktopProtocol.Send(wire,DesktopMessage.StreamDesktopInput,Guid.NewGuid(),streamSize.Encode());
+            DesktopProtocol.Send(wire,DesktopMessage.StreamDesktopInput,recovering,new StreamSourceSize(1280,800).Encode());
+            await Barrier();
+            Check(DirectChoice() is null,"An old stream or mismatched source must not enable direct input.");
+            DesktopProtocol.Send(wire,DesktopMessage.StreamDesktopInput,recovering,streamSize.Encode());
+            await Barrier();
+            var direct=DirectChoice()!;
+            Check(direct is { IsEnabled:true, IsChecked:false },"Desktop input must be available but not forced.");
+            direct.IsChecked=true;
+            direct.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            await Read(DesktopMessage.StreamAdminInput,recovering);
+            Check(inbox.Current.AsSpan(DesktopProtocol.HeaderSize) is [0],"Direct desktop must withdraw admin input.");
+            await Read(DesktopMessage.StreamDesktopInput,recovering);
+            Check(inbox.Current.AsSpan(DesktopProtocol.HeaderSize) is [1] && direct.IsChecked &&
+                !desktopViewer.GameMouse && commands.Count==1,"Direct input should start without restarting the stream.");
+            desktopViewer.UpdateLayout();
+            Check(desktopViewer.InputHitTest(new Point(desktopViewer.ActualWidth/2,desktopViewer.ActualHeight/2))
+                is Border { Focusable:true,IsVisible:true } && !Elements<TextBlock>(desktopViewer).Any(t=>
+                    t.IsVisible && t.Text.Contains("管理员控制已开启")),"Desktop mode must block duplicate SDL input without admin status.");
+            if (preview is not null) SavePreview(desktopViewer,Path.ChangeExtension(preview,"direct.png"));
+            // Use the actual surface sender without moving the system cursor.
+            var forward=(Action<DesktopInput>)typeof(MoonlightViewer).GetField("sendSurface",flags)!.GetValue(desktopViewer)!;
+            var corner=new DesktopInput(DesktopInputKind.Move,65535,0);
+            forward(corner);
+            await Read(DesktopMessage.StreamDesktopInput,recovering);
+            Check(DesktopInput.TryRead(inbox.Current.AsSpan(DesktopProtocol.HeaderSize),out var moved) && moved==corner,
+                "The desktop surface did not deliver the full right edge over WebRTC.");
+            DesktopProtocol.Send(wire,DesktopMessage.DesktopPaused,recovering,[1]);
+            await Read(DesktopMessage.StreamDesktopInput,recovering);
+            Check(DesktopInput.TryRead(inbox.Current.AsSpan(DesktopProtocol.HeaderSize),out var pausedInput) &&
+                pausedInput.Kind==DesktopInputKind.ReleaseAll,"The secure desktop did not release compatibility input.");
+            DesktopProtocol.Send(wire,DesktopMessage.DesktopPaused,recovering,[0]);
+            await Barrier();
+            direct.IsChecked=false;
+            direct.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            await Read(DesktopMessage.StreamDesktopInput,recovering);
+            Check(DesktopInput.TryRead(inbox.Current.AsSpan(DesktopProtocol.HeaderSize),out var cleared) &&
+                cleared.Kind==DesktopInputKind.ReleaseAll,"Switching back must release held input.");
+            await Read(DesktopMessage.StreamDesktopInput,recovering);
+            Check(inbox.Current.AsSpan(DesktopProtocol.HeaderSize) is [0] && !direct.IsChecked &&
+                !Elements<TextBlock>(desktopViewer).Any(t=>t.IsVisible && t.Text.Contains("桌面鼠标兼容模式")),
+                "Direct input was not stopped.");
+            await Read(DesktopMessage.StreamAdminInput,recovering);
+            await Read(DesktopMessage.StreamAdminInput,recovering);
+            Check(inbox.Current.AsSpan(DesktopProtocol.HeaderSize) is [1,2],"Normal input was not restored.");
+            Console.WriteLine("PASS desktop compatibility: scoped size, opt-in, WebRTC edge, release and return without restart");
             var grant=Guid.NewGuid();
             DesktopProtocol.Send(wire,DesktopMessage.StreamAdminInput,recovering,[..grant.ToByteArray(),..new StreamSourceSize(1920,1080).Encode()]);
             await Barrier();
-            Check(Elements<TextBlock>(desktopViewer).Any(t=>t.IsVisible && t.Text.Contains("管理员控制已开启")),
+            Check(!direct.IsEnabled && Elements<TextBlock>(desktopViewer).Any(t=>t.IsVisible && t.Text.Contains("管理员控制已开启")),
                 "The authenticated stream grant did not activate the input surface.");
             DesktopProtocol.Send(wire,DesktopMessage.StreamAdminInput,recovering);
             await Read(DesktopMessage.StreamAdminInput,recovering);
@@ -422,6 +505,8 @@ internal static class StreamingDesktopProbe
             mouse.IsChecked=true;
             mouse.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
             var first=await NextViewer(desktopViewer);
+            Check(!Elements<DesktopHud>(first).Single().Menu.Items.OfType<MenuItem>()
+                .Single(item=>Equals(item.Header,"桌面鼠标兼容模式")).IsEnabled,"Game mode exposed the desktop input surface.");
             Check(first.GameMouse && !first.AutoMouse && commands.Count==2 &&
                 commands[0].Select(arg=>arg=="--absolute-mouse" ? "--no-absolute-mouse" : arg).SequenceEqual(commands[1]) &&
                 Elements<TextBlock>(first).Any(label=>label.IsVisible && label.Text.Contains("Ctrl+Alt+Shift+Z")),
@@ -688,13 +773,17 @@ internal static class StreamingDesktopProbe
             StreamPointerLock.LooksLocked(screen,screen,screen,screen,new(960,540),true),
             "Point confinement, hidden clipped cursors and game recentering must request relative motion.");
         Check(!StreamPointerLock.LooksLocked(screen,game,screen,screen,center,false) &&
+            !StreamPointerLock.LooksLocked(screen,screen,screen,new(740,460,1,1),center,false) &&
             !StreamPointerLock.LooksLocked(screen,screen,screen,screen,new(160,220),true) &&
             !StreamPointerLock.LooksLocked(screen,new(-1920,0,1920,1080),screen,screen,new(-960,540),true),
             "Visible desktop cursors, idle videos and other monitors must not take the mouse.");
         var detector=new StreamPointerLock();
         bool?[] changes=[..new[]{false,true,false,true,true,true,true,false,false,true,false,false,false,false,false}
-            .Select(detector.Observe).Where(value=>value.HasValue)];
+            .Select(value=>detector.Observe(value,1)).Where(value=>value.HasValue)];
         Check(changes.SequenceEqual(new bool?[]{false,true,false}),"Cursor flashes must not flap the stream input mode.");
+        Check(detector.Observe(true,1)==null && detector.Observe(true,1)==null &&
+            detector.Observe(true,2)==null && detector.Observe(true,2)==null && detector.Observe(true,2)==true &&
+            detector.Observe(false,3)==false,"A foreground switch must not inherit pending or active mouse capture.");
         Console.WriteLine("PASS pointer confinement, recentering, monitor scope and stable lock transitions");
     }
 
@@ -807,6 +896,7 @@ internal static class StreamingDesktopProbe
             viewer.SetAdminInput(null,null);
             Check(!admin.IsVisible && !surface!.IsVisible && sent.Count>=2,"Ending elevated input must restore normal mouse handling.");
             var shortcuts=hud.Menu.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,"转发系统快捷键"));
+            viewer.OfferDirectInput(false,_=>{});
             hud.More.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             Check(hud.Menu.IsOpen && shortcuts.IsVisible && shortcuts.IsCheckable && shortcuts.IsChecked,
