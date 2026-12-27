@@ -56,6 +56,7 @@ internal static class TrayProbe
             await Launch();
             if (!window.IsVisible || window.WindowState != WindowState.Normal)
                 throw new IOException("A second process did not open the primary window from the tray.");
+            RemoteShortcutProbe.CheckWorkbench(window);
 
             window.WindowState = WindowState.Minimized;
             await Launch();
@@ -193,6 +194,7 @@ internal static class TrayProbe
         await launch();
         if (!window.IsVisible || (viewerHadFocus && !window.IsActive) || window.RemoteViewer != viewer || !viewer.IsVisible)
             throw new IOException("Shortcut activation did not switch from the active viewer to the same workbench.");
+        RemoteShortcutProbe.CheckWorkbench(window);
 
         window.WindowState = WindowState.Minimized;
         viewer.WindowState = WindowState.Minimized;

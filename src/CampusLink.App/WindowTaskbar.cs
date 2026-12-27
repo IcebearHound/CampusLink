@@ -6,9 +6,11 @@ using System.Windows.Media.Imaging;
 
 namespace CampusLink.App;
 
-internal static class RemoteDesktopTaskbar
+internal static class WindowTaskbar
 {
-    internal const string AppId = "CampusLink.RemoteDesktop";
+    internal const string WorkbenchId = "CampusLink.Workbench";
+    internal const string DesktopId = "CampusLink.RemoteDesktop";
+    private sealed record Relaunch(string Command,string IconPath,string DisplayName);
     private const int RelaunchCommandCapacity=260; // The HWND property includes its terminating NUL.
     private static readonly Guid appProperties = new("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3");
     private static readonly PropertyKey commandKey = new(appProperties,2);
@@ -17,13 +19,23 @@ internal static class RemoteDesktopTaskbar
     private static readonly PropertyKey appIdKey = new(appProperties,5);
     private static readonly PropertyKey preventPinningKey = new(appProperties,9);
 
-    private static readonly Uri iconUri=new("pack://application:,,,/CampusLink;component/Assets/CampusLink.ico");
-    internal static ImageSource CampusLinkIcon => BitmapFrame.Create(iconUri);
+    private static readonly Uri desktopUri=new("pack://application:,,,/CampusLink;component/Assets/RemoteDesktop.ico");
+    internal static ImageSource DesktopIcon => BitmapFrame.Create(desktopUri);
+    internal static ImageSource CampusLinkIcon => BitmapFrame.Create(new Uri("pack://application:,,,/CampusLink;component/Assets/CampusLink.ico"));
 
-    internal static void Separate(Window window,string appId=AppId,ImageSource? icon=null,RemoteDeviceShortcut? shortcut=null)
+    internal static void InitializeProcess() => _=SetCurrentProcessExplicitAppUserModelID(WorkbenchId);
+
+    internal static void SetWorkbench(nint hwnd)
     {
-        window.Icon = icon ?? CampusLinkIcon;
-        window.SourceInitialized += (_, _) => SetIdentity(new WindowInteropHelper(window).Handle, appId,shortcut);
+        // Always relaunch the workbench, even when a device shortcut started this process.
+        if (Environment.ProcessPath is { } exe)
+            SetIdentity(hwnd,WorkbenchId,new($"\"{exe}\"",Path.Combine(AppContext.BaseDirectory,"Assets","CampusLink.ico"),"CampusLink"));
+    }
+
+    internal static void Separate(Window window,string appId=DesktopId,ImageSource? icon=null,RemoteDeviceShortcut? shortcut=null)
+    {
+        window.Icon = icon ?? DesktopIcon;
+        window.SourceInitialized += (_, _) => SetRemote(new WindowInteropHelper(window).Handle,appId,shortcut);
     }
 
     // SDL owns the visible caption and taskbar button, not the WPF overlay.
@@ -35,7 +47,7 @@ internal static class RemoteDesktopTaskbar
 
         private static System.Drawing.Icon Load(System.Drawing.Size size)
         {
-            using var source=Application.GetResourceStream(iconUri)!.Stream;
+            using var source=Application.GetResourceStream(desktopUri)!.Stream;
             return new(source,size);
         }
     }
@@ -45,15 +57,19 @@ internal static class RemoteDesktopTaskbar
         const uint SetIcon=0x80, AbortIfHung=2;
         _=SendMessageTimeout(hwnd,SetIcon,0,StreamIcons.Small.Handle,AbortIfHung,100,out _);
         _=SendMessageTimeout(hwnd,SetIcon,1,StreamIcons.Large.Handle,AbortIfHung,100,out _);
-        SetIdentity(hwnd,AppId,shortcut);
+        SetRemote(hwnd,DesktopId,shortcut);
     }
 
     internal static void SetShortcut(Window window,RemoteDeviceShortcut shortcut) =>
-        SetIdentity(new WindowInteropHelper(window).Handle,shortcut.AppId,shortcut);
+        SetRemote(new WindowInteropHelper(window).Handle,shortcut.AppId,shortcut);
+
+    private static void SetRemote(nint hwnd,string appId,RemoteDeviceShortcut? shortcut) =>
+        SetIdentity(hwnd,shortcut?.AppId ?? appId,shortcut is null ? null :
+            new(shortcut.Command,shortcut.IconPath,shortcut.DisplayName));
 
     internal static void Clear(Window window) => SetIdentity(new WindowInteropHelper(window).Handle,null);
 
-    private static void SetIdentity(nint hwnd,string? appId,RemoteDeviceShortcut? shortcut=null)
+    private static void SetIdentity(nint hwnd,string? appId,Relaunch? shortcut=null)
     {
         var iid=typeof(IPropertyStore).GUID;
         if (hwnd==0) return;
@@ -65,11 +81,12 @@ internal static class RemoteDesktopTaskbar
                 if (appId is not null)
                 {
                     // For long portable paths, the Start menu link still works: it stores the path and arguments separately.
-                    if (shortcut is null || !TrySetRelaunch(store,shortcut))
+                    bool canRelaunch=shortcut is not null && TrySetRelaunch(store,shortcut);
+                    if (!canRelaunch && appId!=WorkbenchId)
                         store.SetValue(in preventPinningKey,new() { Type=11,Value=-1 }); // VT_BOOL
                     else store.SetValue(in preventPinningKey,default);
                     // Set the ID last: Explorer refreshes the taskbar entry when it changes.
-                    SetAppId(store,shortcut?.AppId ?? appId);
+                    SetAppId(store,appId);
                 }
                 else
                 {
@@ -83,16 +100,16 @@ internal static class RemoteDesktopTaskbar
             }
             finally { Marshal.ReleaseComObject(store); }
         }
-        catch (COMException ex) { Debug.WriteLine($"Remote desktop taskbar identity: {ex.Message}"); }
+        catch (COMException ex) { Debug.WriteLine($"Taskbar identity: {ex.Message}"); }
     }
 
-    private static bool TrySetRelaunch(IPropertyStore store,RemoteDeviceShortcut shortcut)
+    private static bool TrySetRelaunch(IPropertyStore store,Relaunch shortcut)
     {
         if (shortcut.Command.Length>=RelaunchCommandCapacity) return false;
         try
         {
             SetString(store,commandKey,shortcut.Command);
-            SetString(store,iconKey,shortcut.IconResource);
+            SetString(store,iconKey,shortcut.IconPath+",0");
             SetString(store,nameKey,shortcut.DisplayName);
             return true;
         }
@@ -100,7 +117,7 @@ internal static class RemoteDesktopTaskbar
         {
             // Some shell builds reject long commands below MAX_PATH. Keep the live
             // window and its device ID; the Start menu shortcut is still usable.
-            Debug.WriteLine($"Remote desktop relaunch metadata: {ex.Message}");
+            Debug.WriteLine($"Taskbar relaunch metadata: {ex.Message}");
             store.SetValue(in commandKey,default);
             store.SetValue(in iconKey,default);
             store.SetValue(in nameKey,default);
@@ -150,6 +167,8 @@ internal static class RemoteDesktopTaskbar
 
     [DllImport("user32.dll",CharSet=CharSet.Unicode)]
     private static extern nint SendMessageTimeout(nint hwnd,uint message,nint wParam,nint lParam,uint flags,uint timeout,out nint result);
+    [DllImport("shell32.dll",CharSet=CharSet.Unicode,ExactSpelling=true)]
+    private static extern int SetCurrentProcessExplicitAppUserModelID(string appId);
     [DllImport("shell32.dll",ExactSpelling=true)]
     private static extern int SHGetPropertyStoreForWindow(nint hwnd,in Guid iid,out IPropertyStore store);
     [DllImport("ole32.dll")]

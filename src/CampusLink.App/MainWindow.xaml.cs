@@ -116,7 +116,9 @@ public partial class MainWindow : Window
         state.Notice += ToastMessage;
         SourceInitialized += (_, _) =>
         {
-            if (HwndSource.FromHwnd(new WindowInteropHelper(this).Handle) is { } source)
+            var hwnd=new WindowInteropHelper(this).Handle;
+            WindowTaskbar.SetWorkbench(hwnd);
+            if (HwndSource.FromHwnd(hwnd) is { } source)
                 clipboardBridge = new(source, ClipboardFeedback, () => browser.ClipboardBinding, RecordBoundClipboard,browser.ShareClipboardAsync,browser.ShareClipboardFilesAsync);
             browser.CloudStatus.Start();
             ipv6Status.Start();
@@ -311,6 +313,7 @@ public partial class MainWindow : Window
     {
         if (!Program.Quitting) { e.Cancel = true; if (state.TrayOnClose) Hide(); else Program.Quit(); }
         base.OnClosing(e);
+        if (!e.Cancel) WindowTaskbar.Clear(this);
     }
 
     protected override void OnClosed(EventArgs e)

@@ -112,6 +112,7 @@ public partial class App : Application
                 activation = new(DesktopActivation.PipeName,mailbox=>Dispatcher.InvokeAsync(()=>Activate(mailbox)),
                     id=>Dispatcher.InvokeAsync(()=>ActivateApp(id)));
             }
+            WindowTaskbar.InitializeProcess();
             profile = new Profile(sandbox);
             state = new RelayState(profile);
             ApplyAppearance();

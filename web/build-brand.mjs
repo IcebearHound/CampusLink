@@ -5,6 +5,7 @@ import { readFile, writeFile } from "node:fs/promises";
 const sizes = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256];
 const fromHere = path => new URL(path, import.meta.url);
 const mark = await readFile(fromHere("public/campuslink.svg"), "utf8");
+const desktop = await readFile(fromHere("../ui/RemoteDesktop.svg"), "utf8");
 const folderSource = await readFile(fromHere("../ui/WorkspaceFolder.svg"), "utf8");
 const defs = mark.match(/<defs>[\s\S]*?<\/defs>/)[0];
 const folder = folderSource.replace("<path", defs + "\n  <path").replace("../web/public/campuslink.svg#relay", "#relay");
@@ -52,6 +53,7 @@ try {
   await writeFile(fromHere("public/icon-180.png"), await render(maskable, 180));
   await writeFile(fromHere("public/icon-maskable-512.png"), await render(maskable, 512));
   await ico(mark, "CampusLink");
+  await ico(desktop, "RemoteDesktop");
   await ico(folder, "WorkspaceFolder");
 } finally {
   await browser.close();

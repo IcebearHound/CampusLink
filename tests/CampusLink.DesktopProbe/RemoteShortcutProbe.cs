@@ -22,6 +22,10 @@ internal static class RemoteShortcutProbe
             // The test output need not contain a CampusLink apphost beside the probe. Explorer
             // resolves a real executable here, just as it does in the installed application.
             var target=RemoteDeviceShortcut.For(DeviceId,"实验室电脑") ?? throw new IOException("The probe has no executable path.");
+            var desktopIcon=Path.Combine(AppContext.BaseDirectory,"Assets","RemoteDesktop.ico");
+            var workbenchIcon=Path.Combine(AppContext.BaseDirectory,"Assets","CampusLink.ico");
+            if (File.ReadAllBytes(desktopIcon).AsSpan().SequenceEqual(File.ReadAllBytes(workbenchIcon)))
+                throw new IOException("The desktop and workbench taskbar icons must be distinct.");
             var other=target with { Mailbox=new string('b',64) };
             if (RemoteDeviceShortcut.Parse([RemoteDeviceShortcut.Switch,DeviceId])!=DeviceId ||
                 RemoteDeviceShortcut.Parse([RemoteDeviceShortcut.Switch,DeviceId,"--tray"]) is not null ||
@@ -59,13 +63,18 @@ internal static class RemoteShortcutProbe
                 try
                 {
                     ((IPersistFile)link).Load(file,0);
-                    if (RemoteDesktopTaskbar.ReadAppId((RemoteDesktopTaskbar.IPropertyStore)link)!=expected.AppId)
+                    if (WindowTaskbar.ReadAppId((WindowTaskbar.IPropertyStore)link)!=expected.AppId)
                         throw new IOException($"The saved Shell Link '{Path.GetFileName(file)}' does not carry the device AppUserModelID.");
                     var shell=(RemoteDeviceShortcut.IShellLinkW)link;
                     var exe=new StringBuilder(1024);
                     var arguments=new StringBuilder(256);
                     shell.GetPath(exe,exe.Capacity,0,4); // SLGP_RAWPATH: read the stored Unicode target.
                     shell.GetArguments(arguments,arguments.Capacity);
+                    var icon=new StringBuilder(1024);
+                    shell.GetIconLocation(icon,icon.Capacity,out int index);
+                    string expectedIcon=expected.AppShortcut is null ? desktopIcon : expected.Executable;
+                    if (index!=0 || !string.Equals(icon.ToString(),expectedIcon,StringComparison.OrdinalIgnoreCase))
+                        throw new IOException($"The saved Shell Link uses '{icon},{index}' instead of '{expectedIcon},0'.");
                     if (!string.Equals(exe.ToString(),expected.Executable,StringComparison.OrdinalIgnoreCase))
                         throw new IOException($"The saved Shell Link targets '{exe}' instead of '{expected.Executable}'.");
                     if (arguments.ToString()!=expected.Arguments)
@@ -76,6 +85,8 @@ internal static class RemoteShortcutProbe
             // Keep the HWND relaunch command short independently of the build checkout path.
             var windowTarget=target with { Executable=Path.Combine(root.FullName,"CampusLink.exe") };
             File.Copy(target.Executable,windowTarget.Executable);
+            Directory.CreateDirectory(Path.Combine(root.FullName,"Assets"));
+            File.Copy(desktopIcon,Path.Combine(root.FullName,"Assets","RemoteDesktop.ico"));
             CheckViewer(windowTarget,canPin:true);
             CheckViewer(target with { Executable=Path.Combine(root.FullName,new string('a',200),"CampusLink.exe") },canPin:false);
 
@@ -103,28 +114,43 @@ internal static class RemoteShortcutProbe
         finally { root.Delete(true); }
     }
 
+    internal static void CheckWorkbench(MainWindow window)
+    {
+        var icon=Path.Combine(AppContext.BaseDirectory,"Assets","CampusLink.ico");
+        if (!File.Exists(icon) || window.Icon?.ToString().Contains("/CampusLink.ico",StringComparison.Ordinal)!=true)
+            throw new IOException("The workbench must have the CL icon in WPF and on disk.");
+        CheckWindowIdentity(new WindowInteropHelper(window).Handle,"CampusLink.Workbench",
+            $"\"{Environment.ProcessPath}\"",icon,"CampusLink",canPin:true);
+    }
+
     private static void CheckViewer(RemoteDeviceShortcut target,bool canPin)
     {
         var viewer=new DesktopViewer(target.Name,_=>{},_=>false,()=>{},_=>{},_=>{},_=>{},shortcut:target);
         viewer.Show();
-        try { CheckWindowIdentity(new WindowInteropHelper(viewer).Handle,target,canPin); }
+        try
+        {
+            if (viewer.Icon?.ToString().Contains("/RemoteDesktop.ico",StringComparison.Ordinal)!=true)
+                throw new IOException("The viewer must use the remote desktop icon.");
+            var icon=Path.Combine(Path.GetDirectoryName(target.Executable)!,"Assets","RemoteDesktop.ico");
+            CheckWindowIdentity(new WindowInteropHelper(viewer).Handle,target.AppId,target.Command,icon,target.DisplayName,canPin);
+        }
         finally { viewer.Close(); }
     }
 
-    private static void CheckWindowIdentity(nint hwnd,RemoteDeviceShortcut target,bool canPin)
+    private static void CheckWindowIdentity(nint hwnd,string appId,string command,string icon,string name,bool canPin)
     {
-        var iid=typeof(RemoteDesktopTaskbar.IPropertyStore).GUID;
+        var iid=typeof(WindowTaskbar.IPropertyStore).GUID;
         Marshal.ThrowExceptionForHR(SHGetPropertyStoreForWindow(hwnd,in iid,out var store));
         try
         {
-            foreach (var (key,expected) in new[] { (5,target.AppId), (2,canPin ? target.Command : null),
-                (3,canPin ? target.IconResource : null), (4,canPin ? target.DisplayName : null) })
+            foreach (var (key,expected) in new[] { (5,appId), (2,canPin ? command : null),
+                (3,canPin ? icon+",0" : null), (4,canPin ? name : null) })
             {
                 var actual=ReadProperty(store,key);
                 if (actual!=expected)
                     throw new IOException($"The taskbar window property {key} is '{actual}' instead of '{expected}'.");
             }
-            var prevent=new RemoteDesktopTaskbar.PropertyKey(AppProperties,9);
+            var prevent=new WindowTaskbar.PropertyKey(AppProperties,9);
             store.GetValue(in prevent,out var value);
             try
             {
@@ -136,16 +162,16 @@ internal static class RemoteShortcutProbe
         finally { Marshal.ReleaseComObject(store); }
     }
 
-    private static string? ReadProperty(RemoteDesktopTaskbar.IPropertyStore store,int pid)
+    private static string? ReadProperty(WindowTaskbar.IPropertyStore store,int pid)
     {
-        var key=new RemoteDesktopTaskbar.PropertyKey(AppProperties,(uint)pid);
+        var key=new WindowTaskbar.PropertyKey(AppProperties,(uint)pid);
         store.GetValue(in key,out var value);
         try { return value.Type==31 ? Marshal.PtrToStringUni(value.Value) : null; }
         finally { _=PropVariantClear(ref value); }
     }
 
     [DllImport("shell32.dll",ExactSpelling=true)]
-    private static extern int SHGetPropertyStoreForWindow(nint hwnd,in Guid iid,out RemoteDesktopTaskbar.IPropertyStore store);
+    private static extern int SHGetPropertyStoreForWindow(nint hwnd,in Guid iid,out WindowTaskbar.IPropertyStore store);
     [DllImport("ole32.dll")]
-    private static extern int PropVariantClear(ref RemoteDesktopTaskbar.PropVariant value);
+    private static extern int PropVariantClear(ref WindowTaskbar.PropVariant value);
 }

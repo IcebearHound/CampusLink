@@ -12,11 +12,12 @@ internal sealed record RemoteDeviceShortcut(string Mailbox,string Name,string Ex
     internal const string AppSwitch="--open-remote-app";
     internal const string Label="快捷入口…";
     internal const string StartFolder="CampusLink 远程电脑";
-    internal string AppId => AppShortcut is { } app ? "CampusLink.RemoteApp."+app.ToString("N") : RemoteDesktopTaskbar.AppId+"."+Mailbox;
+    internal string AppId => AppShortcut is { } app ? "CampusLink.RemoteApp."+app.ToString("N") : WindowTaskbar.DesktopId+"."+Mailbox;
     internal string Arguments => AppShortcut is { } app ? AppSwitch+" "+app.ToString("N") : Switch+" "+Mailbox;
     internal string Command => "\""+Executable+"\" "+Arguments;
     internal string DisplayName => (AppShortcut is null ? "远程桌面 · " : "远程应用 · ")+Name;
-    internal string IconResource => Executable+",0";
+    internal string IconPath => AppShortcut is null
+        ? Path.Combine(Path.GetDirectoryName(Executable)!,"Assets","RemoteDesktop.ico") : Executable;
     private string Filename
     {
         get
@@ -77,7 +78,7 @@ internal sealed record RemoteDeviceShortcut(string Mailbox,string Name,string Ex
         try
         {
             ((IPersistFile)link).Load(path,0);
-            return RemoteDesktopTaskbar.ReadAppId((RemoteDesktopTaskbar.IPropertyStore)link)==AppId;
+            return WindowTaskbar.ReadAppId((WindowTaskbar.IPropertyStore)link)==AppId;
         }
         catch (COMException) { return false; }
         finally { Marshal.ReleaseComObject(link); }
@@ -92,10 +93,10 @@ internal sealed record RemoteDeviceShortcut(string Mailbox,string Name,string Ex
             shell.SetPath(Executable);
             shell.SetArguments(Arguments);
             shell.SetWorkingDirectory(Path.GetDirectoryName(Executable)!);
-            shell.SetIconLocation(Executable,0);
+            shell.SetIconLocation(IconPath,0);
             shell.SetDescription(DisplayName);
-            var store=(RemoteDesktopTaskbar.IPropertyStore)link;
-            RemoteDesktopTaskbar.SetAppId(store,AppId);
+            var store=(WindowTaskbar.IPropertyStore)link;
+            WindowTaskbar.SetAppId(store,AppId);
             store.Commit();
             ((IPersistFile)link).Save(path,true);
         }
@@ -116,7 +117,8 @@ internal sealed record RemoteDeviceShortcut(string Mailbox,string Name,string Ex
         void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string directory);
         void GetArguments([Out,MarshalAs(UnmanagedType.LPWStr)] StringBuilder arguments,int capacity);
         void SetArguments([MarshalAs(UnmanagedType.LPWStr)] string arguments);
-        void GetHotkey(); void SetHotkey(); void GetShowCmd(); void SetShowCmd(); void GetIconLocation();
+        void GetHotkey(); void SetHotkey(); void GetShowCmd(); void SetShowCmd();
+        void GetIconLocation([Out,MarshalAs(UnmanagedType.LPWStr)] StringBuilder path,int capacity,out int index);
         void SetIconLocation([MarshalAs(UnmanagedType.LPWStr)] string path,int index);
         void SetRelativePath(); void Resolve();
         void SetPath([MarshalAs(UnmanagedType.LPWStr)] string path);

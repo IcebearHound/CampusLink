@@ -83,8 +83,8 @@ internal sealed class DesktopViewer : Window
         SizeToContent = SizeToContent.Height;
         ResizeMode = ResizeMode.CanMinimize;
         ShowInTaskbar = true;
-        if (app is { } taskbarIdentity) RemoteDesktopTaskbar.Separate(this,taskbarIdentity.Id,taskbarIdentity.Icon,shortcut);
-        else RemoteDesktopTaskbar.Separate(this,shortcut:shortcut);
+        if (app is { } taskbarIdentity) WindowTaskbar.Separate(this,taskbarIdentity.Id,taskbarIdentity.Icon,shortcut);
+        else WindowTaskbar.Separate(this,shortcut:shortcut);
         PopupWindow.ApplyChrome(this);
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         SetResourceReference(BackgroundProperty,"Panel");
@@ -307,7 +307,7 @@ internal sealed class DesktopViewer : Window
     protected override void OnClosing(CancelEventArgs e)
     {
         base.OnClosing(e);
-        if (!e.Cancel) RemoteDesktopTaskbar.Clear(this);
+        if (!e.Cancel) WindowTaskbar.Clear(this);
     }
 
     internal void WaitingForPeer(bool received) =>

@@ -42,7 +42,7 @@ internal sealed partial class MoonlightViewer : Window
         this.stream=stream;
         this.focusChanged=focusChanged;
         Title=title;
-        Icon=RemoteDesktopTaskbar.CampusLinkIcon;
+        Icon=WindowTaskbar.DesktopIcon;
         WindowStyle=WindowStyle.None;
         ResizeMode=ResizeMode.NoResize;
         WindowStartupLocation=WindowStartupLocation.Manual;
@@ -53,7 +53,7 @@ internal sealed partial class MoonlightViewer : Window
         Width=Height=1;
         new WindowInteropHelper(this).Owner=stream;
         _=SetWindowText(stream,title);
-        RemoteDesktopTaskbar.BrandStream(stream,shortcut);
+        WindowTaskbar.BrandStream(stream,shortcut);
         EnsureWindowedFrame();
         if (priorView is { } prior && prior.Placement.Length!=0) _=SetWindowPlacement(stream,prior.Placement);
         else if (initialState==WindowState.Maximized) _=ShowWindow(stream,3); // SW_MAXIMIZE

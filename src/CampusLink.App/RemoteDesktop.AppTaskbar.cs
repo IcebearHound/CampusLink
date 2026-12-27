@@ -96,7 +96,7 @@ internal sealed partial class RemoteDesktop
                 }
                 else hint.Text="已加入工作台的「快捷访问」。";
                 app.PinnedApp=saved;
-                RemoteDesktopTaskbar.SetShortcut(owner,shortcut);
+                WindowTaskbar.SetShortcut(owner,shortcut);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Runtime.InteropServices.COMException)
             {

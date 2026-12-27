@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <title>CampusLink Remote Desktop</title>
+  <defs>
+    <linearGradient id="violet" x1=".15" y1="0" x2=".8" y2="1">
+      <stop stop-color="#A969FF"/>
+      <stop offset=".55" stop-color="#7539E5"/>
+      <stop offset="1" stop-color="#4921B0"/>
+    </linearGradient>
+    <linearGradient id="ice" x1="0" y1="0" x2=".4" y2="1">
+      <stop stop-color="#FFF"/>
+      <stop offset="1" stop-color="#DFDCFF"/>
+    </linearGradient>
+    <linearGradient id="mint" x1="0" y1="0" x2=".8" y2="1">
+      <stop stop-color="#A1FFEA"/>
+      <stop offset="1" stop-color="#42F1C8"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="16" fill="url(#violet)"/>
+  <path fill="url(#ice)" d="M15 12h34a7 7 0 0 1 7 7v12l-6-2.4V19a1 1 0 0 0-1-1H15a1 1 0 0 0-1 1v18a1 1 0 0 0 1 1h15l2.4 6H31v4h2.5a2.5 2.5 0 0 1 0 5H20a2.5 2.5 0 0 1 0-5h5v-4H15a7 7 0 0 1-7-7V19a7 7 0 0 1 7-7Z"/>
+  <path fill="url(#mint)" stroke="url(#mint)" stroke-width="2" stroke-linejoin="round" d="m31 26 25 10-9 3 8 8-5 5-8-8-2 8Z"/>
+</svg>

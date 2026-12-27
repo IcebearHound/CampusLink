@@ -1020,11 +1020,11 @@ internal static class StreamingDesktopProbe
         for (int kind=0;kind<=1;kind++)
         {
             var size=kind==0 ? System.Windows.Forms.SystemInformation.SmallIconSize : System.Windows.Forms.SystemInformation.IconSize;
-            using var source=Application.GetResourceStream(new("pack://application:,,,/CampusLink;component/Assets/CampusLink.ico")).Stream;
+            using var source=Application.GetResourceStream(new("pack://application:,,,/CampusLink;component/Assets/RemoteDesktop.ico")).Stream;
             using var expected=new System.Drawing.Icon(source,size);
             Check(SendMessageTimeout(hwnd,0x7f,kind,0,2,500,out var icon)!=0 && icon!=0 &&
                 Pixels(icon).AsSpan().SequenceEqual(Pixels(expected.Handle)),
-                $"The native Moonlight window must use the CampusLink icon (WM_GETICON {kind}).");
+                $"The native Moonlight window must use the remote desktop icon (WM_GETICON {kind}).");
         }
     }
 

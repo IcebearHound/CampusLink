@@ -29,7 +29,7 @@ internal static partial class Program
         var target=new Window
         {
             Title=AppProbeTitle,Width=610,Height=420,Left=140,Top=100,WindowStartupLocation=WindowStartupLocation.Manual,
-            Icon=RemoteDesktopTaskbar.CampusLinkIcon,
+            Icon=WindowTaskbar.CampusLinkIcon,
             Content=new Grid
             {
                 Background=new SolidColorBrush(NoteColor),
@@ -137,7 +137,7 @@ internal static partial class Program
     {
         if (!RemoteAppCapture.Supported) throw new IOException("The interactive Windows capture probe requires Windows Graphics Capture.");
         var root=Directory.CreateTempSubdirectory("campuslink-remote-app-");
-        var localMain=new Window { Title="CampusLink app probe · viewer",Width=340,Height=150,ShowActivated=false,Icon=RemoteDesktopTaskbar.CampusLinkIcon };
+        var localMain=new Window { Title="CampusLink app probe · viewer",Width=340,Height=150,ShowActivated=false,Icon=WindowTaskbar.CampusLinkIcon };
         var hostMain=new Window { Title="CampusLink app probe · host",Width=340,Height=150,ShowActivated=false };
         using var fixture=Process.Start(new ProcessStartInfo
         {
@@ -434,7 +434,7 @@ internal static partial class Program
             int restores=0,inputs=0;
             var bar=new RemoteAppTaskbar(_=>{},_=>{},()=>{},true,()=>{});
             var viewer=new DesktopViewer("测试电脑",_=>inputs++,_=>false,()=>{},_=>{},_=>{},_=>{},
-                ("项目周报","CampusLink.RemoteApp.Probe",RemoteDesktopTaskbar.CampusLinkIcon),
+                ("项目周报","CampusLink.RemoteApp.Probe",WindowTaskbar.CampusLinkIcon),
                 focusApp:control ? ()=>restores++ : null,taskbar:bar) { ShowActivated=false };
             viewer.Accepted(control,false);
             viewer.Show();

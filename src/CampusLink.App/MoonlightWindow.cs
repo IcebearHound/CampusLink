@@ -49,7 +49,7 @@ internal sealed class MoonlightWindow
         var body=new StackPanel { Margin=new(22,8,22,20) };
         Window=new PopupWindow("IPv6 串流 · Moonlight",525,owner)
         {
-            Icon=RemoteDesktopTaskbar.CampusLinkIcon,
+            Icon=WindowTaskbar.CampusLinkIcon,
             MaxHeight=Math.Max(410,SystemParameters.WorkArea.Height-35),
             Content=new ScrollViewer { Content=body,VerticalScrollBarVisibility=ScrollBarVisibility.Auto }
         };
@@ -314,7 +314,7 @@ internal sealed class MoonlightWindow
                 var stream=MoonlightViewer.FindStreamWindow(launched.Id,hideLauncher:false);
                 if (stream!=0)
                 {
-                    RemoteDesktopTaskbar.BrandStream(stream);
+                    WindowTaskbar.BrandStream(stream);
                     return;
                 }
                 await Task.Delay(150);

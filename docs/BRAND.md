@@ -2,7 +2,7 @@
 
 **CL 连字**用冰白色的 C 接住向右上方倾斜的薄荷绿 L。网页、Windows App、小组件、托盘和安装器共用[蓝色圆角标志](../web/public/campuslink.svg)。主屏幕图标延展蓝色背景，为系统裁切留出空间。[共享文件夹](../ui/WorkspaceFolder.svg)直接在文件夹上使用 CL 连字。
 
-备用远程桌面和从 CampusLink 发起的 Moonlight 串流使用同一枚图标，任务栏仍按设备分组。远程应用保留各自图标，右下角加上 CampusLink 角标。独立打开的 Moonlight 客户端和配对界面沿用原图标。
+Windows 任务栏用蓝色 CL 表示工作台，用[紫底显示器与薄荷绿指针](../ui/RemoteDesktop.svg)表示远程桌面。备用远程桌面、从 CampusLink 发起的 Moonlight 串流和远程电脑快捷方式使用这枚显示器图标，任务栏仍按设备分组。远程应用保留各自图标，右下角加上 CampusLink 角标。独立打开的 Moonlight 客户端和配对界面沿用原图标。
 
 - 浅色：冰蓝白背景 `#F4F7FC`，钴蓝操作色 `#2359D6`。
 - 深色：深海军蓝背景 `#0B1425`，晴蓝操作色 `#8AB8FF`。

@@ -848,8 +848,8 @@ internal sealed partial class RemoteDesktop : IDisposable
         window.Left=SystemParameters.WorkArea.Right-window.Width-16;
         window.Top=SystemParameters.WorkArea.Top+40;
         MinimizeOnClose(s,window);
-        RemoteDesktopTaskbar.Separate(window);
-        window.Closing+=(_,e)=> { if (!e.Cancel) RemoteDesktopTaskbar.Clear(window); };
+        WindowTaskbar.Separate(window);
+        window.Closing+=(_,e)=> { if (!e.Cancel) WindowTaskbar.Clear(window); };
         approval?.Close();
 
         string? shortcut=null;

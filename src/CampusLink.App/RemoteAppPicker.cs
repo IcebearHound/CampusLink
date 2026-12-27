@@ -23,7 +23,7 @@ internal sealed class RemoteAppPicker : Window
         ResizeMode=ResizeMode.CanMinimize;
         ShowInTaskbar=true;
         PopupWindow.ApplyChrome(this);
-        Icon=RemoteDesktopTaskbar.CampusLinkIcon;
+        Icon=WindowTaskbar.CampusLinkIcon;
 
         var body=new StackPanel { Margin=new(22,8,22,20) };
         Content=body;

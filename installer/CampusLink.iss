@@ -89,8 +89,8 @@ Source: "{#PayloadDir}\*"; DestDir: "{code:MetadataDir}\maintenance"; Flags: ign
 Source: "{#Inventory}"; DestDir: "{code:MetadataDir}"; DestName: "payload-files.txt"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\CampusLink"; Filename: "{app}\CampusLink.exe"; WorkingDir: "{app}"
-Name: "{autodesktop}\CampusLink"; Filename: "{app}\CampusLink.exe"; WorkingDir: "{app}"; Tasks: desktopicon; Check: DesktopShortcutAvailable
+Name: "{autoprograms}\CampusLink"; Filename: "{app}\CampusLink.exe"; WorkingDir: "{app}"; IconFilename: "{app}\Assets\CampusLink.ico"; AppUserModelID: "CampusLink.Workbench"
+Name: "{autodesktop}\CampusLink"; Filename: "{app}\CampusLink.exe"; WorkingDir: "{app}"; IconFilename: "{app}\Assets\CampusLink.ico"; AppUserModelID: "CampusLink.Workbench"; Tasks: desktopicon; Check: DesktopShortcutAvailable
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:DesktopIcon}"
