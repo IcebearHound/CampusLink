@@ -107,7 +107,7 @@ internal sealed partial class BrowserWorkspace
         popup.Loaded+=async (_,_)=>await MeasureAsync();
         RefreshDialog();
         if (popup.ShowDialog()==true && chosen is { } mode && Current() is { } remote)
-            desktop.Request(remote,mode,chosenPreset);
+            desktop.Request(remote,mode,chosenPreset,!measuring && remote==sampledPeer ? sample : null);
 
         RemoteDesktop.Peer? Current() => Listed(peer) && Ready(peer) && peer.Desktop is { } remote && CanRequestDesktop(remote)
             ? remote : null;

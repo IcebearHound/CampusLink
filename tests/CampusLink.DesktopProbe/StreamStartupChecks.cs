@@ -101,6 +101,13 @@ internal static class StreamStartupChecks
             Check(single.ClientDisconnected,"observe a live disconnect after startup");
             single.Observe(prefix+"CLIENT CONNECTED");
             Check(!single.ClientDisconnected,"a replacement client clears the disconnect");
+            single.Observe(prefix+"test-peer Ping Timeout");
+            single.Observe(prefix+"Stopping streaming session 1 [client_uuid=test, reason=other]");
+            Check(!single.ClientDisconnected,"a ping warning or unrelated stop is not a confirmed control timeout");
+            single.Observe(prefix+"Stopping streaming session 1 [client_uuid=test, reason=control_timeout]");
+            Check(single.ClientDisconnected,"Foundation can stop a timed-out stream without CLIENT DISCONNECTED");
+            single.Observe(prefix+"CLIENT CONNECTED");
+            Check(!single.ClientDisconnected,"a native reconnect clears the control timeout");
 
             using var listener=new TcpListener(IPAddress.Loopback,0);
             listener.Start();
@@ -136,6 +143,14 @@ internal static class StreamStartupChecks
             Check(sample is { ProbeCount:>=3,LatencyMs:not null } && !viewer.SessionActive && !host.SessionActive,
                 "preflight must measure the live channel without requesting control");
             Console.WriteLine($"PASS loopback preflight: {sample!.Value.ProbeCount} results in {timer.ElapsedMilliseconds} ms, {sample.Value.Bars} bars");
+            // Both RTC readers remain live while the viewer's UI thread is busy
+            // for longer than the one-second probe deadline.
+            var pending=viewer.CheckLinkAsync(peer,token,_=>{});
+            Thread.Sleep(1150);
+            var busy=await pending;
+            Check(busy is { TimeoutCount:0,ProbeCount:>=3,LatencyMs:not null },
+                "a reply that arrived before the deadline must not time out behind a busy dispatcher");
+            Console.WriteLine("PASS preflight during a busy dispatcher: no false timeouts");
         }
         finally { root.Delete(true); }
     }

@@ -187,7 +187,8 @@ internal sealed partial class RemoteDesktop : IDisposable
     }
 
     internal void Request(Peer peer,bool streaming=false) => Request(peer,streaming ? Mode.Streaming : Mode.Screen);
-    internal void Request(Peer peer,Mode mode,RemoteStreamPreset? preset=null) => Request(peer,mode,retried:false,preset);
+    internal void Request(Peer peer,Mode mode,RemoteStreamPreset? preset=null,DesktopLinkQuality? preflight=null) =>
+        Request(peer,mode,retried:false,preset,preflight:preflight);
 
     internal void ResumeAfterRepair(Peer? previous,Peer? repaired)
     {
@@ -197,7 +198,8 @@ internal sealed partial class RemoteDesktop : IDisposable
             Request(repaired,pending.Mode,retried:true,pending.Preset,pending.AppShortcut);
     }
 
-    private void Request(Peer peer,Mode mode,bool retried,RemoteStreamPreset? preset,QuickAccessItem? appShortcut=null)
+    private void Request(Peer peer,Mode mode,bool retried,RemoteStreamPreset? preset,QuickAccessItem? appShortcut=null,
+        DesktopLinkQuality? preflight=null)
     {
         bool app=mode==Mode.App, streaming=mode==Mode.Streaming;
         if (app && !peer.Wire.SupportsRemoteApp) { notify("对方的 Windows 版 CampusLink 不支持远程应用。"); return; }
@@ -225,6 +227,10 @@ internal sealed partial class RemoteDesktop : IDisposable
             if (retried || !TryRepair(peer,mode,preset,appShortcut)) notify("远程桌面通道未恢复。请重新连接设备后再试，无需重新配对。");
             return;
         }
+        // Two unanswered probes on this very lane: don't queue a request behind
+        // them and wait another delivery timeout. Only repair on an explicit
+        // connect, and still try the open lane if replacement is unavailable.
+        if (preflight is { LatencyMs:null,TimeoutCount:>=2 } && TryRepair(peer,mode,preset,appShortcut)) return;
         if (!app) peer.WakeOffered=null;
         var s=session=new(peer,Guid.NewGuid(),Phase.Requesting,clock.GetTimestamp(),mode)
         { Retried=retried,AppInitiator=app,StreamPreset=streaming ? preset : null };
@@ -431,7 +437,7 @@ internal sealed partial class RemoteDesktop : IDisposable
                 var body=packet.AsMemory(DesktopProtocol.HeaderSize);
                 if (kind is DesktopMessage.LinkCheck or DesktopMessage.LinkCheckReply)
                 {
-                    await HandleLinkCheck(peer,id,kind,body).ConfigureAwait(false);
+                    HandleLinkCheck(peer,id,kind,body.Span);
                     continue;
                 }
                 var s=session;

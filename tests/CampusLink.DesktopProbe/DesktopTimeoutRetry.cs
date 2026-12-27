@@ -53,7 +53,8 @@ internal static partial class Program
             peerFiles.DesktopReplaced+=(_,next)=>replacement.Writer.TryWrite(next);
             main.Show();
 
-            remote.Request(tracked);
+            // A mixed result is not a silent lane. Use the original transport.
+            remote.Request(tracked,RemoteDesktop.Mode.Screen,preflight:new(2,42,null,2,3,0,0));
             Guid first=await Read(DesktopMessage.Request);
             DesktopProtocol.Send(wire,DesktopMessage.Accept,first,[0]);
             DesktopProtocol.Send(wire,DesktopMessage.Features,first,[DesktopLinkMonitor.QueueFeature]);
@@ -156,6 +157,26 @@ internal static partial class Program
             if (remote.Viewer is not { } recovered || !HasStatus(recovered,"正在接收画面…"))
                 throw new IOException("The retried request did not proceed into the viewer.");
             Console.WriteLine("PASS a missing receipt repairs the desktop lane and retries without reconnecting files.");
+
+            DesktopProtocol.Send(repairedWire,DesktopMessage.End,restored);
+            while (remote.SessionActive) await Task.Delay(15,token);
+            // The peer reads neither probe. The check itself must never open a
+            // viewer, reset the channel, or ask the peer to share its desktop.
+            var silent=await remote.CheckLinkAsync(tracked,token,_=>{});
+            if (silent is not { LatencyMs:null,TimeoutCount:2,ProbeCount:2 } || remote.SessionActive ||
+                repairedWire.Closed.IsCancellationRequested || replacement.Reader.TryPeek(out _))
+                throw new IOException("Silent preflight changed the session or failed to count both missed probes.");
+            remote.Request(tracked,RemoteDesktop.Mode.Screen,preflight:silent);
+            // The test clock is frozen: the normal 8 s delivery timeout cannot help here.
+            if (remote.SessionActive) throw new IOException("The request was queued on the unresponsive desktop lane.");
+            var freshWire=await NextWire();
+            await using var fresh=freshWire.ReadAsync(token).GetAsyncEnumerator();
+            Guid freshId=await ReadUsing(fresh,DesktopMessage.Request);
+            if (!repairedWire.Closed.IsCancellationRequested || !ReferenceEquals(localFiles.Connection,previousFileLink))
+                throw new IOException("Preflight repair did not replace just the failed desktop channel.");
+            DesktopProtocol.Send(freshWire,DesktopMessage.Accept,freshId,[0]);
+            await ReadUsing(fresh,DesktopMessage.Pulse,freshId);
+            Console.WriteLine("PASS two unanswered probes repair the desktop lane on connect without waiting for a missing receipt.");
 
             async Task<DesktopTransport> NextWire()
             {
