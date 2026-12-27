@@ -13,7 +13,7 @@ internal sealed partial class MoonlightViewer : Window
 {
     private const int StyleIndex=-16, WindowChrome=0x00cf0000;
     private const int MaximizedStyle=0x01000000, PopupStyle=unchecked((int)0x80000000);
-    private const int HudKey=0x53;
+    private const int HudKey=0x53, ReleaseMouseKey=0x77; // F8
     private readonly nint stream;
     private readonly DesktopHud hud=new(streaming:true);
     private readonly DispatcherTimer tracking;
@@ -79,9 +79,14 @@ internal sealed partial class MoonlightViewer : Window
         hud.Action("最小化","minimize",MinimizeStream);
         gameMouse=new MenuItem { Header="游戏鼠标（相对移动）",IsCheckable=true,IsChecked=initialGameMouse,
             InputGestureText="Ctrl+Alt+Shift+M",
-            ToolTip="菜单切换会短暂重连，快捷键可即时切换。按 Ctrl+Alt+Shift+Z 临时释放鼠标。" };
+            ToolTip="菜单切换会短暂重连，快捷键可即时切换。按 F8 释放鼠标，操作本机。" };
         gameMouse.SetResourceReference(Control.ForegroundProperty,"Ink");
+        autoMouse.IsChecked=priorView?.AutoMouse ?? true;
+        autoMouse.SetResourceReference(Control.ForegroundProperty,"Ink");
+        autoMouse.Click+=(_,_)=>autoMousePaused=false;
+        hud.Menu.Items.Add(autoMouse);
         hud.Menu.Items.Add(gameMouse);
+        gameMouse.Click+=(_,_)=>autoMouse.IsChecked=false;
         hud.AddMonitorActions("Ctrl+Alt+Shift+S");
         if (priorView is { } saved) hud.State=saved.Hud;
         hud.ShowSignal();
@@ -136,7 +141,6 @@ internal sealed partial class MoonlightViewer : Window
             Margin=new(16,44,16,0),IsHitTestVisible=false,HorizontalAlignment=HorizontalAlignment.Center,
             VerticalAlignment=VerticalAlignment.Top,Child=new TextBlock
             {
-                Text="游戏鼠标 · 点击画面捕获，Ctrl+Alt+Shift+Z 释放\nCtrl+Alt+Shift+M 切回桌面鼠标，F11 退出全屏",
                 Foreground=Brushes.WhiteSmoke,TextWrapping=TextWrapping.Wrap
             }
         };
@@ -145,10 +149,12 @@ internal sealed partial class MoonlightViewer : Window
         AttachAdminInput(getSystemShortcuts);
         Content=viewport;
         hud.Attach(viewport,()=> { if (IsActive) ActivateStream(); });
-        keys=new(Dispatcher,stream,()=>IsVisible,vk=>vk!=0x7a && (vk!=0x1b || !fullscreen || GameMouse) && !IsHudShortcut(vk),(vk,down)=>
+        keys=new(Dispatcher,stream,()=>IsVisible,vk=>
+            vk!=0x7a && (vk!=ReleaseMouseKey || !GameMouse) && (vk!=0x1b || !fullscreen || GameMouse) && !IsHudShortcut(vk),(vk,down)=>
         {
             if (!down) return;
-            if (vk==HudKey) hud.ToggleDetails();
+            if (vk==ReleaseMouseKey) ReleaseGameMouse();
+            else if (vk==HudKey) hud.ToggleDetails();
             else if (vk!=0x4f) ToggleFullscreen();
         }, allowRepeat:false);
         PreviewKeyDown+=(_,e)=>
@@ -177,6 +183,7 @@ internal sealed partial class MoonlightViewer : Window
             // distinguishes a normal native close from a failed media process.
         };
         Show();
+        hud.ShowGameMouse(initialGameMouse);
         if (initialGameMouse) ShowMouseHint(true);
         if (priorView is { Fullscreen:true }) ToggleFullscreen(activate:false);
         if (priorView is { Minimized:true } && !IsIconic(stream)) _=ShowWindow(stream,7); // SW_SHOWMINNOACTIVE
@@ -197,6 +204,7 @@ internal sealed partial class MoonlightViewer : Window
         // SDL regrabs system keys on focus gain. Keep the fullscreen Escape ahead of its hook.
         if (streamActive && !streamForeground) keys.TryInstall(prioritize:true);
         streamForeground=streamActive;
+        TrackAutoMouse(streamActive);
         bool active=!IsIconic(stream) &&
             (streamActive || foreground==new WindowInteropHelper(this).Handle || hud.Menu.IsOpen);
         if (active==focused) return;
@@ -239,26 +247,52 @@ internal sealed partial class MoonlightViewer : Window
     internal bool AllowDownshift => downshift.IsChecked;
     internal bool AllowUpshift => upshift.IsChecked;
     internal bool GameMouse => gameMouse.IsChecked;
+    internal bool AutoMouse => autoMouse.IsChecked;
 
     internal void SetNativeMouseMode(bool relative)
     {
+        if (autoMousePending==0) autoMouse.IsChecked=false; // User pressed Ctrl+Alt+Shift+M.
+        autoMousePending=0;
+        autoMousePaused=false;
         gameMouse.IsChecked=relative;
+        if (relative && streamForeground) keys.TryInstall(prioritize:true);
+        hud.ShowGameMouse(relative);
         ShowMouseHint(relative);
     }
 
-    private void ShowMouseHint(bool show)
+    private void ReleaseGameMouse()
+    {
+        if (closed || !GameMouse || IsIconic(stream)) return;
+        // The managed SDL window is windowed even in our borderless fullscreen.
+        // Losing focus releases its mouse and keyboard grabs, including Alt+Tab.
+        // Never toggle Z blindly: that would recapture an already released pointer.
+        if (!Activate())
+        {
+            MinimizeStream();
+            return;
+        }
+        hud.More.Focus();
+        ShowMouseHint(true,"已释放鼠标 · 可操作悬浮栏或按 Alt+Tab 切出，点击画面返回游戏");
+    }
+
+    private void ShowMouseHint(bool show,string? message=null)
     {
         hintTimer.Stop();
         show=show && !closed && inputNotice.Visibility!=Visibility.Visible && desktopCover.Visibility!=Visibility.Visible;
         mouseHint.Visibility=show ? Visibility.Visible : Visibility.Collapsed;
-        if (show) hintTimer.Start();
+        if (show)
+        {
+            ((TextBlock)mouseHint.Child).Text=message ??
+                "游戏鼠标 · 按 F8 操作本机或点击悬浮栏\nCtrl+Alt+Shift+Z 临时释放，Ctrl+Alt+Shift+M 切换模式";
+            hintTimer.Start();
+        }
     }
 
     internal ViewState CaptureView()
     {
-        if (fullscreen) return new(placement,true,IsIconic(stream),hud.State,AllowUpshift,AllowDownshift);
+        if (fullscreen) return new(placement,true,IsIconic(stream),hud.State,AllowUpshift,AllowDownshift,AutoMouse);
         WindowPlacement state=new() { Length=Marshal.SizeOf<WindowPlacement>() };
-        return new(GetWindowPlacement(stream,ref state) ? state : default,false,IsIconic(stream),hud.State,AllowUpshift,AllowDownshift);
+        return new(GetWindowPlacement(stream,ref state) ? state : default,false,IsIconic(stream),hud.State,AllowUpshift,AllowDownshift,AutoMouse);
     }
 
     internal bool RequestStreamClose() => PostMessage(stream,0x0010,0,0); // WM_CLOSE
@@ -386,7 +420,7 @@ internal sealed partial class MoonlightViewer : Window
         public NativeRect Restore;
     }
     internal readonly record struct ViewState(WindowPlacement Placement,bool Fullscreen,bool Minimized,DesktopHud.ViewState Hud,
-        bool AllowUpshift,bool AllowDownshift);
+        bool AllowUpshift,bool AllowDownshift,bool AutoMouse);
 
     private delegate bool WindowEnumerator(nint hwnd,nint data);
     [DllImport("user32.dll")] private static extern bool EnumWindows(WindowEnumerator callback,nint data);

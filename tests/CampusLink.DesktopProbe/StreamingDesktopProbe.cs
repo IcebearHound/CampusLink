@@ -24,6 +24,7 @@ internal static class StreamingDesktopProbe
     internal static async Task RunAsync(string? preview,CancellationToken token)
     {
         CheckKeyboardCapture();
+        CheckPointerLock();
         await CheckAdminInputAsync(preview,token);
         CheckRecovery();
         Check(DesktopInputTarget.IsProcessElevated((uint)Environment.ProcessId)==!DesktopInputTarget.CanControl &&
@@ -362,9 +363,66 @@ internal static class StreamingDesktopProbe
             var mouse=Elements<DesktopHud>(desktopViewer).Single().Menu.Items.OfType<MenuItem>()
                 .Single(item=>Equals(item.Header,"游戏鼠标（相对移动）"));
             Check(!mouse.IsChecked && commands.Single().Contains("--absolute-mouse"),"New sessions must start in desktop mode.");
+            DesktopProtocol.Send(wire,DesktopMessage.StreamPointerLock,Guid.NewGuid(),[1]);
+            DesktopProtocol.Send(wire,DesktopMessage.StreamPointerLock,recovering,[2]);
+            await Barrier();
+            Check(sessionType.GetField("StreamPointerLocked")!.GetValue(active)==null,"Invalid pointer state was accepted.");
+            var media=(ManagedDesktopProcess)sessionType.GetField("StreamProcess")!.GetValue(active)!;
+            var hwnd=Find(media.Process.Id);
+            var point=System.Windows.Forms.Cursor.Position;
+            SetWindowPos(hwnd,0,point.X-330,point.Y-200,0,0,0x11);
+            desktopViewer.ActivateStream();
+            await Task.Delay(150,token);
+            bool interactive=RemoteAppWindows.Foreground==hwnd && RemoteAppWindows.WindowAt(point)==hwnd;
+            DesktopProtocol.Send(wire,DesktopMessage.StreamPointerLock,recovering,[1]);
+            await Barrier();
+            Check(sessionType.GetField("StreamPointerLocked")!.GetValue(active) is true,"Host pointer lock was not received.");
+            if (interactive)
+            {
+                await WaitMode(true);
+                Check(desktopViewer.AutoMouse && commands.Count==1 && Elements<TextBlock>(desktopViewer).Any(label=>
+                    label.IsVisible && label.Text.Contains("F8 释放鼠标")),"Live automatic switch or local release hint missing.");
+                if (preview is not null) SavePreview(desktopViewer,Path.ChangeExtension(preview,"game.png"));
+                // Feed the local low-level hook directly, never the system keyboard queue.
+                var capture=(DesktopKeyboardCapture)typeof(MoonlightViewer).GetField("keys",flags)!.GetValue(desktopViewer)!;
+                var onKey=typeof(DesktopKeyboardCapture).GetMethod("OnKey",flags)!;
+                var keyData=Marshal.AllocHGlobal(24);
+                try
+                {
+                    foreach (int up in new[]{0,1})
+                    {
+                        Marshal.Copy(new[]{0x77,0x42,up*0x80,0,0,0},0,keyData,6);
+                        Check((nint)onKey.Invoke(capture,[0,(nint)(0x100+up),keyData])! ==1,"F8 escaped to the game.");
+                    }
+                }
+                finally { Marshal.FreeHGlobal(keyData); }
+                await Task.Delay(160,token);
+                Check(remote.SessionActive && (desktopViewer.IsActive || IsIconic(hwnd)),
+                    "Local release must focus the HUD or minimize without ending the session.");
+                Console.WriteLine($"PASS local game mouse release: HUD active={desktopViewer.IsActive}, minimized={IsIconic(hwnd)}");
+                if (desktopViewer.IsActive)
+                {
+                    var hud=Elements<DesktopHud>(desktopViewer).Single();
+                    hud.More.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    Check(hud.Menu.IsOpen,"The HUD must be accessible after F8.");
+                    hud.Menu.IsOpen=false;
+                }
+                desktopViewer.ActivateStream();
+            }
+            DesktopProtocol.Send(wire,DesktopMessage.StreamPointerLock,recovering,[0]);
+            await Barrier();
+            await WaitMode(false);
+            Check(desktopViewer.AutoMouse && commands.Count==1,"Returning to the desktop replaced the live stream.");
+            Console.WriteLine($"PASS game pointer state across WebRTC, exercised window toggle={interactive}");
+            async Task WaitMode(bool relative)
+            {
+                for (int i=0;i<90 && desktopViewer.GameMouse!=relative;i++) await Task.Delay(35,token);
+                Check(desktopViewer.GameMouse==relative,$"Missing native toggle acknowledgement for relative={relative}");
+            }
             mouse.IsChecked=true;
+            mouse.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
             var first=await NextViewer(desktopViewer);
-            Check(first.GameMouse && commands.Count==2 &&
+            Check(first.GameMouse && !first.AutoMouse && commands.Count==2 &&
                 commands[0].Select(arg=>arg=="--absolute-mouse" ? "--no-absolute-mouse" : arg).SequenceEqual(commands[1]) &&
                 Elements<TextBlock>(first).Any(label=>label.IsVisible && label.Text.Contains("Ctrl+Alt+Shift+Z")),
                 "The HUD must switch only mouse mode and explain how to release capture.");
@@ -388,7 +446,7 @@ internal static class StreamingDesktopProbe
             DesktopProtocol.Send(wire,DesktopMessage.StreamInactive,recovering);
             await Barrier();
             var second=await NextViewer(first);
-            Check(commands.Count==3 && second.GameMouse && commands[1].SequenceEqual(commands[2]) &&
+            Check(commands.Count==3 && second.GameMouse && !second.AutoMouse && commands[1].SequenceEqual(commands[2]) &&
                 clipboardTransitions.SequenceEqual(new[]{true}) && !localFiles.Clipboard.Enabled &&
                 Elements<DesktopHud>(second).Single().Menu.Items.OfType<MenuItem>().Any(item=>Equals(item.Header,"恢复剪贴板同步")),
                 "Recovery must keep the authorized session, paused clipboard and original video settings.");
@@ -620,6 +678,26 @@ internal static class StreamingDesktopProbe
         Console.WriteLine("PASS administrator input consent, channel binding, grant, ordered delivery and revocation");
     }
 
+    private static void CheckPointerLock()
+    {
+        System.Drawing.Rectangle screen=new(0,0,1920,1080),game=new(100,100,1280,720);
+        System.Drawing.Point center=new(740,460);
+        Check(StreamPointerLock.LooksLocked(screen,game,screen,new(740,460,1,1),center,false) &&
+            StreamPointerLock.LooksLocked(screen,game,screen,game,new(600,400),true) &&
+            StreamPointerLock.LooksLocked(screen,game,screen,screen,center,true) &&
+            StreamPointerLock.LooksLocked(screen,screen,screen,screen,new(960,540),true),
+            "Point confinement, hidden clipped cursors and game recentering must request relative motion.");
+        Check(!StreamPointerLock.LooksLocked(screen,game,screen,screen,center,false) &&
+            !StreamPointerLock.LooksLocked(screen,screen,screen,screen,new(160,220),true) &&
+            !StreamPointerLock.LooksLocked(screen,new(-1920,0,1920,1080),screen,screen,new(-960,540),true),
+            "Visible desktop cursors, idle videos and other monitors must not take the mouse.");
+        var detector=new StreamPointerLock();
+        bool?[] changes=[..new[]{false,true,false,true,true,true,true,false,false,true,false,false,false,false,false}
+            .Select(detector.Observe).Where(value=>value.HasValue)];
+        Check(changes.SequenceEqual(new bool?[]{false,true,false}),"Cursor flashes must not flap the stream input mode.");
+        Console.WriteLine("PASS pointer confinement, recentering, monitor scope and stable lock transitions");
+    }
+
     private static void CheckKeyboardCapture()
     {
         const string client="Moonlight.exe", endpoint="192.168.4.6:47989", capture="--capture-system-keys";
@@ -734,6 +812,12 @@ internal static class StreamingDesktopProbe
             Check(hud.Menu.IsOpen && shortcuts.IsVisible && shortcuts.IsCheckable && shortcuts.IsChecked,
                 "The collapsed HUD must offer a checked shortcut switch in its settings menu.");
             var mouse=hud.Menu.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,"游戏鼠标（相对移动）"));
+            var auto=hud.Menu.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,"自动切换游戏鼠标"));
+            Check(!auto.IsVisible,"An older host must not advertise automatic switching.");
+            viewer.SetPointerLock(false);
+            viewer.UpdateLayout();
+            hud.Menu.UpdateLayout();
+            Check(auto.IsVisible && auto.IsChecked,"A supported session must default to automatic game capture.");
             Check(mouse.IsVisible && mouse.IsCheckable && !viewer.GameMouse && mouse.InputGestureText=="Ctrl+Alt+Shift+M",
                 "The collapsed HUD must show the native game mouse shortcut.");
             var downshift=hud.Menu.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,"自动降档（会重连）"));

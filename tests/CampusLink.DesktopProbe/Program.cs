@@ -22,13 +22,35 @@ using CampusLink.Core;
 
 internal static partial class Program
 {
+    private sealed class StreamFixture : System.Windows.Forms.Form
+    {
+        private int nextKey;
+        protected override void WndProc(ref System.Windows.Forms.Message message)
+        {
+            // Acknowledge only a complete, balanced, window-scoped V+ mouse combo.
+            if (message.Msg is 0x100 or 0x101)
+            {
+                ReadOnlySpan<int> keys=[17,18,16,77,77,16,18,17];
+                if (message.Msg==(nextKey<4 ? 0x100 : 0x101) && message.WParam==keys[nextKey] &&
+                    (message.LParam & 0xff0000)!=0) nextKey++;
+                else nextKey=0;
+                if (nextKey==keys.Length)
+                {
+                    nextKey=0;
+                    Console.Error.WriteLine("00:00:03 - SDL Info (0): Detected mouse mode toggle combo");
+                }
+            }
+            base.WndProc(ref message);
+        }
+    }
+
     [STAThread]
     private static int Main(string[] args)
     {
         if (args is ["--managed-stream-child"]) { Thread.Sleep(TimeSpan.FromSeconds(30)); return 0; }
         if (args is ["--managed-stream-window" or "--managed-stream-mouse-toggle" or "--managed-stream-loss"])
         {
-            using var window=new System.Windows.Forms.Form
+            using var window=new StreamFixture
             {
                 Text="Moonlight test stream",Width=680,Height=420,FormBorderStyle=System.Windows.Forms.FormBorderStyle.None
             };

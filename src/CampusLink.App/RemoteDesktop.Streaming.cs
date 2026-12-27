@@ -167,7 +167,28 @@ internal sealed partial class RemoteDesktop
         if (s.StreamHost?.SourceSize is { } source && !Send(s,DesktopMessage.StreamSourceSize,source.Encode())) return;
         if (!Send(s,DesktopMessage.StreamReady,[0])) return;
         if (s.Clipboard) SetClipboardSession(s,true);
-        if (s.StreamHost is { } host) _=WatchStreamPerformance(s,host);
+        if (s.StreamHost is { } host)
+        {
+            _=WatchStreamPerformance(s,host);
+            if (s.SharedArea is { } screen) _=WatchPointerLock(s,screen);
+        }
+    }
+
+    private async Task WatchPointerLock(Session s,System.Drawing.Rectangle screen)
+    {
+        var token=s.Life.Token;
+        var detector=new StreamPointerLock();
+        using var timer=new PeriodicTimer(TimeSpan.FromMilliseconds(125));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(token))
+            {
+                if (session!=s) return;
+                if (!s.DesktopPaused && detector.Observe(StreamPointerLock.Sample(screen)) is { } locked)
+                    TrySend(s.Peer,s.Id,DesktopMessage.StreamPointerLock,[(byte)(locked ? 1 : 0)]);
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
     }
 
     private async Task WatchStreamPerformance(Session s,ManagedDesktopHost host)
@@ -282,6 +303,12 @@ internal sealed partial class RemoteDesktop
         {
             s.DesktopPaused=body.Span[0]==1;
             s.StreamViewer?.SetDesktopState(s.DesktopPaused,s.StreamInputBlocked);
+        }
+        else if (kind==DesktopMessage.StreamPointerLock && s.Phase==Phase.Viewing && !s.AwaitingPin &&
+            body.Length==1 && body.Span[0]<=1)
+        {
+            s.StreamPointerLocked=body.Span[0]==1;
+            s.StreamViewer?.SetPointerLock(s.StreamPointerLocked);
         }
         else if (kind==DesktopMessage.StreamInputBlocked && s.Phase==Phase.Viewing && !s.AwaitingPin &&
             body.Length==1 && body.Span[0]<=1)
@@ -481,10 +508,12 @@ internal sealed partial class RemoteDesktop
                 // V+ handles Ctrl+Alt+Shift+M itself. Follow its confirmed mode switch, not
                 // Ctrl+Alt+Shift+Z (temporary release), without restarting a live stream.
                 bool mouseToggled=line.EndsWith(" - SDL Info (0): Detected mouse mode toggle combo",StringComparison.Ordinal);
-                if (video is null && poor is null && !mouseToggled) return;
+                bool captureToggled=line.EndsWith(" - SDL Info (0): Detected mouse capture toggle combo",StringComparison.Ordinal);
+                if (video is null && poor is null && !mouseToggled && !captureToggled) return;
                 _=main.Dispatcher.InvokeAsync(()=>
                 {
                     if (session!=s || s.StreamProcess!=process) return;
+                    if (captureToggled) s.StreamViewer?.PauseAutoMouse();
                     if (mouseToggled)
                     {
                         gameMouse=!gameMouse;
@@ -538,6 +567,7 @@ internal sealed partial class RemoteDesktop
                 initialGameMouse:gameMouse,shortcut:s.Peer.Shortcut);
             if (session!=s) { viewer.Dismiss(); return; }
             s.StreamViewer=viewer;
+            viewer.SetPointerLock(s.StreamPointerLocked);
             if (s.PreferNormalInput) ShowInputChoice(s,viewer);
             viewer.Closed+=(_,_)=> { if (session==s) AdvertiseInput(s,false); };
             if (!gameMouse) AdvertiseInput(s,true);
@@ -590,6 +620,7 @@ internal sealed partial class RemoteDesktop
 
             token.ThrowIfCancellationRequested();
             gameMouse=viewer.GameMouse;
+            viewState=viewState.Value with { AutoMouse=viewer.AutoMouse };
             if (restartFailure is null && !retry.HasValue)
             {
                 // A caption close can outlive the window or return a nonzero code.

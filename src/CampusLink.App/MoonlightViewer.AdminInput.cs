@@ -19,6 +19,7 @@ internal sealed partial class MoonlightViewer
         Child=new TextBlock { Text="管理员控制已开启 · 点击画面操作",Foreground=Brushes.White,TextWrapping=TextWrapping.Wrap }
     };
     private Action<DesktopInput>? sendAdmin;
+    private bool automaticAdmin;
     private MenuItem? inputChoice;
     private Action? switchInput;
 
@@ -41,12 +42,13 @@ internal sealed partial class MoonlightViewer
     private bool CanSendAdmin=>sendAdmin is not null && desktopCover.Visibility!=Visibility.Visible &&
         !closed && IsActive && adminSurface.IsKeyboardFocused;
 
-    internal void SetAdminInput(StreamSourceSize? size,Action<DesktopInput>? send)
+    internal void SetAdminInput(StreamSourceSize? size,Action<DesktopInput>? send,bool automatic=false)
     {
         ReleaseAdminInput();
         adminKeys?.Dispose();
         adminKeys=null;
         sendAdmin=send;
+        automaticAdmin=automatic;
         gameMouse.IsEnabled=send is null;
         adminSurface.Visibility=send is null ? Visibility.Collapsed : Visibility.Visible;
         if (size is { } area && send is not null)

@@ -212,7 +212,7 @@ internal sealed partial class RemoteDesktop
                 s.SignInput=Forward;
                 ShowInputChoice(s,viewer);
             }
-            viewer.SetAdminInput(size,input=>Forward(input));
+            viewer.SetAdminInput(size,input=>Forward(input),automatic:body.Length==21);
             s.SignInput?.Invoke(null);
             void Forward(DesktopInput? input)
             {

@@ -15,6 +15,16 @@ internal sealed class DesktopHud : Border
         VerticalAlignment=VerticalAlignment.Center,Margin=new(7,0,5,0),TextTrimming=TextTrimming.CharacterEllipsis
     };
     private readonly TextBlock compactLatency=MetricText(11);
+    private readonly TextBlock releaseMouse=new()
+    {
+        Text="F8 释放鼠标",FontSize=12,FontWeight=FontWeights.SemiBold,Foreground=Brushes.White,
+        VerticalAlignment=VerticalAlignment.Center,Margin=new(7,0,2,0),Visibility=Visibility.Collapsed
+    };
+    internal void ShowGameMouse(bool active)
+    {
+        releaseMouse.Visibility=active ? Visibility.Visible : Visibility.Collapsed;
+        Reposition();
+    }
     private readonly StackPanel monitor=new();
     private readonly UniformGrid detailGrid=new() { Columns=3,Margin=new(8,1,8,7),Visibility=Visibility.Collapsed };
     private readonly TextBlock details=new() { LineHeight=19 };
@@ -102,7 +112,8 @@ internal sealed class DesktopHud : Border
         DockPanel.SetDock(grip,Dock.Left);
         grip.VerticalAlignment=VerticalAlignment.Top;
         More.VerticalAlignment=VerticalAlignment.Top;
-        Child=new DockPanel { Children={More,grip,monitor} };
+        DockPanel.SetDock(releaseMouse,Dock.Right);
+        Child=new DockPanel { Children={More,releaseMouse,grip,monitor} };
         Background=Brush(18,25,38,198);
         BorderBrush=Brush(226,237,255,36);
         BorderThickness=new(1);
@@ -214,7 +225,8 @@ internal sealed class DesktopHud : Border
 
     private void Reposition()
     {
-        MaxWidth=viewport is { ActualWidth:>2*Edge } area ? Math.Min(310,area.ActualWidth-2*Edge) : 310;
+        double limit=releaseMouse.Visibility==Visibility.Visible ? 398 : 310;
+        MaxWidth=viewport is { ActualWidth:>2*Edge } area ? Math.Min(limit,area.ActualWidth-2*Edge) : limit;
         var range=MovementSpace;
         offset.X=position.X*range.Width;
         offset.Y=(position.Y-1)*range.Height;
