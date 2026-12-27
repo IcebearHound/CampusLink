@@ -60,7 +60,7 @@ internal static class TrustedInputSetup
             if (Directory.Exists(Folder)) UpdateAccess.TrustedTree(Folder);
             if (!enable)
             {
-                if (!PopupWindow.Confirm(null,"关闭管理员自动控制？","将撤销所有设备的管理员自动控制，移除本账户的按需任务和键鼠助手。普通远程桌面信任不变。","关闭并移除")) return 2;
+                if (PopupWindow.AdminConfirmation("关闭管理员自动控制？","将撤销所有设备的管理员自动控制，移除本账户的按需任务和键鼠助手。普通远程桌面信任不变。","关闭并移除").ShowDialog()!=true) return 2;
                 Remove();
                 return 0;
             }
@@ -70,9 +70,9 @@ internal static class TrustedInputSetup
             foreach (var device in grants) using (OpenVerifier(device.Key)) { }
             string list=grants.Count==0 ? "暂无已信任设备。" :
                 string.Join("\n",grants.Select(g=>"• "+Label(g.Name)+"  ·  "+g.Key[^13..]));
-            if (!PopupWindow.Confirm(null,"启用管理员键鼠？",
+            if (PopupWindow.AdminConfirmation("启用管理员键鼠？",
                 "以下设备连接远程桌面时将自动获得管理员键鼠权限，可以修改系统设置。\n\n"+
-                list+"\n\n将为当前账户安装按需运行的键鼠助手，不保存 Windows 密码。可在「远程访问」撤销。","确认设备并启用")) return 2;
+                list+"\n\n将为当前账户安装按需运行的键鼠助手，不保存 Windows 密码。可在「远程访问」撤销。","确认设备并启用").ShowDialog()!=true) return 2;
             if (!DesktopInjector.IsInteractiveDesktop() ||
                 !grants.SequenceEqual(SelectGrants(new DesktopTrustedDevices(Profile.DefaultRoot),deviceKey))) return 1;
 

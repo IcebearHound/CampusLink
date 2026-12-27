@@ -34,12 +34,29 @@ internal sealed class PopupWindow : Window
         Close();
     }
 
-    internal static void Notice(string title, string detail) => Message(null, title, detail, null);
+    internal static void Notice(string title, string detail) => Message(null, title, detail, null).ShowDialog();
 
     internal static bool Confirm(Window? owner, string title, string detail, string action, string? icon = null,
-        FrameworkElement? review = null) => Message(owner, title, detail, action, icon, review);
+        FrameworkElement? review = null) => Message(owner, title, detail, action, icon, review).ShowDialog() == true;
 
-    private static bool Message(Window? owner, string title, string detail, string? action, string? icon = null,
+    // The elevated helper has no workbench or owner. CenterScreen follows the
+    // pointer (possibly on another monitor); only the primary monitor is shared.
+    internal static PopupWindow AdminConfirmation(string title,string detail,string action)
+    {
+        var window=Message(null,title,detail,action);
+        var area=SystemParameters.WorkArea;
+        window.ShowInTaskbar=true;
+        window.Topmost=true;
+        window.WindowStartupLocation=WindowStartupLocation.Manual;
+        window.Width=Math.Min(window.Width,area.Width);
+        window.MaxHeight=area.Height;
+        window.Left=area.Left+(area.Width-window.Width)/2;
+        window.Top=area.Top;
+        window.Loaded+=(_,_)=>window.Top=area.Top+(area.Height-window.ActualHeight)/2;
+        return window;
+    }
+
+    private static PopupWindow Message(Window? owner, string title, string detail, string? action, string? icon = null,
         FrameworkElement? review = null)
     {
         var window = new PopupWindow(title, 465, owner);
@@ -77,6 +94,6 @@ internal sealed class PopupWindow : Window
             body.Children.Add(review);
         }
         window.Loaded += (_, _) => dismiss.Focus();
-        return window.ShowDialog() == true;
+        return window;
     }
 }

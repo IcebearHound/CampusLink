@@ -303,15 +303,36 @@ internal static class StreamingDesktopProbe
             await Read(DesktopMessage.StreamAdminInput,recovering);
             await Read(DesktopMessage.StreamAdminInput,recovering);
             Check(inbox.Current.AsSpan(DesktopProtocol.HeaderSize) is [1,2],"Desktop mouse must advertise signed input support.");
+            void Status(AdminInputStatus status)=>DesktopProtocol.Send(wire,DesktopMessage.StreamAdminInput,recovering,[(byte)status]);
+            bool Notice(string text)=>Elements<TextBlock>(desktopViewer).Any(t=>t.IsVisible && t.Text.Contains(text));
+            Status(AdminInputStatus.Waiting);
+            DesktopProtocol.Send(wire,DesktopMessage.StreamInputBlocked,recovering,[1]);
+            await Barrier();
+            Check(Notice("仅本次允许") && !Notice("Windows 已限制") && !Notice("管理员控制已开启") &&
+                desktopViewer.InputHitTest(new Point(desktopViewer.ActualWidth/2,desktopViewer.ActualHeight/2)) is not Border { Focusable:true },
+                "Waiting for physical confirmation must not capture input or be hidden by the elevated window warning.");
+            if (preview is not null) SavePreview(desktopViewer,Path.ChangeExtension(preview,"admin-waiting.png"));
+            DesktopProtocol.Send(wire,DesktopMessage.DesktopPaused,recovering,[1]);
+            await Barrier();
+            Check(!Notice("仅本次允许") && Notice(DesktopViewer.SecureDesktopText),"A prompt obscured the secure-desktop notice.");
+            DesktopProtocol.Send(wire,DesktopMessage.DesktopPaused,recovering,[0]);
+            await Barrier();
+            Check(Notice("仅本次允许"),"Confirmation guidance disappeared on return from UAC.");
+            Status(AdminInputStatus.TimedOut);
+            await Barrier();
+            Check(Notice("授权超时") && !Notice("仅本次允许"),"Authorization timeout still looked pending.");
+            Status(AdminInputStatus.Waiting);
             var grant=Guid.NewGuid();
             DesktopProtocol.Send(wire,DesktopMessage.StreamAdminInput,recovering,[..grant.ToByteArray(),..new StreamSourceSize(1920,1080).Encode()]);
             await Barrier();
-            Check(Elements<TextBlock>(desktopViewer).Any(t=>t.IsVisible && t.Text.Contains("管理员控制已开启")),
+            Check(Notice("管理员控制已开启") && !Notice("仅本次允许") && !Notice("授权超时"),
                 "The authenticated stream grant did not activate the input surface.");
             DesktopProtocol.Send(wire,DesktopMessage.StreamAdminInput,recovering);
             await Read(DesktopMessage.StreamAdminInput,recovering);
             Check(RemoteDesktop.TryAdminInput(inbox.Current.AsSpan(DesktopProtocol.HeaderSize),grant,out var release) &&
                 release.Kind==DesktopInputKind.ReleaseAll,"Revoking the grant did not release held input on the right session.");
+            Check(Notice("Windows 已限制"),"Revocation must restore any outstanding input warning.");
+            DesktopProtocol.Send(wire,DesktopMessage.StreamInputBlocked,recovering,[0]);
             var automatic=Guid.NewGuid();
             DesktopProtocol.Send(wire,DesktopMessage.StreamAdminInput,recovering,[..automatic.ToByteArray(),..new StreamSourceSize(1920,1080).Encode(),2]);
             await Read(DesktopMessage.StreamAdminInput,recovering);
@@ -620,8 +641,9 @@ internal static class StreamingDesktopProbe
             !MoonlightViewer.MapInput(source,new(800,600),new(20,20),false,out _,out _) &&
             MoonlightViewer.MapInput(source,new(800,600),new(801,20),true,out x,out y) && x==65535 && y==0,
             "Administrator pointer mapping must ignore letterboxing and clamp captured drags.");
-        foreach (bool allow in new[]{false,true})
+        foreach (bool? decision in new bool?[]{null,false,true})
         {
+            bool allow=decision==true;
             Guid channel=Guid.NewGuid();
             using var server=StreamInputHelper.CreatePipe(channel);
             using var client=StreamInputHelper.Client(channel);
@@ -643,6 +665,18 @@ internal static class StreamingDesktopProbe
                 {
                     Check(Elements<TextBox>(dialog).Any(t=>t.Text.Contains("「设备」")) && !started && helper.Grant==Guid.Empty,
                         "Missing peer identity or input before consent.");
+                    var area=SystemParameters.WorkArea;
+                    Check(dialog.Topmost && dialog.ShowInTaskbar && dialog.Owner is null &&
+                        Math.Abs(dialog.Left+dialog.ActualWidth/2-(area.Left+area.Width/2))<2 &&
+                        Math.Abs(dialog.Top+dialog.ActualHeight/2-(area.Top+area.Height/2))<2,
+                        "The approval must be discoverable on the primary monitor without a workbench owner.");
+                    if (decision is null)
+                    {
+                        life.Cancel();
+                        server.Dispose();
+                        while (dialog.IsVisible) await Task.Delay(10,token);
+                        return;
+                    }
                     if (preview is not null && allow) SavePreview(dialog,Path.ChangeExtension(preview,"admin-confirm.png"));
                     var button=Elements<Button>(dialog).Single(b=>Equals(b.Content,allow ? "仅本次允许" : "取消"));
                     Check(button.IsDefault!=allow,"The elevated grant must never be the default.");
@@ -651,10 +685,17 @@ internal static class StreamingDesktopProbe
                 finally { if (dialog.IsVisible) dialog.Close(); }
             }
             var choose=Choose();
-            bool decision=await StreamInputHelper.ConfirmAsync(client,token);
+            bool confirmed=await StreamInputHelper.ConfirmAsync(client,token);
             await choose;
-            Check(decision==allow,"The consent result was lost when switching from the prompt to the input pipe.");
-            await client.WriteAsync(new byte[]{decision ? (byte)1 : (byte)0},token);
+            Check(confirmed==allow,"The consent result was lost when switching from the prompt to the input pipe.");
+            if (decision is null)
+            {
+                try { await exchange; }
+                catch (Exception ex) when (ex is IOException or ObjectDisposedException or OperationCanceledException) { }
+                Check(!started && helper.Grant==Guid.Empty,"Closing the channel during confirmation granted input.");
+                continue;
+            }
+            await client.WriteAsync(new byte[]{confirmed ? (byte)1 : (byte)0},token);
             if (!allow)
             {
                 await exchange;

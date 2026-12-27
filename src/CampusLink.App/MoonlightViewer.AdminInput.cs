@@ -20,8 +20,37 @@ internal sealed partial class MoonlightViewer
     };
     private Action<DesktopInput>? sendAdmin;
     private bool automaticAdmin;
+    private bool inputBlocked;
+    private AdminInputStatus? adminStatus;
+    private readonly System.Windows.Threading.DispatcherTimer statusTimer=new() { Interval=TimeSpan.FromSeconds(6) };
     private MenuItem? inputChoice;
     private Action? switchInput;
+
+    internal void ShowAdminStatus(AdminInputStatus status)
+    {
+        if (closed || sendAdmin is not null) return;
+        statusTimer.Stop();
+        adminStatus=status;
+        if (status!=AdminInputStatus.Waiting) statusTimer.Start();
+        ShowMouseHint(false);
+        UpdateInputNotices();
+    }
+
+    private void UpdateInputNotices()
+    {
+        bool show=!closed && desktopCover.Visibility!=Visibility.Visible;
+        adminNotice.Visibility=show && sendAdmin is not null ? Visibility.Visible : Visibility.Collapsed;
+        inputNotice.Visibility=show && sendAdmin is null && (inputBlocked || adminStatus.HasValue)
+            ? Visibility.Visible : Visibility.Collapsed;
+        ((TextBlock)inputNotice.Child).Text=adminStatus switch
+        {
+            AdminInputStatus.Waiting=>"等待被控电脑确认 · 请用那台电脑的鼠标点击「仅本次允许」。",
+            AdminInputStatus.NotApproved=>"本次未授权，仍使用普通键鼠。",
+            AdminInputStatus.TimedOut=>"管理员授权超时。请在被控电脑的共享条上重试。",
+            AdminInputStatus.Failed=>"管理员键鼠助手未能启动。请在被控电脑上检查授权。",
+            _=>"Windows 已限制远程键鼠。可在被控电脑的共享条上允许控制管理员应用，或切回普通窗口。"
+        };
+    }
 
     internal void ShowInputChoice(Action? change,bool normal)
     {
@@ -55,17 +84,19 @@ internal sealed partial class MoonlightViewer
         {
             source=area;
             ShowMouseHint(false);
-            inputNotice.Visibility=Visibility.Collapsed;
             adminKeys=new(Dispatcher,new WindowInteropHelper(this).Handle,()=>CanSendAdmin,
                 vk=>vk==0x7a || vk==0x1b && fullscreen,
                 (vk,down)=>send(new(down ? DesktopInputKind.KeyDown : DesktopInputKind.KeyUp,Detail:vk)));
         }
-        adminNotice.Visibility=send is not null && desktopCover.Visibility!=Visibility.Visible ?
-            Visibility.Visible : Visibility.Collapsed;
+        statusTimer.Stop();
+        adminStatus=null;
+        UpdateInputNotices();
     }
 
     private void AttachAdminInput(Func<bool> forwardShortcuts)
     {
+        statusTimer.Tick+=(_,_)=> { statusTimer.Stop(); adminStatus=null; UpdateInputNotices(); };
+        UpdateInputNotices();
         bool PointAt(MouseEventArgs e,out ushort x,out ushort y) =>
             MapInput(source,adminSurface.RenderSize,e.GetPosition(adminSurface),adminSurface.IsMouseCaptured,out x,out y);
         adminSurface.MouseDown+=(_,e)=>Button(e,true);

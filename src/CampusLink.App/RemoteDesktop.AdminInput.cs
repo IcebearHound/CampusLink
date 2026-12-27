@@ -2,6 +2,10 @@ using System.ComponentModel;
 
 namespace CampusLink.App;
 
+// Host-to-viewer notices only. Older viewers ignore these one-byte messages.
+// Only a full grant (nonce and screen size) can switch the input route.
+internal enum AdminInputStatus : byte { Waiting=2, NotApproved, TimedOut, Failed }
+
 internal sealed partial class RemoteDesktop
 {
     internal static CheckBox? AddAdminTrustOption(Panel panel,CheckBox remember,string root)
@@ -24,7 +28,8 @@ internal sealed partial class RemoteDesktop
             action.IsEnabled=s.InputHelper is not null || s.AdminInputAvailable;
             action.Header=active ? "停止控制管理员应用" : s.InputHelper is not null ? "取消管理员授权" :
                 s.AdminInputAvailable ? "允许控制管理员应用…" : "管理员控制（需新版控制端和桌面鼠标）";
-            info.Text=(active ? "管理员 · " : "")+s.Peer.Name;
+            info.Text=active ? "管理员 · "+s.Peer.Name : s.InputHelper is { Automatic:false }
+                ? "待本机确认" : s.Peer.Name;
             CampusLink.UI.Glyph.SetIcon(icon,active ? "keyboard" : "monitor");
         };
         s.RefreshInputMenu();
@@ -128,7 +133,7 @@ internal sealed partial class RemoteDesktop
         { notify("串流画面与主屏幕不匹配，未开启管理员控制。"); return; }
 
         var helper=s.InputHelper=new StreamInputHelper();
-        s.RefreshInputMenu?.Invoke();
+        var outcome=AdminInputStatus.NotApproved;
         try
         {
             void Ready()
@@ -140,15 +145,24 @@ internal sealed partial class RemoteDesktop
                 byte[] grant=[..helper.Grant.ToByteArray(),..new StreamSourceSize(area.Width,area.Height).Encode()];
                 if (Send(s,DesktopMessage.StreamAdminInput,automatic ? [..grant,2] : grant)) UpdateStreamDesktopState(s);
             }
-            if (automatic) await helper.ConnectTrustedAsync(s.VerifiedKey!,s.Id,Ready,s.Life.Token);
-            else await helper.AuthorizeAsync(s.Peer.Name,Ready,s.Life.Token);
+            if (!automatic && !Send(s,DesktopMessage.StreamAdminInput,[(byte)AdminInputStatus.Waiting])) return;
+            var run=automatic ? helper.ConnectTrustedAsync(s.VerifiedKey!,s.Id,Ready,s.Life.Token)
+                              : helper.AuthorizeAsync(s.Peer.Name,Ready,s.Life.Token);
+            s.RefreshInputMenu?.Invoke();
+            await run;
         }
         catch (OperationCanceledException) when (automatic && session==s && !helper.Stopped)
         { notify("管理员键鼠助手未响应，普通串流可继续使用。请检查「远程访问」中的管理员控制设置。"); }
+        catch (OperationCanceledException) when (session==s && !helper.Stopped && !s.Life.IsCancellationRequested)
+        {
+            outcome=AdminInputStatus.TimedOut;
+            notify("管理员授权超时。请从共享条重试，并在本机主屏幕上点击「仅本次允许」。");
+        }
         catch (OperationCanceledException) { }
         catch (Win32Exception ex) when (ex.NativeErrorCode==1223) { }
         catch (Exception ex) when (StreamFailure(ex) || TrustedInputSetup.Expected(ex))
         {
+            outcome=AdminInputStatus.Failed;
             if (session==s) notify("管理员控制未启用或已停止。请用当前 Windows 账户确认授权，普通串流可继续使用。");
         }
         finally
@@ -158,7 +172,11 @@ internal sealed partial class RemoteDesktop
             if (session==s)
             {
                 s.RefreshInputMenu?.Invoke();
-                if (helper.Grant!=Guid.Empty && Send(s,DesktopMessage.StreamAdminInput)) UpdateStreamDesktopState(s);
+                if (helper.Grant!=Guid.Empty)
+                {
+                    if (Send(s,DesktopMessage.StreamAdminInput)) UpdateStreamDesktopState(s);
+                }
+                else if (!automatic) TrySend(s.Peer,s.Id,DesktopMessage.StreamAdminInput,[(byte)outcome]);
             }
         }
     }
@@ -196,6 +214,9 @@ internal sealed partial class RemoteDesktop
             if (!s.PreferNormalInput) viewer.ShowInputChoice(null,false);
             ClearInputSigner(s);
         }
+        else if (body is [>= (byte)AdminInputStatus.Waiting and <= (byte)AdminInputStatus.Failed] &&
+            !viewer.GameMouse && !s.PreferNormalInput)
+            viewer.ShowAdminStatus((AdminInputStatus)body[0]);
         else if ((body.Length==20 || body.Length==21 && body[20]==2) &&
             StreamSourceSize.Decode(body.Slice(16,4)) is { } size && !viewer.GameMouse && !s.PreferNormalInput)
         {

@@ -130,11 +130,7 @@ internal sealed partial class MoonlightViewer : Window
             Visibility=Visibility.Collapsed, CornerRadius=new(7), Background=hud.Background, Padding=new(12,9,12,9),
             Margin=new(16), MaxWidth=420, IsHitTestVisible=false,
             HorizontalAlignment=HorizontalAlignment.Center, VerticalAlignment=VerticalAlignment.Top,
-            Child=new TextBlock
-            {
-                Text="Windows 已限制远程键鼠。可在被控电脑的「远程访问」为此设备开启管理员控制，或切回普通窗口。",
-                Foreground=Brushes.WhiteSmoke,TextWrapping=TextWrapping.Wrap
-            }
+            Child=new TextBlock { Foreground=Brushes.WhiteSmoke,TextWrapping=TextWrapping.Wrap }
         };
         mouseHint=new Border
         {
@@ -364,8 +360,8 @@ internal sealed partial class MoonlightViewer : Window
         if (paused || inputBlocked) ShowMouseHint(false);
         desktopCover.Visibility=paused ? Visibility.Visible : Visibility.Collapsed;
         if (paused) ReleaseAdminInput();
-        adminNotice.Visibility=!paused && sendAdmin is not null ? Visibility.Visible : Visibility.Collapsed;
-        inputNotice.Visibility=!paused && inputBlocked && sendAdmin is null ? Visibility.Visible : Visibility.Collapsed;
+        this.inputBlocked=inputBlocked;
+        UpdateInputNotices();
     }
 
     internal void UpdateMonitor(DesktopLinkQuality quality,StreamPerformance? sample,bool waitingForPeer=false)

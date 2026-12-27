@@ -106,6 +106,8 @@ internal sealed class StreamInputHelper
         await connected;
         if (!GetNamedPipeClientProcessId(pipe.SafePipeHandle,out var client) || client!=helper.Id || helper.HasExited)
             throw new IOException();
+        // Hand foreground permission only to the authenticated local helper.
+        _=AllowSetForegroundWindow(client);
         await ExchangeAsync(pipe,peer,ready,token,life.Token);
     }
 
@@ -192,20 +194,21 @@ internal sealed class StreamInputHelper
         await pipe.ReadExactlyAsync(name,token);
         using var pending=CancellationTokenSource.CreateLinkedTokenSource(token);
         var closed=pipe.ReadAsync(new byte[1],pending.Token).AsTask();
-        bool prompting=true;
+        var dialog=PopupWindow.AdminConfirmation("允许控制管理员应用？",
+            $"「{Encoding.UTF8.GetString(name)}」将能在本次远程桌面中操作主屏幕上的管理员应用，包括修改系统设置。只授权你信任的人。\n\n请用这台电脑的鼠标确认。锁屏、断开或结束共享后自动撤销，也可从共享条的「⋯」随时停止。","仅本次允许");
         _=closed.ContinueWith(_=>
         {
-            if (prompting) Application.Current.MainWindow?.Close();
+            if (dialog.IsVisible) dialog.Close();
         },TaskScheduler.FromCurrentSynchronizationContext());
-        bool accepted=PopupWindow.Confirm(null,"允许控制管理员应用？",
-            $"「{Encoding.UTF8.GetString(name)}」将能在本次远程桌面中操作主屏幕上的管理员应用，包括修改系统设置。只授权你信任的人。\n\n可从共享条的「⋯」随时关闭。锁屏、断开或结束共享后自动撤销。","仅本次允许");
-        prompting=false;
+        bool accepted=dialog.ShowDialog()==true;
         if (closed.IsCompleted) return false;
         pending.Cancel();
         try { await closed; return false; }
         catch (OperationCanceledException) when (!token.IsCancellationRequested) { return accepted; }
     }
 
+    [DllImport("user32.dll")]
+    private static extern bool AllowSetForegroundWindow(int processId);
     [DllImport("kernel32.dll")]
     private static extern bool GetNamedPipeClientProcessId(SafePipeHandle pipe,out int pid);
     [DllImport("kernel32.dll")]
