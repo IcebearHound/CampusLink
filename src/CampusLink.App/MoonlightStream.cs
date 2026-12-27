@@ -195,6 +195,10 @@ internal static class MoonlightStream
     {
         var command=Command(executable,address,pair:false,MoonlightQuality.Adaptive,statistics:false,display,fps,bitrateKbps,gameMouse);
         command.Environment.Remove("MOONLIGHT_CLIPBOARD_HELPER");
+        // The bundled SDL2 compatibility layer uses SDL3. Keep relative
+        // Raw Input, but never pin the Windows cursor to a single pixel
+        // when switching modes in this viewer (including Ctrl+Alt+Shift+M).
+        command.Environment["SDL_MOUSE_RELATIVE_MODE_CENTER"]="0";
         // --absolute-mouse alone can preserve a saved video cursor. Keep
         // desktop motion local even when the host drops frames under load.
         if (!gameMouse) command.ArgumentList.Add("--show-local-cursor");

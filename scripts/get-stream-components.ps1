@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
-    [string]$CacheDirectory = (Join-Path (Split-Path -Parent $PSScriptRoot) 'artifacts/stream-components')
+    [string]$CacheDirectory = (Join-Path (Split-Path -Parent $PSScriptRoot) 'artifacts/stream-components'),
+    [switch]$ClientOnly
 )
 $ErrorActionPreference = 'Stop'
 [IO.Directory]::CreateDirectory($CacheDirectory) > $null
@@ -15,10 +16,11 @@ $components = @(
         Name = 'Moonlight-VPlus-Portable-x64-6.5.11.zip'
         Url = 'https://github.com/qiin2333/moonlight-qt/releases/download/v6.5.11/Moonlight-VPlus-Portable-x64-6.5.11.zip'
         Sha256 = '60aebf6f176eaf1a0bb9ac2171732a190ae018fc6f5bca105520b654e2d41c72'
-        Required = @('Moonlight.exe', 'portable.dat', 'Qt6Core.dll')
+        Required = @('Moonlight.exe', 'portable.dat', 'Qt6Core.dll', 'SDL2.dll', 'SDL3.dll')
     }
 )
 foreach ($component in $components) {
+    if ($ClientOnly -and $component.Name -notlike 'Moonlight-*') { continue }
     $archive = Join-Path $CacheDirectory $component.Name
     if (!(Test-Path -LiteralPath $archive -PathType Leaf)) {
         $staged = $archive + '.' + [guid]::NewGuid().ToString('N') + '.partial'

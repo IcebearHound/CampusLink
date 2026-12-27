@@ -47,6 +47,7 @@ internal static partial class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        if (args is ["--sdl-pointer"]) return SdlPointerProbe.Run();
         if (args is ["--managed-stream-child"]) { Thread.Sleep(TimeSpan.FromSeconds(30)); return 0; }
         if (args is ["--managed-stream-window" or "--managed-stream-mouse-toggle" or "--managed-stream-loss"])
         {

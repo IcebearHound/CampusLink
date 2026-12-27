@@ -207,6 +207,12 @@ internal static class MoonlightProbe
             MoonlightStream.ManagedResolutions(viewer,new(5120,2880))[0].Size==new System.Drawing.Size(3840,2160),
             "Missing source sizes must use the viewer size, and very large sources must fit within 4K.");
         var managed=MoonlightStream.ManagedCommand(path,target,nativeModes[0],165,80_000);
+        const string center="SDL_MOUSE_RELATIVE_MODE_CENTER";
+        var relative=MoonlightStream.ManagedCommand(path,target,nativeModes[0],165,80_000,gameMouse:true);
+        Check(managed.Environment[center]=="0" && relative.Environment[center]=="0" &&
+            relative.ArgumentList.Contains("--no-absolute-mouse") && !relative.ArgumentList.Contains("--show-local-cursor") &&
+            (game.Environment.TryGetValue(center,out var inherited) ? inherited : null)==Environment.GetEnvironmentVariable(center),
+            "Only managed sessions must opt out of SDL center pinning, without disabling game motion.");
         Check(managed.ArgumentList.Contains("--no-performance-overlay") && !managed.ArgumentList.Contains("--performance-overlay"),
             "Managed streaming uses only the CampusLink HUD");
         Check(managed.ArgumentList.Contains("2560x1600") && managed.ArgumentList.Contains("--no-ignore-aspect-ratio") &&

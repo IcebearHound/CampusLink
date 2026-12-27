@@ -56,6 +56,10 @@ jobs:
         run: dotnet run --project tests/CampusLink.DesktopProbe -c Release --no-build -- --moonlight
       - name: Check managed streaming consent, routing and cancellation
         run: dotnet run --project tests/CampusLink.DesktopProbe -c Release --no-build -- --streaming-desktop
+      - name: Check the bundled Moonlight SDL mouse grab on the Windows runner
+        run: |
+          ./scripts/get-stream-components.ps1 -ClientOnly
+          dotnet run --project tests/CampusLink.DesktopProbe -c Release --no-build -- --sdl-pointer
       - name: Check remote PC shell links and single-instance activation
         run: dotnet run --project tests/CampusLink.DesktopProbe -c Release --no-build -- --device-shortcuts
       - name: Check editing workbench shortcuts and opening file areas
