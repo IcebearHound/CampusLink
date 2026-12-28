@@ -1,0 +1,70 @@
+diff --git a/src/VideoStream.c b/src/VideoStream.c
+index 7645f2f..3632003 100644
+--- a/src/VideoStream.c
++++ b/src/VideoStream.c
+@@ -35,7 +35,21 @@ static uint64_t firstDataTimeMs, lastVideoDataTimeMs, firstVideoWaitStartMs;
+ static bool receivedFullFrame;
+ static _Atomic uint64_t rtpVideoBytesReceived;
+ 
++#ifdef _WIN32
++// CampusLink Windows build: only the managed viewer has a per-launch gate.
++static HANDLE campusPause;
++static HANDLE campusReady;
++#endif
++
+ static bool videoTrafficTimedOut(uint64_t now) {
++#ifdef _WIN32
++    // Do not mask startup failure, stop reading UDP, or disable the independent
++    // control watchdog. Give video its normal timeout again after a long pause.
++    if (receivedFullFrame && campusPause && WaitForSingleObject(campusPause, 0) == WAIT_OBJECT_0) {
++        lastVideoDataTimeMs = now;
++        return false;
++    }
++#endif
+     uint64_t lastActivityMs = receivedDataFromPeer ? lastVideoDataTimeMs : firstVideoWaitStartMs;
+     return lastActivityMs != 0 && now >= lastActivityMs &&
+            now - lastActivityMs >= FIRST_FRAME_TIMEOUT_SEC * 1000;
+@@ -70,11 +84,33 @@ void initializeVideoStream(void) {
+     receivedDataFromPeer = false;
+     firstDataTimeMs = lastVideoDataTimeMs = firstVideoWaitStartMs = 0;
+     receivedFullFrame = false;
++#ifdef _WIN32
++    wchar_t name[128];
++    DWORD length = GetEnvironmentVariableW(L"CAMPUSLINK_VIDEO_PAUSE", name, 128);
++    if (length && length < 120) {
++        campusPause = OpenEventW(SYNCHRONIZE, FALSE, name);
++        if (campusPause) {
++            memcpy(name + length, L".ready", sizeof(L".ready"));
++            campusReady = OpenEventW(EVENT_MODIFY_STATE, FALSE, name);
++        }
++    }
++#endif
+     atomic_store_explicit(&rtpVideoBytesReceived, 0, memory_order_relaxed);
+ }
+ 
+ // Clean up the video stream
+ void destroyVideoStream(void) {
++#ifdef _WIN32
++    if (campusReady) {
++        ResetEvent(campusReady);
++        CloseHandle(campusReady);
++        campusReady = NULL;
++    }
++    if (campusPause) {
++        CloseHandle(campusPause);
++        campusPause = NULL;
++    }
++#endif
+     LiErClientDestroy(&endpointRefresh);
+     PltDestroyCryptoContext(decryptionCtx);
+     destroyVideoDepacketizer();
+@@ -322,6 +358,9 @@ static void VideoReceiveThreadProc(void* context) {
+ void notifyKeyFrameReceived(void) {
+     // Remember that we got a full frame successfully
+     receivedFullFrame = true;
++#ifdef _WIN32
++    if (campusReady) SetEvent(campusReady);
++#endif
+ }
+ 
+ // Decoder thread proc

@@ -1,0 +1,123 @@
+name: Build managed video components
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'streaming/*.patch'
+      - '.github/workflows/stream-components.yml'
+
+permissions:
+  contents: read
+
+# Build the two modified GPL programs separately from CampusLink. The package
+# step pins reviewed binaries, not a mutable latest build or a CI cache.
+jobs:
+  sunshine:
+    runs-on: windows-latest
+    timeout-minutes: 75
+    env:
+      TOOLCHAIN: clang
+      CCACHE_DIR: ${{ github.workspace }}\.ccache
+      CCACHE_MAXSIZE: 2G
+      CCACHE_SLOPPINESS: pch_defines,time_macros
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: AlkaidLab/foundation-sunshine
+          ref: d1bf61510a20169f012deb1d8035ab9fe952696e
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          path: campuslink
+          persist-credentials: false
+      - name: Prepare Windows sources
+        shell: bash
+        run: |
+          git apply --ignore-space-change campuslink/streaming/sunshine.patch
+          bash scripts/ci/init-submodules.sh windows
+      - name: Use the matching upstream GUI for CMake configuration
+        shell: pwsh
+        run: |
+          $url = 'https://github.com/AlkaidLab/foundation-sunshine/releases/download/v2026.1202.61647.%E6%9D%82%E9%B1%BC/Sunshine.v2026.1202.Portable-x64.zip'
+          Invoke-WebRequest $url -OutFile upstream.zip
+          if ((Get-FileHash upstream.zip).Hash -ne '3213241ffac0404e175babf41fca24ad18be1120c9998a44a24f242cc08e3c88') { throw 'Unexpected Sunshine release' }
+          Expand-Archive upstream.zip upstream
+      - uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e
+        with:
+          msystem: ucrt64
+          update: true
+      - name: Install pinned UCRT64 packages
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          bash scripts/ci/msys2-pacman.sh prepare
+          P=mingw-w64-ucrt-x86_64
+          bash scripts/ci/msys2-pacman.sh install git diffutils curl $P-ccache $P-cmake $P-ninja $P-gcc $P-binutils $P-crt $P-headers $P-winpthreads \
+            $P-libwinpthread $P-pkgconf $P-make $P-python $P-cppwinrt $P-curl-winssl $P-MinHook $P-miniupnpc $P-nlohmann-json \
+            $P-libvpl $P-openssl $P-opus $P-clang $P-lld
+      - uses: actions/cache@v5
+        with:
+          path: .ccache
+          key: sunshine-d1bf615-${{ hashFiles('campuslink/streaming/sunshine.patch') }}
+          restore-keys: sunshine-d1bf615-
+      - name: Build host
+        shell: msys2 {0}
+        env:
+          SUNSHINE_BUILD_VARIANT: campuslink
+          BUILD_VERSION: 2026.1202.61647
+          BRANCH: master
+          COMMIT: d1bf615
+        run: |
+          set -euo pipefail
+          export SOURCE_DATE_EPOCH="$(git log -1 --pretty=%ct)"
+          cmake -B build -G Ninja -S . -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld -DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld \
+            -DSUNSHINE_PRECOMPILED_HEADERS=ON -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DBUILD_DOCS=OFF -DBUILD_TESTS=OFF -DBUILD_TRAY_TESTS=OFF -DBUILD_WEB_UI=OFF \
+            -DSUNSHINE_RTX_HDR=OFF -DSUNSHINE_ASSETS_DIR=assets -DSUNSHINE_BUILD_MAT_CAPTURE=OFF \
+            -DFETCH_DRIVER_DEPS=OFF -DDRIVER_DEPS_REQUIRED=OFF -DFETCH_GUI=OFF "-DGUI_DIR=$PWD/upstream/Sunshine/assets/gui"
+          cmake --build build --target sunshine
+          strip --strip-debug build/sunshine.exe
+      - uses: actions/upload-artifact@v6
+        with:
+          name: sunshine
+          path: build/sunshine.exe
+          if-no-files-found: error
+
+  moonlight:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    env:
+      CI_VERSION: 6.5.11
+      LINK: /INCREMENTAL:NO
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: qiin2333/moonlight-qt
+          ref: 8620b8b53bcd115b1cf38b5d822d20aca9b32dd5
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          path: campuslink
+          persist-credentials: false
+      - name: Patch pinned common-c
+        shell: bash
+        run: |
+          cd moonlight-common-c/moonlight-common-c
+          test "$(git rev-parse HEAD)" = b5346bca140ae1dac5bb68fa6f438f77ec129b98
+          git apply --ignore-space-change ../../campuslink/streaming/moonlight.patch
+      - uses: ./.github/actions/setup-windows
+        with:
+          arch: x64
+      - name: Build viewer
+        shell: cmd
+        run: |
+          set "PATH=%QT_ROOT_DIR%\bin;%GITHUB_WORKSPACE%\scripts;%PATH%"
+          call scripts\build-arch.bat release x64
+      - uses: actions/upload-artifact@v6
+        with:
+          name: moonlight
+          path: build/build-x64-release/app/release/Moonlight.exe
+          if-no-files-found: error

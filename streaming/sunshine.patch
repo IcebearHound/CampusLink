@@ -1,0 +1,76 @@
+diff --git a/src/video.cpp b/src/video.cpp
+index b96317c..9259281 100644
+--- a/src/video.cpp
++++ b/src/video.cpp
+@@ -72,6 +72,30 @@ using namespace std::literals;
+ namespace video {
+ 
+   namespace {
++    // CampusLink Windows build: the parent owns one isolated host per approved
++    // desktop. No event is present when Sunshine is run independently.
++    bool campuslink_video_paused() {
++#ifdef _WIN32
++      static const HANDLE gate = []() -> HANDLE {
++        wchar_t name[128];
++        const auto length = GetEnvironmentVariableW(L"CAMPUSLINK_VIDEO_PAUSE", name, 128);
++        if (!length || length >= 128) return nullptr;
++        const auto pause = OpenEventW(SYNCHRONIZE, FALSE, name);
++        if (pause) {
++          const auto ready = OpenEventW(EVENT_MODIFY_STATE, FALSE, (std::wstring(name) + L".ready").c_str());
++          if (ready) {
++            SetEvent(ready);
++            CloseHandle(ready);
++          }
++        }
++        return pause;
++      }();
++      return gate && WaitForSingleObject(gate, 0) == WAIT_OBJECT_0;
++#else
++      return false;
++#endif
++    }
++
+     std::mutex hdr_pipeline_status_mutex;
+     std::map<std::uint64_t, hdr_pipeline_status_t> hdr_pipeline_statuses;
+     std::map<std::uint64_t, std::shared_ptr<nr_change_signal_t>> hdr_pipeline_nr_signals;
+@@ -3847,6 +3871,7 @@ namespace video {
+     }
+ 
+     auto last_encode_time = std::chrono::steady_clock::now();
++    bool video_paused = false;
+     // A frame that takes this long is a hang worth a report (crash/crash.h); the wait for the next capture is bounded by the frame time
+     crash::watched_thread_t crash_watch("video-encode", 15000);
+ 
+@@ -3983,6 +4008,19 @@ namespace video {
+       // even when no new frame would be encoded.
+       platf::enable_mouse_keys();
+ 
++      // Keep consuming captured images, including a final change on an idle
++      // desktop. Do not submit even VRR keepalives while minimized. Control,
++      // audio, endpoint pings and the encoder instance remain live.
++      if (campuslink_video_paused()) {
++        video_paused = true;
++        continue;
++      }
++      if (video_paused) {
++        video_paused = false;
++        session->request_idr_frame();
++        requested_idr_frame = true;
++      }
++
+       // If variable refresh rate is enabled, skip encoding when no new frame is available
+       // This allows the stream framerate to match the render framerate for VRR support
+       // However, if minimum_fps_target is set, or input activity boost is active, we still encode
+@@ -4431,6 +4469,12 @@ namespace video {
+             pipeline_trace->convert_end = std::chrono::steady_clock::now();
+           }
+ 
++          if (campuslink_video_paused()) {
++            ctx->idr_events->raise(true);
++            ++pos;
++            continue;
++          }
++
+           if (encode(ctx->frame_nr++, pos->session, ctx->packets, ctx->channel_data, frame_timestamp, std::move(pipeline_trace))) {
+             BOOST_LOG(error) << "Could not encode video packet"sv;
+             ctx->shutdown_event->raise(true);
