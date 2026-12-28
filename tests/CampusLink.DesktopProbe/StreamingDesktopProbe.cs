@@ -625,9 +625,19 @@ internal static class StreamingDesktopProbe
                 sessionType.GetField("InputSigner")!.GetValue(active)==signer &&
                 Elements<TextBlock>(restored).Any(t=>t.IsVisible && t.Text.Contains("管理员控制已开启")),
                 "Restore must keep the grant and video settings without a recovery attempt.");
+            var nextProcess=(ManagedDesktopProcess)sessionType.GetField("StreamProcess")!.GetValue(active)!;
+            Check(PostMessage(Find(nextProcess.Process.Id),0x0112,0xf020,0),"Minimize restored viewer");
+            await Read(DesktopMessage.ViewerDisplay,recovering);
+            DesktopProtocol.Send(wire,DesktopMessage.ViewerDisplay,recovering,[0]);
+            while (sessionType.GetField("StreamProcess")!.GetValue(active) is not null) await Task.Delay(20,token);
+            DesktopProtocol.Send(wire,DesktopMessage.StreamAdminInput,recovering);
+            await Barrier();
+            Check(sessionType.GetField("InputSigner")!.GetValue(active) is null &&
+                sessionType.GetField("RestoreAdminInput")!.GetValue(active) is null,"Revocation during pause retained the grant.");
             DesktopProtocol.Send(wire,DesktopMessage.End,recovering);
             try { await loop; } catch (OperationCanceledException) when (!remote.SessionActive) { }
-            Check(!remote.SessionActive,"Peer stop after restore left a live session.");
+            Check(!remote.SessionActive && remote.Viewer is null && commands.Count==6,
+                "Peer stop during pause left a live session or restarted media.");
             Console.WriteLine("PASS native minimize stopped media, retained heartbeat and signed grant, direct restore without retry");
 
             // Failed first launch, not a mid-stream loss. A missing profile should

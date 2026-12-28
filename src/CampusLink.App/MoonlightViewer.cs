@@ -184,7 +184,8 @@ internal sealed partial class MoonlightViewer : Window
         hud.ShowGameMouse(initialGameMouse);
         if (initialGameMouse) ShowMouseHint(true);
         if (priorView is { Fullscreen:true }) ToggleFullscreen(activate:false);
-        if (priorView is { Minimized:true } && !IsIconic(stream)) _=ShowWindow(stream,7); // SW_SHOWMINNOACTIVE
+        if ((priorView is { Minimized:true } || initialState==WindowState.Minimized) && !IsIconic(stream))
+            _=ShowWindow(stream,7); // SW_SHOWMINNOACTIVE
         TrackWindow();
         keys.TryInstall();
         tracking.Start();

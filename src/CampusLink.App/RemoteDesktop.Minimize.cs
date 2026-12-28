@@ -51,6 +51,7 @@ internal sealed partial class RemoteDesktop
             if (session==s && !viewer.StreamClosed && viewer.Minimized)
             {
                 viewer.SetAdminInput(null,null);
+                token.ThrowIfCancellationRequested();
                 s.MediaPaused=true;
                 s.StreamViewer=null;
                 ShowStreamRequest(s,"正在恢复串流…",minimized:true);

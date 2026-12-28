@@ -185,9 +185,9 @@ internal sealed partial class RemoteDesktop
 
     private static void FinishPreview(Session s,bool notifyHost=true)
     {
+        if (!s.PreviewAllowed && s.Viewer?.Previewing!=true) return;
         s.PreviewAllowed=false;
-        if (s.Viewer is not { Previewing:true } viewer) return;
-        viewer.EndPreview();
+        s.Viewer?.EndPreview();
         if (notifyHost) TrySend(s.Peer,s.Id,DesktopMessage.StreamPreview);
     }
 
@@ -224,6 +224,7 @@ internal sealed partial class RemoteDesktop
             while (await timer.WaitForNextTickAsync(token))
             {
                 if (session!=s) return;
+                if (s.MediaPaused) continue;
                 var foreground=RemoteAppWindows.Foreground;
                 if (!s.DesktopPaused && detector.Observe(StreamPointerLock.Sample(screen,foreground),foreground) is { } locked)
                     TrySend(s.Peer,s.Id,DesktopMessage.StreamPointerLock,[(byte)(locked ? 1 : 0)]);
@@ -321,6 +322,7 @@ internal sealed partial class RemoteDesktop
         {
             s.RequestReceived=s.StreamPeerApproved=true;
             s.PreviewAllowed=s.Peer.Wire.SupportsStreamPreview;
+            if (s.Viewer?.WindowState==WindowState.Minimized) FinishPreview(s);
             Interlocked.Exchange(ref s.LastHeard,clock.GetTimestamp());
             s.Viewer?.SetPending("对方已允许控制，正在准备两端的串流组件…");
         }
