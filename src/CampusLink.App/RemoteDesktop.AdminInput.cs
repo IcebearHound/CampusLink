@@ -4,7 +4,7 @@ namespace CampusLink.App;
 
 // Host-to-viewer notices only. Older viewers ignore these one-byte messages.
 // Only a full grant (nonce and screen size) can switch the input route.
-internal enum AdminInputStatus : byte { Waiting=2, NotApproved, TimedOut, Failed }
+internal enum AdminInputStatus : byte { Waiting=2, NotApproved, TimedOut, Failed, Saving, Interrupted, NotSaved, DisplayMismatch }
 
 internal sealed partial class RemoteDesktop
 {
@@ -28,8 +28,8 @@ internal sealed partial class RemoteDesktop
             action.IsEnabled=s.InputHelper is not null || s.AdminInputAvailable;
             action.Header=active ? "停止控制管理员应用" : s.InputHelper is not null ? "取消管理员授权" :
                 s.AdminInputAvailable ? "允许控制管理员应用…" : "管理员控制（需新版控制端和桌面鼠标）";
-            info.Text=active ? "管理员 · "+s.Peer.Name : s.InputHelper is { Automatic:false }
-                ? "待本机确认" : s.Peer.Name;
+            info.Text=active ? "管理员 · "+s.Peer.Name : s.InputHelper is null ? s.Peer.Name :
+                s.InputHelper.Automatic ? "连接键鼠助手" : s.InputHelper.Enrolling ? "保存设备授权" : "待本机确认";
             CampusLink.UI.Glyph.SetIcon(icon,active ? "keyboard" : "monitor");
         };
         s.RefreshInputMenu();
@@ -65,8 +65,11 @@ internal sealed partial class RemoteDesktop
 
     private void StartTrustedInput(Session s)
     {
-        if (session==s && !installingInput && !s.AutoInputStopped && s.SignedInputAvailable && s.AdminInputAvailable &&
-            s.InputHelper is null && CanAutoControl(s.VerifiedKey)) _=ToggleAdminInputAsync(s,true);
+        if (session!=s || installingInput || s.AutoInputStopped || s.InputVideoInactive ||
+            !s.SignedInputAvailable || !s.AdminInputAvailable || !CanAutoControl(s.VerifiedKey)) return;
+        // A new viewer can advertise while the old pipe is still closing.
+        if (s.InputHelper is { Stopped:true }) s.RestartTrustedInput=true;
+        else if (s.InputHelper is null) _=ToggleAdminInputAsync(s,true);
     }
 
     internal async Task ChangeTrustedInputAsync(StreamGrant grant,bool add)
@@ -129,37 +132,76 @@ internal sealed partial class RemoteDesktop
         if (s!=session || !s.AdminInputAvailable || s.Phase!=Phase.Hosting || s.AwaitingPin ||
             s.StreamHost is not { Running:true } host || s.SharedArea is not { } area ||
             !DesktopInputTarget.IsInteractiveDesktop() || !DesktopInputTarget.CanControl) return;
+        if (s.InputVideoInactive)
+        {
+            notify("正在恢复远程画面。画面恢复后可重新授权。");
+            TrySend(s.Peer,s.Id,DesktopMessage.StreamAdminInput,[(byte)AdminInputStatus.Interrupted]);
+            return;
+        }
         if (host.SourceSize is { } measured && (measured.Width!=area.Width || measured.Height!=area.Height))
-        { notify("串流画面与主屏幕不匹配，未开启管理员控制。"); return; }
+        {
+            notify("串流画面与主屏幕不匹配，未开启管理员控制。");
+            TrySend(s.Peer,s.Id,DesktopMessage.StreamAdminInput,[(byte)AdminInputStatus.DisplayMismatch]);
+            return;
+        }
 
         var helper=s.InputHelper=new StreamInputHelper();
         var outcome=AdminInputStatus.NotApproved;
+        StreamGrant? added=null;
         try
         {
+            bool Live()=>session==s && !helper.Stopped && s.AdminInputAvailable && host.Running &&
+                !s.InputVideoInactive && PeerSilence(s)<=SilenceTime;
             void Ready()
             {
-                if (session!=s || !s.AdminInputAvailable || !host.Running || PeerSilence(s)>SilenceTime ||
-                    automatic && (!s.SignedInputAvailable || !CanAutoControl(s.VerifiedKey)))
+                if (!Live() || helper.Automatic && (!s.SignedInputAvailable || !CanAutoControl(s.VerifiedKey)))
                 { helper.Stop(); return; }
                 s.RefreshInputMenu?.Invoke();
                 byte[] grant=[..helper.Grant.ToByteArray(),..new StreamSourceSize(area.Width,area.Height).Encode()];
-                if (Send(s,DesktopMessage.StreamAdminInput,automatic ? [..grant,2] : grant)) UpdateStreamDesktopState(s);
+                if (Send(s,DesktopMessage.StreamAdminInput,helper.Automatic ? [..grant,2] : grant)) UpdateStreamDesktopState(s);
             }
-            if (!automatic && !Send(s,DesktopMessage.StreamAdminInput,[(byte)AdminInputStatus.Waiting])) return;
-            var run=automatic ? helper.ConnectTrustedAsync(s.VerifiedKey!,s.Id,Ready,s.Life.Token)
-                              : helper.AuthorizeAsync(s.Peer.Name,Ready,s.Life.Token);
+            if (!automatic)
+            {
+                if (!Send(s,DesktopMessage.StreamAdminInput,[(byte)AdminInputStatus.Waiting])) return;
+                string? key=s.SignedInputAvailable && !installingInput && Trusted is not null &&
+                    WorkspaceOwner?.LocalProfilePath==Profile.DefaultRoot ? s.VerifiedKey : null;
+                var offer=new AdminOffer(s.Peer.Name,key,Trusted?.FindStream(key) is not null);
+                bool ConfirmTrust()
+                {
+                    if (!Live() || !s.SignedInputAvailable || key is null || s.VerifiedKey!=key ||
+                        installingInput || Trusted is null) return false;
+                    added=offer.AddTrust(Trusted);
+                    s.RefreshInputMenu?.Invoke();
+                    TrySend(s.Peer,s.Id,DesktopMessage.StreamAdminInput,[(byte)AdminInputStatus.Saving]);
+                    return true;
+                }
+                s.RefreshInputMenu?.Invoke();
+                await helper.AuthorizeAsync(offer,Ready,s.Life.Token,ConfirmTrust);
+                if (!helper.Remembered || !Live() || !s.SignedInputAvailable) return;
+                if (!CanAutoControl(key)) throw new IOException();
+                s.AutoInputStopped=false;
+            }
+            var run=helper.ConnectTrustedAsync(s.VerifiedKey!,s.Id,Ready,s.Life.Token);
             s.RefreshInputMenu?.Invoke();
             await run;
         }
-        catch (OperationCanceledException) when (automatic && session==s && !helper.Stopped)
-        { notify("管理员键鼠助手未响应，普通串流可继续使用。请检查「远程访问」中的管理员控制设置。"); }
+        catch (OperationCanceledException) when (helper.Automatic && session==s && !helper.Stopped)
+        {
+            outcome=AdminInputStatus.Failed;
+            notify("管理员键鼠助手未响应，普通串流可继续使用。请检查「远程访问」中的管理员控制设置。");
+        }
         catch (OperationCanceledException) when (session==s && !helper.Stopped && !s.Life.IsCancellationRequested)
         {
             outcome=AdminInputStatus.TimedOut;
-            notify("管理员授权超时。请从共享条重试，并在本机主屏幕上点击「仅本次允许」。");
+            notify("管理员授权超时。请从共享条重试，并在本机主屏幕上确认。");
         }
         catch (OperationCanceledException) { }
         catch (Win32Exception ex) when (ex.NativeErrorCode==1223) { }
+        catch (Exception ex) when (helper.Enrolling && !helper.Remembered && TrustedInputSetup.Expected(ex))
+        {
+            outcome=AdminInputStatus.NotSaved;
+            if (session==s) notify("未能保存管理员授权。可选「仅本次允许」，或在「远程访问」检查键鼠助手。");
+        }
         catch (Exception ex) when (StreamFailure(ex) || TrustedInputSetup.Expected(ex))
         {
             outcome=AdminInputStatus.Failed;
@@ -169,14 +211,23 @@ internal sealed partial class RemoteDesktop
         {
             s.InputHelper=null;
             helper.Finished.TrySetResult();
+            if (added is not null && !helper.Remembered)
+            {
+                try { AdminOffer.RollbackTrust(Trusted!,added); }
+                catch (IOException) { notify("未能撤销新增的远程桌面信任，请在「远程访问」中核对设备。"); }
+            }
             if (session==s)
             {
                 s.RefreshInputMenu?.Invoke();
                 if (helper.Grant!=Guid.Empty)
                 {
                     if (Send(s,DesktopMessage.StreamAdminInput)) UpdateStreamDesktopState(s);
+                    if (!helper.Stopped || helper.Overloaded || s.InputVideoInactive && !helper.Automatic)
+                        TrySend(s.Peer,s.Id,DesktopMessage.StreamAdminInput,[(byte)AdminInputStatus.Interrupted]);
                 }
-                else if (!automatic) TrySend(s.Peer,s.Id,DesktopMessage.StreamAdminInput,[(byte)outcome]);
+                else if (!automatic || outcome==AdminInputStatus.Failed)
+                    TrySend(s.Peer,s.Id,DesktopMessage.StreamAdminInput,[(byte)outcome]);
+                if (s.RestartTrustedInput) { s.RestartTrustedInput=false; StartTrustedInput(s); }
             }
         }
     }
@@ -214,7 +265,7 @@ internal sealed partial class RemoteDesktop
             if (!s.PreferNormalInput) viewer.ShowInputChoice(null,false);
             ClearInputSigner(s);
         }
-        else if (body is [>= (byte)AdminInputStatus.Waiting and <= (byte)AdminInputStatus.Failed] &&
+        else if (body is [>= (byte)AdminInputStatus.Waiting and <= (byte)AdminInputStatus.DisplayMismatch] &&
             !viewer.GameMouse && !s.PreferNormalInput)
             viewer.ShowAdminStatus((AdminInputStatus)body[0]);
         else if ((body.Length==20 || body.Length==21 && body[20]==2) &&

@@ -53,7 +53,7 @@ internal static class Program
                     if (host.HasExited || !Verify(verifier,session,grant,sequence,packet,out var input) ||
                         Screen.PrimaryScreen.Bounds!=screen || DesktopInjector.IsSessionLocked()) return 1;
                     if (!DesktopInjector.IsInteractiveDesktop()) { target.Release(); continue; }
-                    if (input.HasValue) target.ApplyDesktop(input.Value);
+                    if (input.HasValue && !target.ApplyDesktop(input.Value)) return 1;
                 }
             }
             finally { target.Release(); }
@@ -66,24 +66,18 @@ internal static class Program
 
     private static int ChangePermission(NamedPipeClientStream pipe,string key,bool add)
     {
-        var keys=File.ReadAllLines(Devices).ToList();
         if (add)
         {
             string name=Encoding.UTF8.GetString(Read(pipe,Read(pipe,1)[0]));
             name=new string(name.Where(c=>!char.IsControl(c) && char.GetUnicodeCategory(c)!=
                 System.Globalization.UnicodeCategory.Format).Take(48).ToArray());
-            if (keys.Count>=32 || !DesktopInjector.IsInteractiveDesktop()) return 1;
+            if (!DesktopInjector.IsInteractiveDesktop()) return 1;
             if (!ConfirmDevice(name,key)) { pipe.WriteByte(0); return 0; }
             // Never commit a stale prompt after the requesting app has gone away.
             pipe.WriteByte(1);
-            if (Read(pipe,1)[0]!=1) return 1;
-            if (!keys.Contains(key)) keys.Add(key);
+            if (Read(pipe,1)[0]!=1 || !DesktopInjector.IsInteractiveDesktop() || DesktopInjector.IsSessionLocked()) return 1;
         }
-        else keys.RemoveAll(k=>k==key);
-        string stage=Devices+".new";
-        File.WriteAllLines(stage,keys);
-        ProtectOwner(stage);
-        File.Replace(stage,Devices,null);
+        ChangeDevice(key,add);
         pipe.WriteByte(1);
         return 0;
     }

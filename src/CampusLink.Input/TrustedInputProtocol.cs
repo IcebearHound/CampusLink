@@ -31,6 +31,30 @@ internal static class TrustedInputProtocol
         file.SetAccessControl(security);
     }
 
+    // Both elevated dialogs can update the same policy. Read it after local
+    // confirmation, not before opening a potentially long-lived dialog.
+    internal static void ChangeDevice(string key,bool add)
+    {
+        using var edit=new FileStream(Devices+".edit",FileMode.OpenOrCreate,FileAccess.Write,
+            FileShare.None,1,FileOptions.DeleteOnClose);
+        var keys=File.ReadAllLines(Devices).ToList();
+        if (keys.Contains(key)==add) return;
+        if (add)
+        {
+            if (keys.Count>=32) throw new IOException();
+            keys.Add(key);
+        }
+        else keys.RemoveAll(k=>k==key);
+        string stage=Devices+".new";
+        try
+        {
+            File.WriteAllLines(stage,keys);
+            ProtectOwner(stage);
+            File.Replace(stage,Devices,null);
+        }
+        finally { File.Delete(stage); }
+    }
+
     internal static ECDsa OpenVerifier(string identity)
     {
         var key=Convert.FromBase64String(identity);

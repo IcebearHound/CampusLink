@@ -24,12 +24,14 @@ internal class DesktopInjector(Drawing.Rectangle monitor)
         }
     }
 
-    internal void ApplyDesktop(DesktopInput input)
+    // A filtered or redundant event is harmless. A failed native submission
+    // must not leave an elevated session claiming to control the desktop.
+    internal bool ApplyDesktop(DesktopInput input)
     {
-        if (input.Kind==DesktopInputKind.ReleaseAll) { Release(); return; }
-        if (input.Kind is DesktopInputKind.KeyDown or DesktopInputKind.KeyUp) { ApplyKey(input,true); return; }
+        if (input.Kind==DesktopInputKind.ReleaseAll) { Release(); return true; }
+        if (input.Kind is DesktopInputKind.KeyDown or DesktopInputKind.KeyUp) return ApplyKey(input,true);
         Position(input,monitor,out int x,out int y);
-        ApplyPointer(input,x,y);
+        return ApplyPointer(input,x,y);
     }
 
     protected static void Position(DesktopInput input,Drawing.Rectangle area,out int x,out int y)
@@ -38,39 +40,33 @@ internal class DesktopInjector(Drawing.Rectangle monitor)
         y=area.Y + (int)((long)(area.Height-1) * input.Y / 65535);
     }
 
-    protected void ApplyKey(DesktopInput input,bool checkMonitor)
+    protected bool ApplyKey(DesktopInput input,bool checkMonitor)
     {
         bool down = input.Kind == DesktopInputKind.KeyDown;
         int code = input.Detail;
-        if (!down && !keys.Contains(code)) return;
+        if (!down && !keys.Contains(code)) return true;
         // Avoid typing blindly into an application on a monitor that is not shared.
-        if (down && checkMonitor && !ForegroundOnSharedMonitor()) return;
-        if (Submit([Key(code,!down)]))
-        {
-            if (down) keys.Add(code);
-            else keys.Remove(code);
-        }
+        if (down && checkMonitor && !ForegroundOnSharedMonitor()) return true;
+        if (!Submit([Key(code,!down)])) return false;
+        if (down) keys.Add(code);
+        else keys.Remove(code);
+        return true;
     }
 
-    protected void ApplyPointer(DesktopInput input,int x,int y)
+    protected bool ApplyPointer(DesktopInput input,int x,int y)
     {
         int absX = (int)(((long)(x-desktop.X)*65536+32768) / Math.Max(1,desktop.Width));
         int absY = (int)(((long)(y-desktop.Y)*65536+32768) / Math.Max(1,desktop.Height));
         var move = Mouse(0xc001,0,absX,absY); // pixel-center, absolute virtual-desktop coordinates
-        if (input.Kind == DesktopInputKind.Move) Submit([move]);
-        else if (input.Kind == DesktopInputKind.Wheel) Submit([move,Mouse(0x800,unchecked((uint)input.Detail))]);
-        else
-        {
-            int button = input.Detail;
-            bool down = input.Kind == DesktopInputKind.MouseDown;
-            if (buttons.Contains(button) == down) return;
-            uint count = SendInput(2,[move,Button(button,down)],Marshal.SizeOf<NativeInput>());
-            if (count == 2)
-            {
-                if (down) buttons.Add(button);
-                else buttons.Remove(button);
-            }
-        }
+        if (input.Kind == DesktopInputKind.Move) return Submit([move]);
+        if (input.Kind == DesktopInputKind.Wheel) return Submit([move,Mouse(0x800,unchecked((uint)input.Detail))]);
+        int button = input.Detail;
+        bool down = input.Kind == DesktopInputKind.MouseDown;
+        if (buttons.Contains(button) == down) return true;
+        if (!Submit([move,Button(button,down)])) return false;
+        if (down) buttons.Add(button);
+        else buttons.Remove(button);
+        return true;
     }
 
     internal void TypeText(string text)

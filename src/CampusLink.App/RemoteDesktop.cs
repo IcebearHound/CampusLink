@@ -103,7 +103,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         public bool StreamInputBlocked;
         public bool? StreamPointerLocked;
         public bool AdminInputAvailable;
-        public bool AutoInputStopped, SignedInputAvailable, PreferNormalInput;
+        public bool AutoInputStopped, SignedInputAvailable, PreferNormalInput, InputVideoInactive, RestartTrustedInput;
         public System.Security.Cryptography.ECDsa? InputSigner;
         public Action<DesktopInput?>? SignInput;
         public StreamInputHelper? InputHelper;

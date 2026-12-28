@@ -239,10 +239,16 @@ internal sealed partial class RemoteDesktop
                     if (session!=s) return;
                     if (inactive)
                     {
+                        s.InputVideoInactive=true;
                         s.InputHelper?.Stop();
                         TrySend(s.Peer,s.Id,DesktopMessage.StreamInactive);
                     }
                     if (sample is not { } active) continue;
+                    if (s.InputVideoInactive)
+                    {
+                        s.InputVideoInactive=false;
+                        StartTrustedInput(s);
+                    }
                     BeginMetrics(s).UpdateStream(active);
                     TrySend(s.Peer,s.Id,DesktopMessage.StreamMetrics,active.Encode());
                 }

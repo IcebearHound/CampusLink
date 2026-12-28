@@ -31,7 +31,7 @@ internal sealed partial class MoonlightViewer
         if (closed || sendAdmin is not null) return;
         statusTimer.Stop();
         adminStatus=status;
-        if (status!=AdminInputStatus.Waiting) statusTimer.Start();
+        if (status is not (AdminInputStatus.Waiting or AdminInputStatus.Saving)) statusTimer.Start();
         ShowMouseHint(false);
         UpdateInputNotices();
     }
@@ -44,10 +44,14 @@ internal sealed partial class MoonlightViewer
             ? Visibility.Visible : Visibility.Collapsed;
         ((TextBlock)inputNotice.Child).Text=adminStatus switch
         {
-            AdminInputStatus.Waiting=>"等待被控电脑确认 · 请用那台电脑的鼠标点击「仅本次允许」。",
+            AdminInputStatus.Waiting=>"等待被控电脑确认 · 请在那台电脑的主屏幕上选择授权方式。",
+            AdminInputStatus.Saving=>"正在为这台设备启用管理员控制…",
+            AdminInputStatus.NotSaved=>"未能保存管理员授权。可在被控电脑的共享条上重试，选择「仅本次允许」。",
+            AdminInputStatus.DisplayMismatch=>"串流画面与被控电脑的主屏幕尺寸不符，未开启管理员控制。",
             AdminInputStatus.NotApproved=>"本次未授权，仍使用普通键鼠。",
             AdminInputStatus.TimedOut=>"管理员授权超时。请在被控电脑的共享条上重试。",
-            AdminInputStatus.Failed=>"管理员键鼠助手未能启动。请在被控电脑上检查授权。",
+            AdminInputStatus.Failed=>"管理员控制未启用。请在被控电脑上检查「远程访问」中的设备权限。",
+            AdminInputStatus.Interrupted=>"管理员键鼠已中断。请在被控电脑的共享条上重新授权。",
             _=>"Windows 已限制远程键鼠。可在被控电脑的共享条上允许控制管理员应用，或切回普通窗口。"
         };
     }
@@ -68,6 +72,8 @@ internal sealed partial class MoonlightViewer
     private StreamSourceSize source;
     private DesktopKeyboardCapture? adminKeys;
     private readonly HashSet<int> buttons=[];
+    private DesktopInput? pendingMove;
+    private readonly System.Windows.Threading.DispatcherTimer moveTimer=new() { Interval=TimeSpan.FromMilliseconds(8) };
     private bool CanSendAdmin=>sendAdmin is not null && desktopCover.Visibility!=Visibility.Visible &&
         !closed && IsActive && adminSurface.IsKeyboardFocused;
 
@@ -95,6 +101,9 @@ internal sealed partial class MoonlightViewer
 
     private void AttachAdminInput(Func<bool> forwardShortcuts)
     {
+        // Coalesce motion before signing. Dropping packets in the signed
+        // channel instead would invalidate all subsequent sequence numbers.
+        moveTimer.Tick+=(_,_)=>FlushMove();
         statusTimer.Tick+=(_,_)=> { statusTimer.Stop(); adminStatus=null; UpdateInputNotices(); };
         UpdateInputNotices();
         bool PointAt(MouseEventArgs e,out ushort x,out ushort y) =>
@@ -109,23 +118,31 @@ internal sealed partial class MoonlightViewer
             {
                 if (!IsActive) Activate();
                 adminSurface.Focus();
-                if (!CanSendAdmin || !adminSurface.CaptureMouse()) return;
+                // Keyboard focus may arrive after the activating click. Mouse
+                // capture belongs to the actual foreground viewer, not to SDL.
+                if (GetForegroundWindow()!=new WindowInteropHelper(this).Handle || !adminSurface.CaptureMouse()) return;
                 if (forwardShortcuts()) adminKeys?.TryInstall(prioritize:true);
                 buttons.Add(button);
             }
             else if (!buttons.Remove(button)) return;
+            CancelMove();
             sendAdmin(new(down ? DesktopInputKind.MouseDown : DesktopInputKind.MouseUp,x,y,button));
             if (!down && buttons.Count==0) adminSurface.ReleaseMouseCapture();
             e.Handled=true;
         }
         adminSurface.MouseMove+=(_,e)=>
         {
-            if (CanSendAdmin && PointAt(e,out ushort x,out ushort y)) sendAdmin!(new(DesktopInputKind.Move,x,y));
+            if (!CanSendAdmin || !PointAt(e,out ushort x,out ushort y)) return;
+            pendingMove=new(DesktopInputKind.Move,x,y);
+            if (!moveTimer.IsEnabled) moveTimer.Start();
         };
         adminSurface.MouseWheel+=(_,e)=>
         {
             if (CanSendAdmin && PointAt(e,out ushort x,out ushort y))
+            {
+                CancelMove();
                 sendAdmin!(new(DesktopInputKind.Wheel,x,y,Math.Clamp(e.Delta,-1200,1200)));
+            }
         };
         adminSurface.PreviewKeyDown+=(_,e)=>KeyEvent(e,true);
         adminSurface.PreviewKeyUp+=(_,e)=>KeyEvent(e,false);
@@ -150,8 +167,22 @@ internal sealed partial class MoonlightViewer
         Deactivated+=(_,_)=>ReleaseAdminInput();
     }
 
+    private void CancelMove()
+    {
+        moveTimer.Stop();
+        pendingMove=null;
+    }
+
+    private void FlushMove()
+    {
+        var move=pendingMove;
+        CancelMove();
+        if (move is { } input && CanSendAdmin) sendAdmin!(input);
+    }
+
     private void ReleaseAdminInput()
     {
+        CancelMove();
         adminKeys?.Reset();
         buttons.Clear();
         if (adminSurface.IsMouseCaptured) adminSurface.ReleaseMouseCapture();

@@ -41,9 +41,10 @@ internal sealed class PopupWindow : Window
 
     // The elevated helper has no workbench or owner. CenterScreen follows the
     // pointer (possibly on another monitor); only the primary monitor is shared.
-    internal static PopupWindow AdminConfirmation(string title,string detail,string action)
+    internal static PopupWindow AdminConfirmation(string title,string detail,string action,
+        string? alternative=null,bool defaultAction=false)
     {
-        var window=Message(null,title,detail,action);
+        var window=Message(null,title,detail,action,alternative:alternative,defaultAction:defaultAction);
         var area=SystemParameters.WorkArea;
         window.ShowInTaskbar=true;
         window.Topmost=true;
@@ -56,8 +57,10 @@ internal sealed class PopupWindow : Window
         return window;
     }
 
+    internal bool AlternativeChosen { get; private set; }
+
     private static PopupWindow Message(Window? owner, string title, string detail, string? action, string? icon = null,
-        FrameworkElement? review = null)
+        FrameworkElement? review = null,string? alternative=null,bool defaultAction=false)
     {
         var window = new PopupWindow(title, 465, owner);
         var body = new DockPanel { Margin = new(22,8,22,20) };
@@ -67,13 +70,21 @@ internal sealed class PopupWindow : Window
         DockPanel.SetDock(buttons, Dock.Bottom);
         body.Children.Add(buttons);
 
-        var dismiss = new Button { Content = action is null ? "确定" : "取消", IsDefault = true, IsCancel = true };
+        var dismiss = new Button { Content = action is null ? "确定" : "取消", IsDefault = !defaultAction, IsCancel = true };
+        var focus=dismiss;
         CampusLink.UI.Glyph.SetIcon(dismiss, action is null ? "check" : "close");
         dismiss.Click += (_, _) => window.DialogResult = false;
         buttons.Children.Add(dismiss);
+        if (alternative is not null)
+        {
+            var other=new Button {Content=alternative,Margin=new(8,0,0,0)};
+            other.Click+=(_,_)=> { window.AlternativeChosen=true; window.DialogResult=true; };
+            buttons.Children.Add(other);
+        }
         if (action is not null)
         {
-            var accept = new Button { Content = action, Margin = new(8,0,0,0) };
+            var accept = new Button { Content = action, Margin = new(8,0,0,0),IsDefault=defaultAction };
+            if (defaultAction) focus=accept;
             accept.SetResourceReference(StyleProperty, icon == "trash" ? "Destructive" : "Primary");
             if (icon is not null) CampusLink.UI.Glyph.SetIcon(accept, icon);
             accept.Click += (_, _) => window.DialogResult = true;
@@ -93,7 +104,7 @@ internal sealed class PopupWindow : Window
             DockPanel.SetDock(message, Dock.Top);
             body.Children.Add(review);
         }
-        window.Loaded += (_, _) => dismiss.Focus();
+        window.Loaded += (_, _) => focus.Focus();
         return window;
     }
 }

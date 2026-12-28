@@ -76,30 +76,51 @@ internal static class TrustedInputSetup
             if (!DesktopInjector.IsInteractiveDesktop() ||
                 !grants.SequenceEqual(SelectGrants(new DesktopTrustedDevices(Profile.DefaultRoot),deviceKey))) return 1;
 
-            if (!Directory.Exists(Folder)) UpdateAccess.CreateProtectedDirectory(Folder,new SecurityIdentifier(account));
-            UpdateAccess.TrustedTree(Folder);
-            if (Directory.EnumerateFileSystemEntries(Folder).Any()) return 1;
-            using var resource=typeof(TrustedInputSetup).Assembly.GetManifestResourceStream(Executable) ?? throw new IOException();
-            try
-            {
-                using (var file=new FileStream(ProgramPath,FileMode.CreateNew,FileAccess.Write,FileShare.None)) resource.CopyTo(file);
-                ProtectOwner(ProgramPath);
-                File.WriteAllLines(Devices,grants.Select(g=>g.Key));
-                ProtectOwner(Devices);
-                UpdateAccess.TrustedTree(Folder);
-                Register();
-                return 0;
-            }
-            catch { File.Delete(Devices); File.Delete(ProgramPath); throw; }
+            Install(grants);
+            return 0;
         }
         catch (Exception ex) when (Expected(ex)) { return 1; }
+    }
+
+    private static void Install(IReadOnlyList<StreamGrant> grants)
+    {
+        if (!Directory.Exists(Folder)) UpdateAccess.CreateProtectedDirectory(Folder,new SecurityIdentifier(Sid));
+        UpdateAccess.TrustedTree(Folder);
+        if (Directory.EnumerateFileSystemEntries(Folder).Any()) throw new IOException();
+        using var resource=typeof(TrustedInputSetup).Assembly.GetManifestResourceStream(Executable) ?? throw new IOException();
+        var file=new FileStream(ProgramPath,FileMode.CreateNew,FileAccess.Write,FileShare.None);
+        try
+        {
+            using (file) resource.CopyTo(file);
+            ProtectOwner(ProgramPath);
+            File.WriteAllLines(Devices,grants.Select(g=>g.Key));
+            ProtectOwner(Devices);
+            UpdateAccess.TrustedTree(Folder);
+            Register();
+        }
+        catch { File.Delete(Devices); File.Delete(ProgramPath); throw; }
+    }
+
+    // Called only by the elevated, locally confirmed session dialog. Never
+    // register the desktop app itself, nor import other trusted desktop keys.
+    internal static void EnrollConfirmed(string key)
+    {
+        if (DesktopInjector.CanControl || !DesktopInjector.IsInteractiveDesktop() || DesktopInjector.IsSessionLocked())
+            throw new UnauthorizedAccessException();
+        using var verifier=OpenVerifier(key);
+        var grant=new DesktopTrustedDevices(Profile.DefaultRoot).FindStream(key) ?? throw new IOException();
+        UpdateAccess.TrustParent(Path.GetDirectoryName(Folder)!);
+        if (!Enabled) { Install([grant]); return; }
+        UpdateAccess.TrustedTree(Folder);
+        if (!File.Exists(ProgramPath)) throw new IOException();
+        ChangeDevice(key,true);
     }
 
     internal static bool Expected(Exception e)=>e is IOException or UnauthorizedAccessException or CryptographicException or
         Win32Exception or COMException or InvalidOperationException or ArgumentException or FormatException or System.Security.SecurityException
         or TimeoutException or OperationCanceledException or Microsoft.CSharp.RuntimeBinder.RuntimeBinderException;
 
-    private static string Label(string name)=>new(name.Where(c=>!char.IsControl(c) &&
+    internal static string Label(string name)=>new(name.Where(c=>!char.IsControl(c) &&
         char.GetUnicodeCategory(c)!=System.Globalization.UnicodeCategory.Format).Take(48).ToArray());
 
     private static dynamic Scheduler()

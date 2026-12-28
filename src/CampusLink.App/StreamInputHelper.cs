@@ -10,6 +10,52 @@ using Forms = System.Windows.Forms;
 
 namespace CampusLink.App;
 
+internal enum AdminChoice : byte { Cancel, Once, Always }
+
+internal sealed record AdminOffer(string Name,string? Key=null,bool Trusted=false)
+{
+    internal PopupWindow CreateDialog()
+    {
+        bool remember=Key is not null;
+        string detail=$"「{TrustedInputSetup.Label(Name)}」将能操作主屏幕上的管理员应用，包括修改系统设置。";
+        if (remember)
+        {
+            detail+=$"\n设备公钥末尾：{Key![^13..]}\n\n"+(Trusted
+                ? "你已信任这台设备。选「始终允许」，重连时会自动开启管理员控制。"
+                : "选「始终允许」会同时信任这台设备，允许它免确认连接远程桌面、查看主屏应用并控制管理员窗口。")+
+                "首次启用会安装按需运行的键鼠助手。可在「远程访问」撤销。";
+        }
+        detail+="\n\n请用本机鼠标确认。仅本次允许会在锁屏或断开时失效。";
+        return PopupWindow.AdminConfirmation("允许控制管理员应用？",detail,
+            Trusted ? "始终允许" : "仅本次允许",!remember ? null : Trusted ? "仅本次允许" : "始终允许",Trusted);
+    }
+
+    internal AdminChoice Choice(PopupWindow dialog)
+    {
+        if (dialog.DialogResult!=true) return AdminChoice.Cancel;
+        if (Key is null) return AdminChoice.Once;
+        bool always=dialog.AlternativeChosen ? !Trusted : Trusted;
+        return always ? AdminChoice.Always : AdminChoice.Once;
+    }
+
+    // Keep existing clipboard choices. A new desktop grant must not also
+    // authorize clipboard sharing or restore a trust revoked during the prompt.
+    internal StreamGrant? AddTrust(DesktopTrustedDevices devices)
+    {
+        if (Key is null) throw new InvalidOperationException();
+        if (devices.FindStream(Key) is not null) return null;
+        if (Trusted) throw new IOException();
+        var added=new StreamGrant(Key,Name,Clipboard:false);
+        devices.TrustStream(added);
+        return added;
+    }
+
+    internal static void RollbackTrust(DesktopTrustedDevices devices,StreamGrant added)
+    {
+        if (devices.FindStream(added.Key)==added) devices.RevokeStream(added.Key);
+    }
+}
+
 // Only this short-lived process handles elevated input. Neither Sunshine (including
 // its writable configuration) nor the network and file transfer stack runs elevated.
 internal sealed class StreamInputHelper
@@ -21,6 +67,9 @@ internal sealed class StreamInputHelper
     private readonly CancellationTokenSource stop=new();
     internal Guid Grant { get; private set; }
     internal bool Automatic { get; private set; }
+    internal bool Enrolling { get; private set; }
+    internal bool Remembered { get; private set; }
+    internal bool Overloaded { get; private set; }
     internal bool Stopped=>stop.IsCancellationRequested;
     internal readonly TaskCompletionSource Finished=new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal bool Active=>Grant!=Guid.Empty && !stop.IsCancellationRequested;
@@ -29,14 +78,24 @@ internal sealed class StreamInputHelper
     internal void Post(DesktopInput? input)
     {
         if (!Active || Automatic) return;
+        // Older viewers forward every raw movement. Keep capacity for the
+        // following button and key releases (button frames carry a position).
+        if (input?.Kind==DesktopInputKind.Move && queue.Reader.Count>=16) return;
         byte[] frame=input?.Encode() ?? [Heartbeat,0,0,0,0,0,0,0,0];
-        if (!queue.Writer.TryWrite(frame)) Stop(); // Never queue unbounded input or lose a key-up.
+        Enqueue(frame);
     }
 
     internal void PostSigned(ReadOnlySpan<byte> packet)
     {
-        if (Active && Automatic && packet.Length==TrustedInputProtocol.PacketSize && new Guid(packet[..16])==Grant &&
-            !queue.Writer.TryWrite(packet.ToArray())) Stop();
+        if (Active && Automatic && packet.Length==TrustedInputProtocol.PacketSize && new Guid(packet[..16])==Grant)
+            Enqueue(packet.ToArray());
+    }
+
+    private void Enqueue(byte[] frame)
+    {
+        if (queue.Writer.TryWrite(frame)) return;
+        Overloaded=true;
+        Stop(); // Never drop a key-up or skip a signed sequence.
     }
 
     internal async Task ConnectTrustedAsync(string key,Guid session,Action ready,CancellationToken token)
@@ -54,6 +113,11 @@ internal sealed class StreamInputHelper
         Grant=new Guid(challenge);
         if (Grant==Guid.Empty) throw new IOException();
         ready();
+        await ForwardAsync(pipe,life);
+    }
+
+    private async Task ForwardAsync(NamedPipeServerStream pipe,CancellationTokenSource life)
+    {
         // A dead broker must return the viewer to normal input even if no
         // other input arrives. Neither side depends on the other to time out.
         try
@@ -81,7 +145,7 @@ internal sealed class StreamInputHelper
             PipeTransmissionMode.Byte,PipeOptions.Asynchronous|PipeOptions.FirstPipeInstance,0,0,security);
     }
 
-    internal async Task AuthorizeAsync(string peer,Action ready,CancellationToken session)
+    internal async Task AuthorizeAsync(AdminOffer offer,Action ready,CancellationToken session,Func<bool> confirmTrust)
     {
         using var life=CancellationTokenSource.CreateLinkedTokenSource(session,stop.Token);
         using var startup=CancellationTokenSource.CreateLinkedTokenSource(life.Token);
@@ -108,24 +172,36 @@ internal sealed class StreamInputHelper
             throw new IOException();
         // Hand foreground permission only to the authenticated local helper.
         _=AllowSetForegroundWindow(client);
-        await ExchangeAsync(pipe,peer,ready,token,life.Token);
+        await ExchangeAsync(pipe,offer,ready,token,life.Token,confirmTrust);
     }
 
-    internal async Task ExchangeAsync(NamedPipeServerStream pipe,string peer,Action ready,CancellationToken token,CancellationToken life)
+    internal async Task ExchangeAsync(NamedPipeServerStream pipe,AdminOffer offer,Action ready,CancellationToken token,
+        CancellationToken life,Func<bool> confirmTrust)
     {
-        var name=Encoding.UTF8.GetBytes(new string(peer.Where(c=>!char.IsControl(c) &&
-            char.GetUnicodeCategory(c)!=System.Globalization.UnicodeCategory.Format).Take(48).ToArray()));
-        await pipe.WriteAsync(new byte[]{(byte)name.Length},token);
-        await pipe.WriteAsync(name,token);
+        var name=Encoding.UTF8.GetBytes(TrustedInputSetup.Label(offer.Name));
+        byte[] key=offer.Key is null ? [] : Convert.FromBase64String(offer.Key);
+        byte[] request=[(byte)name.Length,(byte)key.Length,..name,..key];
+        await pipe.WriteAsync(request,token);
         var response=new byte[1];
         await pipe.ReadExactlyAsync(response,token);
-        if (response[0]!=1) return;
         token.ThrowIfCancellationRequested();
+        if (response[0]==(byte)AdminChoice.Always)
+        {
+            // Recheck the live session before committing the exact key the
+            // local user saw. No input is accepted during installation.
+            Enrolling=true;
+            if (offer.Key is null || !confirmTrust()) throw new IOException();
+            await pipe.WriteAsync(new byte[]{1},token);
+            await pipe.ReadExactlyAsync(response,token);
+            if (response[0]!=1) throw new IOException();
+            Remembered=true;
+            return;
+        }
+        if (response[0]!=(byte)AdminChoice.Once) return;
         Grant=Guid.NewGuid();
         ready();
-        // The UI thread produces events; one background writer preserves their order.
-        try { await PumpAsync(pipe,life); }
-        finally { if (pipe.IsConnected) pipe.Disconnect(); }
+        using var running=CancellationTokenSource.CreateLinkedTokenSource(life);
+        await ForwardAsync(pipe,running);
     }
 
     private async Task PumpAsync(Stream pipe,CancellationToken token)
@@ -162,9 +238,24 @@ internal sealed class StreamInputHelper
 
         var screen=Forms.Screen.PrimaryScreen;
         if (screen is null || !DesktopInputTarget.IsInteractiveDesktop()) return;
-        bool accepted=await ConfirmAsync(pipe,startup.Token) && !host.HasExited && DesktopInputTarget.IsInteractiveDesktop();
-        await pipe.WriteAsync(new byte[]{accepted ? (byte)1 : (byte)0},startup.Token);
-        if (!accepted) return;
+        var (choice,key)=await ConfirmAsync(pipe,new DesktopTrustedDevices(Profile.DefaultRoot),startup.Token);
+        if (host.HasExited || !DesktopInputTarget.IsInteractiveDesktop() || DesktopInputTarget.IsSessionLocked()) return;
+        await pipe.WriteAsync(new byte[]{(byte)choice},startup.Token);
+        if (choice==AdminChoice.Always && key is not null)
+        {
+            var ack=new byte[1];
+            await pipe.ReadExactlyAsync(ack,startup.Token);
+            if (ack[0]!=1 || host.HasExited) return;
+            try { TrustedInputSetup.EnrollConfirmed(key); }
+            catch (Exception ex) when (TrustedInputSetup.Expected(ex))
+            {
+                await pipe.WriteAsync(new byte[]{0},startup.Token);
+                return;
+            }
+            await pipe.WriteAsync(new byte[]{1},startup.Token);
+            return;
+        }
+        if (choice!=AdminChoice.Once) return;
         var target=new DesktopInputTarget(screen.Bounds);
         using var deadline=new CancellationTokenSource();
         var frame=new byte[9];
@@ -178,7 +269,7 @@ internal sealed class StreamInputHelper
                 if (!DesktopInputTarget.IsInteractiveDesktop()) { target.Release(); continue; }
                 if (frame[0]==Heartbeat) continue;
                 if (!DesktopInput.TryRead(frame,out var input)) break;
-                target.Apply(input);
+                if (!target.ApplyDesktop(input)) break;
             }
         }
         finally { target.Release(); }
@@ -186,25 +277,35 @@ internal sealed class StreamInputHelper
 
     // A click on the ordinary sharing HUD (including a remote click) cannot
     // authorize input. Require confirmation in this elevated process as well.
-    internal static async Task<bool> ConfirmAsync(Stream pipe,CancellationToken token)
+    internal static async Task<(AdminChoice Choice,string? Key)> ConfirmAsync(Stream pipe,DesktopTrustedDevices trusted,CancellationToken token)
     {
-        byte[] length=new byte[1];
+        byte[] length=new byte[2];
         await pipe.ReadExactlyAsync(length,token);
+        if (length[1] is not (0 or TrustedInputProtocol.KeySize)) throw new IOException();
         byte[] name=new byte[length[0]];
         await pipe.ReadExactlyAsync(name,token);
+        var offer=new AdminOffer(Encoding.UTF8.GetString(name));
+        if (length[1]!=0)
+        {
+            var raw=new byte[length[1]];
+            await pipe.ReadExactlyAsync(raw,token);
+            var key=Convert.ToBase64String(raw);
+            using var verifier=TrustedInputProtocol.OpenVerifier(key);
+            var grant=trusted.FindStream(key);
+            offer=new(grant?.Name ?? offer.Name,key,grant is not null);
+        }
         using var pending=CancellationTokenSource.CreateLinkedTokenSource(token);
         var closed=pipe.ReadAsync(new byte[1],pending.Token).AsTask();
-        var dialog=PopupWindow.AdminConfirmation("允许控制管理员应用？",
-            $"「{Encoding.UTF8.GetString(name)}」将能在本次远程桌面中操作主屏幕上的管理员应用，包括修改系统设置。只授权你信任的人。\n\n请用这台电脑的鼠标确认。锁屏、断开或结束共享后自动撤销，也可从共享条的「⋯」随时停止。","仅本次允许");
+        var dialog=offer.CreateDialog();
         _=closed.ContinueWith(_=>
         {
             if (dialog.IsVisible) dialog.Close();
         },TaskScheduler.FromCurrentSynchronizationContext());
-        bool accepted=dialog.ShowDialog()==true;
-        if (closed.IsCompleted) return false;
+        dialog.ShowDialog();
+        if (closed.IsCompleted) return default;
         pending.Cancel();
-        try { await closed; return false; }
-        catch (OperationCanceledException) when (!token.IsCancellationRequested) { return accepted; }
+        try { await closed; return default; }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested) { return (offer.Choice(dialog),offer.Key); }
     }
 
     [DllImport("user32.dll")]

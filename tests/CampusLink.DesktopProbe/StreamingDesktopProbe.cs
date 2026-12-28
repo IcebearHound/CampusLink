@@ -375,24 +375,24 @@ internal static class StreamingDesktopProbe
             Status(AdminInputStatus.Waiting);
             DesktopProtocol.Send(wire,DesktopMessage.StreamInputBlocked,recovering,[1]);
             await Barrier();
-            Check(Notice("仅本次允许") && !Notice("Windows 已限制") && !Notice("管理员控制已开启") &&
+            Check(Notice("等待被控电脑确认") && !Notice("Windows 已限制") && !Notice("管理员控制已开启") &&
                 desktopViewer.InputHitTest(new Point(desktopViewer.ActualWidth/2,desktopViewer.ActualHeight/2)) is not Border { Focusable:true },
                 "Waiting for physical confirmation must not capture input or be hidden by the elevated window warning.");
             if (preview is not null) SavePreview(desktopViewer,Path.ChangeExtension(preview,"admin-waiting.png"));
             DesktopProtocol.Send(wire,DesktopMessage.DesktopPaused,recovering,[1]);
             await Barrier();
-            Check(!Notice("仅本次允许") && Notice(DesktopViewer.SecureDesktopText),"A prompt obscured the secure-desktop notice.");
+            Check(!Notice("等待被控电脑确认") && Notice(DesktopViewer.SecureDesktopText),"A prompt obscured the secure-desktop notice.");
             DesktopProtocol.Send(wire,DesktopMessage.DesktopPaused,recovering,[0]);
             await Barrier();
-            Check(Notice("仅本次允许"),"Confirmation guidance disappeared on return from UAC.");
+            Check(Notice("等待被控电脑确认"),"Confirmation guidance disappeared on return from UAC.");
             Status(AdminInputStatus.TimedOut);
             await Barrier();
-            Check(Notice("授权超时") && !Notice("仅本次允许"),"Authorization timeout still looked pending.");
+            Check(Notice("授权超时") && !Notice("等待被控电脑确认"),"Authorization timeout still looked pending.");
             Status(AdminInputStatus.Waiting);
             var grant=Guid.NewGuid();
             DesktopProtocol.Send(wire,DesktopMessage.StreamAdminInput,recovering,[..grant.ToByteArray(),..new StreamSourceSize(1920,1080).Encode()]);
             await Barrier();
-            Check(Notice("管理员控制已开启") && !Notice("仅本次允许") && !Notice("授权超时"),
+            Check(Notice("管理员控制已开启") && !Notice("等待被控电脑确认") && !Notice("授权超时"),
                 "The authenticated stream grant did not activate the input surface.");
             DesktopProtocol.Send(wire,DesktopMessage.StreamAdminInput,recovering);
             await Read(DesktopMessage.StreamAdminInput,recovering);
@@ -400,6 +400,14 @@ internal static class StreamingDesktopProbe
                 release.Kind==DesktopInputKind.ReleaseAll,"Revoking the grant did not release held input on the right session.");
             Check(Notice("Windows 已限制"),"Revocation must restore any outstanding input warning.");
             DesktopProtocol.Send(wire,DesktopMessage.StreamInputBlocked,recovering,[0]);
+            Status(AdminInputStatus.Interrupted);
+            await Barrier();
+            Check(Notice("管理员键鼠已中断"),"A dead input pipe must not look like an active grant.");
+            Status(AdminInputStatus.Saving);
+            await Barrier();
+            Check(Notice("正在为这台设备") && !Notice("管理员控制已开启") &&
+                desktopViewer.InputHitTest(new Point(desktopViewer.ActualWidth/2,desktopViewer.ActualHeight/2)) is not Border { Focusable:true },
+                "Pending enrollment captured input before receiving a signed grant.");
             var automatic=Guid.NewGuid();
             DesktopProtocol.Send(wire,DesktopMessage.StreamAdminInput,recovering,[..automatic.ToByteArray(),..new StreamSourceSize(1920,1080).Encode(),2]);
             await Read(DesktopMessage.StreamAdminInput,recovering);
@@ -708,9 +716,39 @@ internal static class StreamingDesktopProbe
             !MoonlightViewer.MapInput(source,new(800,600),new(20,20),false,out _,out _) &&
             MoonlightViewer.MapInput(source,new(800,600),new(801,20),true,out x,out y) && x==65535 && y==0,
             "Administrator pointer mapping must ignore letterboxing and clamp captured drags.");
-        foreach (bool? decision in new bool?[]{null,false,true})
+        var root=Directory.CreateTempSubdirectory("campuslink-consent-");
+        try
         {
-            bool allow=decision==true;
+            var trusted=new DesktopTrustedDevices(root.FullName);
+            using var device=System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
+            string key=Convert.ToBase64String(device.ExportSubjectPublicKeyInfo());
+            await Exercise(null,new("设备"));
+            await Exercise(AdminChoice.Cancel,new("设备"));
+            await Exercise(AdminChoice.Once,new("设备"));
+            var fresh=new AdminOffer("设备",key);
+            await Exercise(AdminChoice.Always,fresh,installFails:true);
+            var added=fresh.AddTrust(trusted)!;
+            Check(new DesktopTrustedDevices(root.FullName).FindStream(key)?.Clipboard==false,
+                "A new Always grant must not silently enable clipboard sync.");
+            AdminOffer.RollbackTrust(trusted,added);
+            Check(new DesktopTrustedDevices(root.FullName).FindStream(key) is null,"Failed installation retained new trust.");
+            await Exercise(AdminChoice.Always,fresh);
+            trusted.TrustStream(new(key,"设备",true));
+            var known=new AdminOffer("不同的广播名",key,true);
+            await Exercise(AdminChoice.Cancel,known);
+            await Exercise(AdminChoice.Once,known);
+            await Exercise(AdminChoice.Always,known);
+            Check(known.AddTrust(trusted) is null && trusted.FindStream(key)?.Clipboard==true,
+                "Enrolling an existing desktop changed its clipboard choice.");
+            trusted.RevokeStream(key);
+            try { known.AddTrust(trusted); throw new InvalidOperationException("A stale dialog restored revoked trust."); }
+            catch (IOException) { }
+        }
+        finally { root.Delete(true); }
+        Console.WriteLine("PASS administrator consent, trusted default, ordered input under load and revocation");
+
+        async Task Exercise(AdminChoice? decision,AdminOffer offer,bool installFails=false)
+        {
             Guid channel=Guid.NewGuid();
             using var server=StreamInputHelper.CreatePipe(channel);
             using var client=StreamInputHelper.Client(channel);
@@ -719,8 +757,17 @@ internal static class StreamingDesktopProbe
                 "The input helper must verify pipe ownership and the expected server PID.");
             using var life=CancellationTokenSource.CreateLinkedTokenSource(token);
             var helper=new StreamInputHelper();
-            bool started=false;
-            var exchange=helper.ExchangeAsync(server,"设备",()=>started=true,token,life.Token);
+            bool started=false,confirmTrust=false;
+            void Ready()
+            {
+                // Force a burst before the first pipe write. Neither an earlier
+                // movement nor a full queue may swallow the final button-up.
+                for (ushort i=0;i<1000;i++) helper.Post(new(DesktopInputKind.Move,i,i));
+                helper.Post(new(DesktopInputKind.MouseDown,1000,1000,1));
+                helper.Post(new(DesktopInputKind.MouseUp,1000,1000,1));
+                started=true;
+            }
+            var exchange=helper.ExchangeAsync(server,offer,Ready,token,life.Token,()=>confirmTrust=true);
             // Exercise the actual dialog in this unprivileged fixture only. No UAC,
             // external process or SendInput call is involved.
             async Task Choose()
@@ -744,32 +791,70 @@ internal static class StreamingDesktopProbe
                         while (dialog.IsVisible) await Task.Delay(10,token);
                         return;
                     }
-                    if (preview is not null && allow) SavePreview(dialog,Path.ChangeExtension(preview,"admin-confirm.png"));
-                    var button=Elements<Button>(dialog).Single(b=>Equals(b.Content,allow ? "仅本次允许" : "取消"));
-                    Check(button.IsDefault!=allow,"The elevated grant must never be the default.");
+                    var actions=Elements<Button>(dialog).Where(b=>b.Content is string).ToArray();
+                    Check(actions.Any(b=>Equals(b.Content,"始终允许"))==(offer.Key is not null) &&
+                        Equals(actions.Single(b=>b.IsDefault).Content,offer.Trusted ? "始终允许" : "取消"),
+                        "Only a verified, already trusted desktop should default to Always.");
+                    if (preview is not null && decision is AdminChoice.Once or AdminChoice.Always)
+                        SavePreview(dialog,Path.ChangeExtension(preview,offer.Key is null ? "admin-confirm.png" :
+                            offer.Trusted ? "admin-trusted.png" : "admin-untrusted.png"));
+                    string label=decision switch { AdminChoice.Once=>"仅本次允许",AdminChoice.Always=>"始终允许",_=>"取消" };
+                    var button=actions.Single(b=>Equals(b.Content,label));
                     button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 }
                 finally { if (dialog.IsVisible) dialog.Close(); }
             }
             var choose=Choose();
-            bool confirmed=await StreamInputHelper.ConfirmAsync(client,token);
+            var (choice,confirmedKey)=await StreamInputHelper.ConfirmAsync(client,new DesktopTrustedDevices(root.FullName),token);
             await choose;
-            Check(confirmed==allow,"The consent result was lost when switching from the prompt to the input pipe.");
+            Check(choice==(decision ?? AdminChoice.Cancel) && confirmedKey==offer.Key && !confirmTrust,
+                "The selected permission or device changed when switching from the prompt to the input pipe.");
             if (decision is null)
             {
                 try { await exchange; }
                 catch (Exception ex) when (ex is IOException or ObjectDisposedException or OperationCanceledException) { }
                 Check(!started && helper.Grant==Guid.Empty,"Closing the channel during confirmation granted input.");
-                continue;
+                return;
             }
-            await client.WriteAsync(new byte[]{confirmed ? (byte)1 : (byte)0},token);
-            if (!allow)
+            await client.WriteAsync(new byte[]{(byte)choice},token);
+            if (choice==AdminChoice.Always)
+            {
+                var ack=new byte[1];
+                await client.ReadExactlyAsync(ack,token);
+                Check(ack[0]==1 && confirmTrust && helper.Enrolling && !helper.Remembered && !started && helper.Grant==Guid.Empty,
+                    "The host must recheck the live session and await the installer's reply.");
+                if (installFails)
+                {
+                    await client.WriteAsync(new byte[]{0},token);
+                    try { await exchange; throw new InvalidOperationException("An unsuccessful installation was accepted."); }
+                    catch (IOException) { }
+                    Check(!helper.Remembered && !started && helper.Grant==Guid.Empty,"Failed enrollment granted input.");
+                    return;
+                }
+                await client.WriteAsync(ack,token);
+                await exchange;
+                Check(helper.Remembered && !started && helper.Grant==Guid.Empty,"Enrollment created an unsigned grant.");
+                return;
+            }
+            if (choice==AdminChoice.Cancel)
             {
                 await exchange;
-                Check(!started && helper.Grant==Guid.Empty,"Declining the prompt granted administrator input.");
-                continue;
+                Check(!started && !confirmTrust && helper.Grant==Guid.Empty,"Declining the prompt granted administrator input.");
+                return;
             }
             while (!started) await Task.Delay(10,token);
+            Check(helper.Active && !confirmTrust,"A burst of mouse movement stopped the helper or changed trust.");
+            byte[] frame=new byte[9];
+            DesktopInput received;
+            do
+            {
+                await client.ReadExactlyAsync(frame,token);
+                Check(DesktopInput.TryRead(frame,out received),"Invalid input frame.");
+            } while (received.Kind==DesktopInputKind.Move);
+            await client.ReadExactlyAsync(frame,token);
+            Check(received==new DesktopInput(DesktopInputKind.MouseDown,1000,1000,1) &&
+                DesktopInput.TryRead(frame,out var released) && released==new DesktopInput(DesktopInputKind.MouseUp,1000,1000,1),
+                "Button pair lost after fast mouse movements.");
             var input=new DesktopInput(DesktopInputKind.KeyDown,Detail:65);
             byte[] packet=[..helper.Grant.ToByteArray(),..input.Encode()];
             Check(RemoteDesktop.TryAdminInput(packet,helper.Grant,out var parsed) && parsed==input &&
@@ -784,11 +869,11 @@ internal static class StreamingDesktopProbe
             await client.ReadExactlyAsync(frames,token);
             Check(DesktopInput.TryRead(frames.AsSpan(0,9),out var key) && key==input &&
                 DesktopInput.TryRead(frames.AsSpan(9),out var up) && up.Kind==DesktopInputKind.ReleaseAll,"Pipe lost key order.");
-            life.Cancel();
+            if (offer.Trusted) client.Dispose(); // worker exit, no more events arriving
+            else life.Cancel();
             try { await exchange; } catch (OperationCanceledException) when (life.IsCancellationRequested) { }
             Check(!server.IsConnected,"Cancellation left the input pipe connected.");
         }
-        Console.WriteLine("PASS administrator input consent, channel binding, grant, ordered delivery and revocation");
     }
 
     private static void CheckPointerLock()
