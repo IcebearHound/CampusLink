@@ -241,6 +241,7 @@ internal sealed partial class MoonlightViewer : Window
     }
 
     internal bool StreamClosed => closed || !IsWindow(stream);
+    internal bool Minimized => IsIconic(stream);
     internal bool CanChangeRate => !closed && focused && !hud.Menu.IsOpen && !hud.Dragging &&
         (IsActive || GetForegroundWindow()==stream);
     internal bool AllowDownshift => downshift.IsChecked;
@@ -425,7 +426,20 @@ internal sealed partial class MoonlightViewer : Window
         public NativeRect Restore;
     }
     internal readonly record struct ViewState(WindowPlacement Placement,bool Fullscreen,bool Minimized,DesktopHud.ViewState Hud,
-        bool AllowUpshift,bool AllowDownshift,bool AutoMouse);
+        bool AllowUpshift,bool AllowDownshift,bool AutoMouse)
+    {
+        internal ViewState Restored()
+        {
+            var saved=Placement;
+            // Restore the pre-minimize state, not the taskbar placeholder's placement.
+            if (Minimized && !Fullscreen)
+            {
+                saved.ShowCommand=(saved.Flags&2)!=0 ? 3 : 1; // WPF_RESTORETOMAXIMIZED
+                saved.Flags=0;
+            }
+            return this with {Placement=saved,Minimized=false};
+        }
+    }
 
     private delegate bool WindowEnumerator(nint hwnd,nint data);
     [DllImport("user32.dll")] private static extern bool EnumWindows(WindowEnumerator callback,nint data);

@@ -25,10 +25,10 @@ internal sealed partial class RemoteDesktop
         s.RefreshInputMenu=()=>
         {
             bool active=s.InputHelper?.Active==true;
-            action.IsEnabled=s.InputHelper is not null || s.AdminInputAvailable;
+            action.IsEnabled=s.InputHelper is not null || s.AdminInputAvailable && !s.MediaPaused;
             action.Header=active ? "停止控制管理员应用" : s.InputHelper is not null ? "取消管理员授权" :
                 s.AdminInputAvailable ? "允许控制管理员应用…" : "管理员控制（需新版控制端和桌面鼠标）";
-            info.Text=active ? "管理员 · "+s.Peer.Name : s.InputHelper is null ? s.Peer.Name :
+            info.Text=s.MediaPaused ? "画面已暂停" : active ? "管理员 · "+s.Peer.Name : s.InputHelper is null ? s.Peer.Name :
                 s.InputHelper.Automatic ? "连接键鼠助手" : s.InputHelper.Enrolling ? "保存设备授权" : "待本机确认";
             CampusLink.UI.Glyph.SetIcon(icon,active ? "keyboard" : "monitor");
         };
@@ -49,6 +49,7 @@ internal sealed partial class RemoteDesktop
 
     private static void ClearInputSigner(Session s)
     {
+        s.RestoreAdminInput=null;
         s.SignInput=null;
         s.InputSigner?.Dispose();
         s.InputSigner=null;
@@ -129,7 +130,7 @@ internal sealed partial class RemoteDesktop
     private async Task ToggleAdminInputAsync(Session s,bool automatic=false)
     {
         if (s.InputHelper is { } running) { s.AutoInputStopped=true; running.Stop(); return; }
-        if (s!=session || !s.AdminInputAvailable || s.Phase!=Phase.Hosting || s.AwaitingPin ||
+        if (s!=session || !s.AdminInputAvailable || s.Phase!=Phase.Hosting || s.AwaitingPin || s.MediaPaused ||
             s.StreamHost is not { Running:true } host || s.SharedArea is not { } area ||
             !DesktopInputTarget.IsInteractiveDesktop() || !DesktopInputTarget.CanControl) return;
         if (s.InputVideoInactive)
@@ -253,19 +254,28 @@ internal sealed partial class RemoteDesktop
             }
             else if (s.AdminInputAvailable && s.InputHelper is { } helper && PeerSilence(s)<=SilenceTime)
             {
-                if (helper.Automatic) helper.PostSigned(body);
-                else if (!s.DesktopPaused && TryAdminInput(body,helper.Grant,out var input)) helper.Post(input);
+                if (helper.Automatic)
+                {
+                    // During a media pause only signed idle pulses and releases
+                    // may reach the verifier. Never replay buffered clicks.
+                    if (!s.MediaPaused || body.Length==TrustedInputProtocol.PacketSize &&
+                        body[24] is 255 or (byte)DesktopInputKind.ReleaseAll) helper.PostSigned(body);
+                }
+                else if (!s.DesktopPaused && TryAdminInput(body,helper.Grant,out var input) &&
+                    (!s.MediaPaused || input.Kind==DesktopInputKind.ReleaseAll)) helper.Post(input);
             }
             return;
         }
-        if (s.Phase!=Phase.Viewing || s.StreamViewer is not { StreamClosed:false } viewer) return;
+        if (s.Phase!=Phase.Viewing) return;
         if (body.IsEmpty)
         {
-            viewer.SetAdminInput(null,null);
-            if (!s.PreferNormalInput) viewer.ShowInputChoice(null,false);
+            s.StreamViewer?.SetAdminInput(null,null);
+            if (!s.PreferNormalInput) s.StreamViewer?.ShowInputChoice(null,false);
             ClearInputSigner(s);
+            return;
         }
-        else if (body is [>= (byte)AdminInputStatus.Waiting and <= (byte)AdminInputStatus.DisplayMismatch] &&
+        if (s.StreamViewer is not { StreamClosed:false } viewer) return;
+        if (body is [>= (byte)AdminInputStatus.Waiting and <= (byte)AdminInputStatus.DisplayMismatch] &&
             !viewer.GameMouse && !s.PreferNormalInput)
             viewer.ShowAdminStatus((AdminInputStatus)body[0]);
         else if ((body.Length==20 || body.Length==21 && body[20]==2) &&
@@ -282,13 +292,19 @@ internal sealed partial class RemoteDesktop
                 try { s.InputSigner=Trusted.OpenSigningKey(); }
                 catch (Exception ex) when (StreamFailure(ex)) { AdvertiseInput(s,false); return; }
                 s.SignInput=Forward;
-                ShowInputChoice(s,viewer);
             }
-            viewer.SetAdminInput(size,input=>Forward(input),automatic:body.Length==21);
+            s.RestoreAdminInput=Attach;
+            Attach(viewer);
             s.SignInput?.Invoke(null);
+            void Attach(MoonlightViewer next)
+            {
+                if (s.InputSigner is not null) ShowInputChoice(s,next);
+                next.SetAdminInput(size,input=> { if (s.StreamViewer==next) Forward(input); },automatic:s.InputSigner is not null);
+            }
             void Forward(DesktopInput? input)
             {
-                if (session!=s || s.StreamViewer!=viewer || s.DesktopPaused && input.HasValue) return;
+                if (session!=s || input.HasValue && (s.DesktopPaused || s.MediaPaused ||
+                    s.PauseAck is not null && input.Value.Kind!=DesktopInputKind.ReleaseAll)) return;
                 if (s.Peer.Wire.BufferedBytes>96*1024)
                 {
                     if (input.HasValue && input.Value.Kind!=DesktopInputKind.Move) End(s,"网络积压过多，已停止键鼠协助。");

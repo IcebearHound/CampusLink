@@ -61,6 +61,10 @@ internal sealed partial class RemoteDesktop : IDisposable
         public StreamRecovery? Recovery;
         public StreamProfiles FirewallIssue;
         public MoonlightViewer? StreamViewer;
+        public bool SupportsStreamPause, MediaPaused;
+        public TaskCompletionSource? PauseAck;
+        public long? MediaResumed;
+        public Action<MoonlightViewer>? RestoreAdminInput;
         public Task<bool>? StreamPairConfirmation;
         public string? StreamVideo;
         public StreamSourceSize? StreamSource;
@@ -262,11 +266,8 @@ internal sealed partial class RemoteDesktop : IDisposable
             enabled=>SetClipboard(s,enabled),
             openApps:peer.Wire.SupportsRemoteAppWindows ? ()=>OpenAppPicker(s) : null,shortcut:peer.Shortcut,openTransfer:TransferAction(s));
         s.Window=s.Viewer=viewer;
-        viewer.DisplayPowerChanged+=awake=>
-        {
-            if (session==s && s.Phase==Phase.Viewing)
-                Send(s,DesktopMessage.ViewerDisplay,[(byte)(awake ? 1 : 0)]);
-        };
+        viewer.DisplayPowerChanged+=_=>UpdateViewerDisplay(s);
+        viewer.StateChanged+=(_,_)=>UpdateViewerDisplay(s);
         viewer.Activated+=(_,_)=>WorkspaceOwner?.SetRemoteViewFocus(true);
         viewer.Deactivated+=(_,_)=>WorkspaceOwner?.SetRemoteViewFocus(false);
         viewer.Closed+=(_,_)=>WorkspaceOwner?.SetRemoteViewFocus(false);
@@ -691,7 +692,7 @@ internal sealed partial class RemoteDesktop : IDisposable
             s.Clipboard=s.Peer.Clipboard is not null;
             if (s.Clipboard) SetClipboardSession(s,true);
             s.Viewer?.Accepted(s.Control,s.Peer.Wire.SupportsTextInput);
-            if (s.Viewer?.DisplayAwake==false) Send(s,DesktopMessage.ViewerDisplay,[0]);
+            UpdateViewerDisplay(s);
         }
         else if (kind==DesktopMessage.ViewerDisplay && s.Phase==Phase.Hosting && body.Length==1 && body.Span[0]<=1)
         {

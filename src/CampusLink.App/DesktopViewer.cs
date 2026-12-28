@@ -62,7 +62,8 @@ internal sealed class DesktopViewer : Window
     };
     private bool inputPaused;
     internal bool PreviewStale=>Previewing && lastFrame!=0 && Stopwatch.GetElapsedTime(lastFrame)>StreamPreview.MaxAge;
-    internal bool CanForwardInput=>control && DisplayAwake==true && !inputPaused && !hostPaused && !PreviewStale;
+    internal bool CanForwardInput=>control && DisplayAwake==true && WindowState!=WindowState.Minimized &&
+        !inputPaused && !hostPaused && !PreviewStale;
     private DesktopInput? move;
     private WriteableBitmap? bitmap;
     private bool control, canSendText, fullscreen, remotePointerVisible;

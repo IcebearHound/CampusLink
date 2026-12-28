@@ -255,6 +255,15 @@ internal static class StreamingDesktopProbe
             Check(hostSession.GetType().GetField("AdminInputAvailable")!.GetValue(hostSession) is true &&
                 hostSession.GetType().GetField("InputHelper")!.GetValue(hostSession) is null,
                 "A viewer capability or spoofed grant must never start an elevated helper.");
+            DesktopProtocol.Send(wire,DesktopMessage.ViewerDisplay,hosting,[0]);
+            await Read(DesktopMessage.ViewerDisplay,hosting);
+            var pausedField=hostSession.GetType().GetField("MediaPaused")!;
+            Check(inbox.Current.AsSpan(DesktopProtocol.HeaderSize) is [0] && pausedField.GetValue(hostSession) is true,
+                "Host must acknowledge an intentional pause before SDL closes.");
+            DesktopProtocol.Send(wire,DesktopMessage.ViewerDisplay,hosting,[1]);
+            DesktopProtocol.Send(wire,DesktopMessage.Probe,hosting,new byte[8]);
+            await Read(DesktopMessage.ProbeReply,hosting);
+            Check(pausedField.GetValue(hostSession) is false,"Host did not resume stream monitoring.");
             clock.Advance(10);
             await Read(DesktopMessage.Pulse,hosting);
             DesktopProtocol.Send(wire,DesktopMessage.End,hosting);
@@ -349,9 +358,10 @@ internal static class StreamingDesktopProbe
                 using var process=Process.GetProcessById(pid);
                 return process.MainWindowHandle;
             }
-            var loop=(Task)typeof(RemoteDesktop).GetMethod("RunManagedStream",flags)!.Invoke(remote,
+            Task RunMedia()=>(Task)typeof(RemoteDesktop).GetMethod("RunManagedStream",flags)!.Invoke(remote,
                 [active,"Moonlight.exe","192.168.4.6:47989",life.Token,
                  (Func<ProcessStartInfo,ManagedDesktopProcess>)Launch,(Func<int,nint>)Find])!;
+            var loop=RunMedia();
             async Task<MoonlightViewer> NextViewer(MoonlightViewer? previous)
             {
                 while (!loop.IsCompleted)
@@ -575,6 +585,50 @@ internal static class StreamingDesktopProbe
             Check(commands.Count==4 && !remote.SessionActive && clipboardTransitions.SequenceEqual(new[]{true,false}),
                 "An intentional native close must stop once, without reconnecting.");
             Console.WriteLine("PASS relative mouse, native toggle, video loss and crash, same-session reconnect, paused/active clipboard and caption close during video loss");
+
+            recovering=await StartStream("Requesting");
+            active=typeof(RemoteDesktop).GetField("session",flags)!.GetValue(remote)!;
+            life=(CancellationTokenSource)sessionType.GetField("Life")!.GetValue(active)!;
+            DesktopProtocol.Send(wire,DesktopMessage.RequestReceived,recovering,[1]);
+            DesktopProtocol.Send(wire,DesktopMessage.Features,recovering,[RemoteDesktop.StreamPauseFeature]);
+            while (sessionType.GetField("FeaturesReceived")!.GetValue(active) is not true) await Task.Delay(10,token);
+            var phase=sessionType.GetField("Phase")!;
+            phase.SetValue(active,Enum.Parse(phase.FieldType,"Viewing"));
+            loop=RunMedia();
+            var beforePause=await NextViewer(null);
+            await Read(DesktopMessage.StreamAdminInput,recovering);
+            await Read(DesktopMessage.StreamAdminInput,recovering);
+            DesktopProtocol.Send(wire,DesktopMessage.StreamAdminInput,recovering,
+                [..Guid.NewGuid().ToByteArray(),..new StreamSourceSize(1920,1080).Encode(),2]);
+            await Read(DesktopMessage.StreamAdminInput,recovering);
+            var signer=sessionType.GetField("InputSigner")!.GetValue(active);
+            Check(signer is not null,"No test grant before minimize.");
+            var pausedProcess=(ManagedDesktopProcess)sessionType.GetField("StreamProcess")!.GetValue(active)!;
+            using var observed=Process.GetProcessById(pausedProcess.Process.Id);
+            Check(PostMessage(Find(observed.Id),0x0112,0xf020,0),"Minimize native viewer");
+            await Read(DesktopMessage.ViewerDisplay,recovering);
+            Check(inbox.Current.AsSpan(DesktopProtocol.HeaderSize) is [0] && !observed.HasExited,
+                "Media stopped without waiting for the host.");
+            DesktopProtocol.Send(wire,DesktopMessage.ViewerDisplay,recovering,[0]);
+            await observed.WaitForExitAsync(token);
+            await Read(DesktopMessage.Pulse,recovering);
+            Check(remote.Viewer is { WindowState:WindowState.Minimized } && remote.SessionActive && commands.Count==5,
+                "The paused taskbar window, session or control heartbeat was lost.");
+            var pausedRecovery=(StreamRecovery)sessionType.GetField("Recovery")!.GetValue(active)!;
+            DesktopProtocol.Send(wire,DesktopMessage.StreamInactive,recovering);
+            await Barrier();
+            remote.Viewer!.WindowState=WindowState.Normal;
+            var restored=await NextViewer(beforePause);
+            await Read(DesktopMessage.ViewerDisplay,recovering);
+            Check(inbox.Current.AsSpan(DesktopProtocol.HeaderSize) is [1] && !restored.Minimized && remote.Viewer is null &&
+                commands.Count==6 && commands[4].SequenceEqual(commands[5]) && pausedRecovery.Attempts==0 &&
+                sessionType.GetField("InputSigner")!.GetValue(active)==signer &&
+                Elements<TextBlock>(restored).Any(t=>t.IsVisible && t.Text.Contains("管理员控制已开启")),
+                "Restore must keep the grant and video settings without a recovery attempt.");
+            DesktopProtocol.Send(wire,DesktopMessage.End,recovering);
+            try { await loop; } catch (OperationCanceledException) when (!remote.SessionActive) { }
+            Check(!remote.SessionActive,"Peer stop after restore left a live session.");
+            Console.WriteLine("PASS native minimize stopped media, retained heartbeat and signed grant, direct restore without retry");
 
             // Failed first launch, not a mid-stream loss. A missing profile should
             // produce actionable guidance on the viewer, not an administrator action.

@@ -77,6 +77,22 @@ internal static partial class Program
                 }
                 void SendText()=>send.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
 
+                viewer.WindowState=WindowState.Minimized;
+                await Read(DesktopMessage.ViewerDisplay,id);
+                ApplyPower(expected:0);
+                await Task.Delay(120,ct);
+                int minimizedCount=Volatile.Read(ref captures);
+                await Task.Delay(180,ct);
+                if (viewer.CanForwardInput || minimizedCount!=Volatile.Read(ref captures))
+                    throw new IOException("Minimizing left capture or input active.");
+                viewer.WindowState=WindowState.Normal;
+                await Read(DesktopMessage.ViewerDisplay,id);
+                ApplyPower(expected:1);
+                await AcknowledgeFrame();
+                if (remote.Viewer!=viewer || !viewer.CanForwardInput || resume.IsVisible)
+                    throw new IOException("Restoring a minimized viewer lost the session or required reapproval.");
+                Console.WriteLine("PASS minimized backup desktop stopped capture and restored the same authorized session");
+
                 DesktopProtocol.Send(host,DesktopMessage.DesktopPaused,id,[1]);
                 while (viewer.CanForwardInput) await Task.Delay(15,ct);
                 if (!Elements<TextBlock>(viewer).Any(text=>text.IsVisible && text.Text==DesktopViewer.SecureDesktopText))
