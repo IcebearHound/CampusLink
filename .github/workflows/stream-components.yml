@@ -1,11 +1,15 @@
 name: Build managed video components
 on:
   workflow_dispatch:
+    inputs:
+      component:
+        type: choice
+        options: [both, sunshine, moonlight]
+        default: both
   push:
     branches: [main]
     paths:
       - 'streaming/*.patch'
-      - '.github/workflows/stream-components.yml'
 
 permissions:
   contents: read
@@ -14,10 +18,13 @@ permissions:
 # step pins reviewed binaries, not a mutable latest build or a CI cache.
 jobs:
   sunshine:
+    if: inputs.component != 'moonlight'
     runs-on: windows-latest
     timeout-minutes: 75
     env:
-      TOOLCHAIN: clang
+      # GCC now splits its version-locked runtimes across additional packages.
+      # Use one coherent MSYS2 repository snapshot rather than mixing versions.
+      TOOLCHAIN_UNPINNED: '1'
       CCACHE_DIR: ${{ github.workspace }}\.ccache
       CCACHE_MAXSIZE: 2G
       CCACHE_SLOPPINESS: pch_defines,time_macros
@@ -47,7 +54,7 @@ jobs:
         with:
           msystem: ucrt64
           update: true
-      - name: Install pinned UCRT64 packages
+      - name: Install UCRT64 toolchain
         shell: msys2 {0}
         run: |
           set -euo pipefail
@@ -56,6 +63,7 @@ jobs:
           bash scripts/ci/msys2-pacman.sh install git diffutils curl $P-ccache $P-cmake $P-ninja $P-gcc $P-binutils $P-crt $P-headers $P-winpthreads \
             $P-libwinpthread $P-pkgconf $P-make $P-python $P-cppwinrt $P-curl-winssl $P-MinHook $P-miniupnpc $P-nlohmann-json \
             $P-libvpl $P-openssl $P-opus $P-clang $P-lld
+          clang++ --version
       - uses: actions/cache@v5
         with:
           path: .ccache
@@ -86,6 +94,7 @@ jobs:
           if-no-files-found: error
 
   moonlight:
+    if: inputs.component != 'sunshine'
     runs-on: windows-2022
     timeout-minutes: 45
     env:
