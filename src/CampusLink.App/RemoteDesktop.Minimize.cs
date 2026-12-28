@@ -53,7 +53,7 @@ internal sealed partial class RemoteDesktop
     {
         if (session!=s || s.StreamViewer!=viewer || viewer.StreamClosed ||
             s.StreamProcess is not { } process) return;
-        // Moonlight signals readiness only after decoding its first keyframe.
+        // Moonlight signals readiness only after receiving its first keyframe.
         // Its normal startup timeout must still work if minimized during launch.
         bool pause=minimized && process.VideoGate.Ready;
         if (s.MediaPaused==pause) return;

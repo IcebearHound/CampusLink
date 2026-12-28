@@ -14,6 +14,8 @@ internal static class VideoPauseProbe
 {
     [DllImport("user32.dll")]
     private static extern bool PostMessage(nint hwnd,uint message,nint wParam,nint lParam);
+    [DllImport("user32.dll")]
+    private static extern bool IsIconic(nint hwnd);
 
     internal static async Task RunAsync(CancellationToken token)
     {
@@ -32,10 +34,14 @@ internal static class VideoPauseProbe
             Console.WriteLine("Loopback host running; pairing");
             string pin=RandomNumberGenerator.GetInt32(1000,10000).ToString(System.Globalization.CultureInfo.InvariantCulture);
             var pair=MoonlightStream.Command(client,address,true,MoonlightQuality.Adaptive,false);
+            // The Qt pairing CLI logs its handshake when it inherits a console.
+            pair.RedirectStandardOutput=pair.RedirectStandardError=true;
             pair.ArgumentList.Add("--pin");
             pair.ArgumentList.Add(pin);
             using (var pairing=ManagedDesktopProcess.Start(pair))
             {
+                pairing.Process.BeginOutputReadLine();
+                pairing.Process.BeginErrorReadLine();
                 if (!await host.ConfirmPinAsync(pin,"Loopback",token)) throw new IOException("No successful pairing.");
                 while (await host.ClientCountAsync(token)==0) await Task.Delay(100,token);
                 while (!pairing.Process.HasExited)
@@ -51,11 +57,13 @@ internal static class VideoPauseProbe
                 }
                 if (pairing.Process.ExitCode!=0) throw new IOException("Pairing failed.");
             }
-            Console.WriteLine("Paired; waiting for decoded keyframe");
+            Console.WriteLine("Paired; waiting for the first complete keyframe");
             var command=MoonlightStream.ManagedCommand(client,address,new(new(1280,720),30),30,4000,false);
+            command.RedirectStandardOutput=true;
             foreach (var arg in new[] { "--video-decoder","software","--video-codec","H.264" })
                 command.ArgumentList.Add(arg);
             using var viewer=ManagedDesktopProcess.Start(command);
+            viewer.Process.BeginOutputReadLine();
             viewer.Process.ErrorDataReceived+=(_,e)=>
             {
                 if (e.Data is not { } line) return;
@@ -79,26 +87,33 @@ internal static class VideoPauseProbe
             await Task.Delay(1000,token);
             var initial=await Snapshot();
             if (initial.Frames<=0) throw new IOException("Missing video telemetry.");
+            nint window=MoonlightViewer.FindStreamWindow(viewer.Process.Id);
+            if (window==0 || !PostMessage(window,0x0112,0xf020,0)) throw new IOException("Cannot minimize SDL.");
+            while (!IsIconic(window)) await Task.Delay(25,token);
             viewer.VideoGate.SetPaused(true);
             host.VideoGate.SetPaused(true);
             await Task.Delay(500,token); // Drain outstanding encoder submissions.
             var paused=await Snapshot();
             Console.WriteLine($"Paused at frame {paused.Frames}; crossing the 10 second UDP timeout");
             await Task.Delay(12000,token);
-            if (initial.Id!=paused.Id || paused!=await Snapshot() || viewer.Process.HasExited || !viewer.VideoGate.Ready)
+            if (initial.Id!=paused.Id || paused!=await Snapshot() || viewer.Process.HasExited || !viewer.VideoGate.Ready || !IsIconic(window))
                 throw new IOException("The video kept running or the native session ended.");
+            // common-c signals this event for every complete IDR. Re-arm it in
+            // the probe to distinguish a fresh picture from the first one.
+            using var idr=EventWaitHandle.OpenExisting(command.Environment[StreamVideoGate.Variable]+".ready");
+            idr.Reset();
             var elapsed=Stopwatch.StartNew();
+            if (!PostMessage(window,0x0112,0xf120,0)) throw new IOException("Cannot restore SDL.");
+            while (IsIconic(window)) await Task.Delay(10,token);
             viewer.VideoGate.SetPaused(false);
             host.VideoGate.SetPaused(false);
+            while (!viewer.VideoGate.Ready && elapsed.ElapsedMilliseconds<2000) await Task.Delay(10,token);
+            elapsed.Stop();
             var resumed=await Snapshot();
-            while (resumed==paused && elapsed.ElapsedMilliseconds<2000)
-            {
-                await Task.Delay(20,token);
-                resumed=await Snapshot();
-            }
-            if (resumed.Id!=paused.Id || resumed.Frames<=paused.Frames || viewer.Process.HasExited || !viewer.VideoGate.Ready)
+            if (resumed.Id!=paused.Id || resumed.Frames<=paused.Frames || viewer.Process.HasExited || !viewer.VideoGate.Ready ||
+                window!=MoonlightViewer.FindStreamWindow(viewer.Process.Id))
                 throw new IOException("No video recovery in the original session.");
-            Console.WriteLine($"PASS same native session, no new frames for 12 s; next host frame observed after {elapsed.ElapsedMilliseconds} ms");
+            Console.WriteLine($"PASS same native session and window, no new frames for 12 s; viewer received IDR after {elapsed.ElapsedMilliseconds} ms");
         }
         catch
         {
