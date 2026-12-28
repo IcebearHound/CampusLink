@@ -114,7 +114,9 @@ export class Transfers {
       throw new Error("发送队列最多 5000 个文件。");
     for (const {blob, kind = "file", group} of items) {
       const cap = transferLimit(kind);
-      if (!cap || blob.size > cap || (kind !== "file" && !blob.size)) throw new Error("超出传输大小限制。");
+      if (!cap || !Number.isSafeInteger(blob.size) || blob.size < 0 || blob.size > cap || (kind !== "file" && !blob.size))
+        throw new Error("文件大小无效或剪贴板内容过大。");
+      if (group && (!Number.isSafeInteger(group.size) || group.size < blob.size)) throw new Error("文件夹大小无效。");
       if (needsConsent({size:blob.size,group}) && !link.controls)
         throw new Error("对方版本不支持大内容接收确认，请先更新。");
       if (largeClipboard(kind) && !link.clipboard?.active) throw new Error("请先绑定剪贴板。");
@@ -146,7 +148,7 @@ export class Transfers {
       if (needsConsent(row) && !link.controls) throw new Error("对方版本不支持大内容接收确认，请先更新。");
       if (!row.hash) {
         this.set(row,"hashing");
-        row.hash = await hashBlob(row.blob, () => this.current(link,row));
+        row.hash = await this.hash(row,row.blob,() => this.current(link,row));
       }
       this.current(link,row);
       this.set(row,"offered");
@@ -162,8 +164,11 @@ export class Transfers {
       this.set(row,"sending");
       while (offset < row.size) {
         const end = Math.min(row.size, offset + windowBytes);
+        const block = await row.blob.slice(offset,end).arrayBuffer();
+        if (block.byteLength !== end-offset) throw new Error("源文件读取不完整。");
+        const start = offset;
         while (offset < end) {
-          const data = await row.blob.slice(offset, Math.min(end,offset+packet)).arrayBuffer();
+          const data = block.slice(offset-start,offset-start+packet);
           this.current(link,row);
           this.send(link,data);
           offset += data.byteLength;
@@ -173,6 +178,7 @@ export class Transfers {
         row.count = end;
         this.update(row);
       }
+      row.checked = null;
       this.set(row,"checking");
       await this.exchange(link,row,"done",{type:"finish",id:row.id});
       this.set(row,"done");
@@ -206,9 +212,21 @@ export class Transfers {
     }
   }
 
+  hash(row,blob,check) {
+    let last = -Infinity;
+    return hashBlob(blob,n => {
+      check?.();
+      row.checked = n;
+      const now = performance.now();
+      if (now-last >= 100 || n === blob.size) { last = now; this.update(row); }
+    });
+  }
+
   async exchange(link,row,expected,message) {
     this.current(link,row);
-    const timeoutMs = expected === "ready" ? 120000 : expected === "done" ? 120000 : 25000;
+    // A multi-GiB file may take minutes to read back and publish on the peer.
+    const timeoutMs = expected === "ready" ? 120000 : expected === "done"
+      ? Math.min(2147483647,120000 + row.size / 1024) : 25000;
     let timeout;
     try {
       return await new Promise((resolve,reject) => {
@@ -312,7 +330,7 @@ export class Transfers {
         }
         if (approval.declined || approval.size !== group.size || approval.root !== root ||
             (approval.seen.has(m.id) ? !row || approval.seen.get(m.id) !== m.size :
-              approval.seen.size >= 5000 || approval.total + m.size > group.size)) {
+              approval.seen.size >= 5000 || m.size > group.size - approval.total)) {
           reject(); return;
         }
         if (!approval.seen.has(m.id)) { approval.seen.set(m.id,m.size); approval.total += m.size; }
@@ -372,7 +390,7 @@ export class Transfers {
         this.set(row,"checking");
         await row.store.seal();
         const blob = await row.store.blob();
-        if (blob.size !== row.size || await hashBlob(blob) !== row.hash) throw new Error("文件不完整或校验不符。");
+        if (blob.size !== row.size || await this.hash(row,blob) !== row.hash) throw new Error("文件不完整或校验不符。");
         if (row.kind === "file" && this.commitFile) {
           await this.commitFile(row,blob);
           await row.store.clear();
@@ -407,7 +425,7 @@ export class Transfers {
     try {
       if (!row.store) {
         const used = [...this.rows.values()].reduce((sum,r) => sum + (r.store?.memory ? r.size : 0), 0);
-        row.store = await this.store(row.id,row.size,Math.max(0,maxMemory-used));
+        row.store = await this.store(row.id,row.size,Math.max(0,maxMemory-used),row.kind);
       }
       await row.store.open(row.count);
       row.checkpoint = row.count;

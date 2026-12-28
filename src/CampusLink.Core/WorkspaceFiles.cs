@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.InteropServices;
 
 namespace CampusLink.Core;
 
@@ -65,7 +66,8 @@ public sealed class WorkspaceFiles(string root)
             if ((attributes & FileAttributes.ReparsePoint) != 0) throw new IOException("无法移除重解析点。");
             bool isFolder = (attributes & FileAttributes.Directory) != 0;
             if (expected is not null && (isFolder != (expected.Size is null) ||
-                !isFolder && new FileInfo(path).Length != expected.Size))
+                !isFolder && new FileInfo(path).Length != expected.Size ||
+                expected.Written is { } written && File.GetLastWriteTimeUtc(path)!=written))
                 throw new IOException("所选文件已变化，请刷新后重试。");
             var destination = ReceivePaths.Resolve(RemovedRoot, Path.GetFileName(path));
             Directory.CreateDirectory(RemovedRoot);
@@ -145,8 +147,13 @@ public sealed class WorkspaceFiles(string root)
             Path.IsPathRooted(relative) ? null : relative;
     }
 
-    public async Task<IReadOnlyList<Source>> ImportAsync(string[] paths, IProgress<(int Saved, int Total)>? progress = null)
+    public Task<IReadOnlyList<Source>> ImportAsync(string[] paths, IProgress<(int Saved, int Total)>? progress = null) =>
+        ImportAsync(paths,progress,null,CancellationToken.None);
+
+    internal async Task<IReadOnlyList<Source>> ImportAsync(string[] paths, IProgress<(int Saved, int Total)>? progress,
+        IProgress<(string File,long Count,long Size)>? copying,CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         var result = new List<Source>();
         var candidates = Source.Collect(paths);
         var clock = System.Diagnostics.Stopwatch.StartNew();
@@ -159,6 +166,7 @@ public sealed class WorkspaceFiles(string root)
         }
         foreach (var item in candidates)
         {
+            token.ThrowIfCancellationRequested();
             ReceivePaths.CheckChain(item.Local);
             if (Relative(item.Local) is { } existing)
             {
@@ -169,8 +177,30 @@ public sealed class WorkspaceFiles(string root)
             var stage = NewPart();
             try
             {
-                // File.Copy keeps Windows alternate streams, including downloaded-file metadata.
-                await Task.Run(() => File.Copy(item.Local, stage)).ConfigureAwait(false);
+                // Preserve alternate streams (including Windows download metadata).
+                await Task.Run(() =>
+                {
+                    if (!OperatingSystem.IsWindows() || copying is null) { File.Copy(item.Local,stage); return; }
+                    long last=-100;
+                    uint ReportCopy(long size,long count,long streamSize,long streamCount,uint stream,uint reason,
+                        nint source,nint target,nint data)
+                    {
+                        if (token.IsCancellationRequested) return 1; // PROGRESS_CANCEL
+                        if (Environment.TickCount64-last>=100 || count==size)
+                        {
+                            copying.Report((item.Relative,count,size));
+                            last=Environment.TickCount64;
+                        }
+                        return 0;
+                    }
+                    if (!CopyFileEx(item.Local,stage,ReportCopy,0,0,1))
+                    {
+                        int error=Marshal.GetLastWin32Error();
+                        token.ThrowIfCancellationRequested();
+                        throw new IOException(new System.ComponentModel.Win32Exception(error).Message);
+                    }
+                },token).ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
                 var path = Publish(stage, item.Relative);
                 result.Add(new(path, Relative(path)!));
                 Report();
@@ -179,6 +209,12 @@ public sealed class WorkspaceFiles(string root)
         }
         return result;
     }
+
+    private delegate uint CopyProgress(long total,long transferred,long streamSize,long streamTransferred,
+        uint streamNumber,uint reason,nint source,nint target,nint data);
+
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
+    private static extern bool CopyFileEx(string from,string to,CopyProgress progress,nint data,nint cancel,uint flags);
 
     // Called for Explorer notifications, including whole trees moved into the drive.
     public IReadOnlyList<Source> TakeChanges(IEnumerable<string> changed, List<string>? locked = null)
@@ -248,4 +284,7 @@ public sealed class WorkspaceFiles(string root)
     }
 }
 
-public sealed record WorkspaceEntry(string Name, string Relative, long? Size);
+public sealed record WorkspaceEntry(string Name, string Relative, long? Size)
+{
+    internal DateTime? Written { get; init; }
+}

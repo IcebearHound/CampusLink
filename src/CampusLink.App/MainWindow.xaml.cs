@@ -29,10 +29,13 @@ public partial class MainWindow : Window
     private readonly WorkspaceShellFolder workspaceFolder;
     private WorkspaceWatch? diskWatch;
     private bool importing, removingWorkspaceItems;
+    private CancellationTokenSource? importStop;
+    private void CancelAdding(object sender,RoutedEventArgs e) => importStop?.Cancel();
     private readonly WorkspaceBrowser localFiles;
     internal string GroupWorkspaceRoot => Path.Combine(state.DataDirectory,"group-workspaces");
     internal IReadOnlyList<SavedWorkbenchGroup> SavedGroups => state.Options.WorkbenchGroups;
     internal WorkspaceFiles WidgetWorkspace => browser.SelectedWorkspace;
+    internal TransferActivity Activity => browser.ActivityPanel;
     internal string? WidgetGroupName => browser.SelectedGroup is null ? null : browser.PeerName;
     internal void StoreGroups(List<SavedWorkbenchGroup> groups)
     {
@@ -88,8 +91,11 @@ public partial class MainWindow : Window
         InitializeGroupWorkspaceWatch();
         _ = Task.Run(() => SharedFiles.PruneAbandonedParts(DateTime.UtcNow.AddDays(-7)));
         BrowserActivity.Content = browser.ActivityPanel;
+        var liveTransfers=new TransferActivity.Strip();
+        WorkbenchGroups.Children.Insert(0,liveTransfers);
         browser.ActivityPanel.ActiveChanged+=(waiting,active,stopped)=>
         {
+            liveTransfers.ShowActive(Activity);
             ActivityTab.Content=waiting>0 ? $"传输活动 · {waiting} 项待确认" : active>0 ? $"传输活动 · {active} 项进行中" :
                 stopped>0 ? $"传输活动 · {stopped} 项需处理" : "传输活动";
             AutomationProperties.SetName(ActivityTab,ActivityTab.Content.ToString());
@@ -385,19 +391,34 @@ public partial class MainWindow : Window
     {
         if (ChangingWorkspace) { (notice ?? state.Say)("共享工作区正在处理文件，请稍候。"); return; }
         importing = true;
+        using var stop=importStop=new CancellationTokenSource();
         Report("clock","正在存入工作区","正在读取文件和文件夹…");
         var progress = new Progress<(int Saved, int Total)>(step =>
         {
-            if (!importing) return;
+            if (stop!=importStop) return;
             ImportDetail.Text = $"{step.Saved} / {step.Total} 项";
             ImportProgress.IsIndeterminate = step.Saved == 0;
             ImportProgress.Maximum = Math.Max(1,step.Total);
             ImportProgress.Value = step.Saved;
         });
+        var copying=new Progress<(string File,long Count,long Size)>(step=>
+        {
+            if (stop!=importStop || step.Size<=0) return;
+            ImportDetail.Text=$"{Path.GetFileName(step.File)}  ·  {FileSize.Format(step.Count)} / {FileSize.Format(step.Size)}";
+            ImportProgress.IsIndeterminate=false;
+            ImportProgress.Maximum=step.Size;
+            ImportProgress.Value=step.Count;
+        });
         IReadOnlyList<Source> items;
         try
         {
-            items = await Task.Run(() => files.ImportAsync(paths,progress));
+            items = await Task.Run(() => files.ImportAsync(paths,progress,copying,stop.Token));
+            stop.Token.ThrowIfCancellationRequested();
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested)
+        {
+            Report("folder","已取消添加","已存入工作区的文件会保留，未发送给其他设备。");
+            return;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
@@ -408,6 +429,7 @@ public partial class MainWindow : Window
         finally
         {
             importing = false;
+            importStop=null;
             UpdateWorkspaceViews();
         }
         if (items.Count == 0) { Report("folder","没有可添加的文件","空文件夹和符号链接会跳过。"); return; }
@@ -433,6 +455,7 @@ public partial class MainWindow : Window
         ImportProgress.Visibility = icon == "clock" ? Visibility.Visible : Visibility.Collapsed;
         ImportProgress.IsIndeterminate = icon == "clock";
         DismissImport.Visibility = icon == "clock" ? Visibility.Collapsed : Visibility.Visible;
+        CancelImport.Visibility = icon == "clock" ? Visibility.Visible : Visibility.Collapsed;
         ImportFeedback.Visibility = Visibility.Visible;
         if (UIElementAutomationPeer.FromElement(ImportTitle) is { } peer) peer.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
         if (announce && icon != "clock" && (!IsVisible || WindowState == WindowState.Minimized)) state.Say(title + " · " + detail);
@@ -493,10 +516,10 @@ public partial class MainWindow : Window
         WorkspaceContentsChanged?.Invoke();
     }
 
-    internal bool CanRemoveWorkspaceItems => !ChangingWorkspace && !browser.CacheInUse && !Program.Quitting;
+    internal bool CanRemoveWorkspaceItems => !ChangingWorkspace && !browser.WorkspaceBusy && !Program.Quitting;
     internal async Task<(int Removed, int Failed)?> RemoveWorkspaceItemsAsync(WorkspaceFiles files,WorkspaceEntry[] entries)
     {
-        if (!CanRemoveWorkspaceItems) return null;
+        if (!CanRemoveWorkspaceItems || browser.InUse(files,entries)) return null;
         removingWorkspaceItems = true;
         try
         {

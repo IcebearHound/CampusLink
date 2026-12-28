@@ -9,7 +9,24 @@ internal static class ClipboardFileBatch
     private const int MaxFiles = 100, MaxNameBytes = 960;
     private static readonly UTF8Encoding Utf8 = new(false,true);
 
-    internal static void Pack(string destination,string[] paths,CancellationToken token)
+    private static string ValidateFile(string path)
+    {
+        if (!Path.IsPathFullyQualified(path) || Path.GetPathRoot(path) is not { Length:3 })
+            throw new IOException("只支持复制本地磁盘上的文件。");
+        ReceivePaths.CheckChain(path);
+        if (Directory.Exists(path)) throw new IOException("请通过文件传输发送文件夹。");
+        string name=Path.GetFileName(path);
+        CheckName(name);
+        return name;
+    }
+
+    internal static long Measure(string[] paths)
+    {
+        if (paths.Length is 0 or > MaxFiles) throw new IOException("剪贴板一次最多发送 100 个文件。");
+        return 8+paths.Sum(path=>10L+Utf8.GetByteCount(ValidateFile(path))+new FileInfo(path).Length);
+    }
+
+    internal static void Pack(string destination,string[] paths,CancellationToken token,IProgress<long>? progress=null)
     {
         if (paths.Length is 0 or > MaxFiles) throw new IOException("剪贴板一次最多发送 100 个文件。");
         using var output = File.Open(destination,FileMode.CreateNew,FileAccess.Write,FileShare.None);
@@ -20,21 +37,14 @@ internal static class ClipboardFileBatch
         foreach (string path in paths)
         {
             token.ThrowIfCancellationRequested();
-            if (!Path.IsPathFullyQualified(path) || Path.GetPathRoot(path) is not { Length:3 })
-                throw new IOException("只支持复制本地磁盘上的文件。");
-            ReceivePaths.CheckChain(path);
-            if (Directory.Exists(path)) throw new IOException("请通过文件传输发送文件夹。");
-            string name = Path.GetFileName(path);
-            CheckName(name);
+            string name=ValidateFile(path);
             byte[] encoded = Utf8.GetBytes(name);
             using var input = File.OpenRead(path);
             long length = input.Length;
-            if (length > BrowserTransfers.MaxClipboard-output.Position-2-encoded.Length-8)
-                throw new IOException("剪贴板文件合计最多 256 MiB，请分批复制或改用文件传输。");
             writer.Write((ushort)encoded.Length);
             writer.Write(encoded);
             writer.Write(length);
-            Copy(input,output,length,buffer,token);
+            Copy(input,output,length,buffer,token,progress);
         }
     }
 
@@ -42,7 +52,7 @@ internal static class ClipboardFileBatch
     {
         using var input = File.OpenRead(source);
         using var reader = new BinaryReader(input);
-        if (input.Length > BrowserTransfers.MaxClipboard || reader.ReadInt32() != Header)
+        if (reader.ReadInt32() != Header)
             throw new IOException("剪贴板文件格式不正确。");
         int count = reader.ReadInt32();
         if (count is <= 0 or > MaxFiles) throw new IOException("剪贴板文件数量无效。");
@@ -84,14 +94,20 @@ internal static class ClipboardFileBatch
         if (name.Contains('/')) throw new IOException("剪贴板文件只能使用文件名。");
     }
 
-    private static void Copy(Stream input,Stream output,long remaining,byte[] buffer,CancellationToken token)
+    private static void Copy(Stream input,Stream output,long remaining,byte[] buffer,CancellationToken token,IProgress<long>? progress=null)
     {
+        long last=Environment.TickCount64;
         while (remaining > 0)
         {
             token.ThrowIfCancellationRequested();
             int bytes = (int)Math.Min(remaining,buffer.Length);
             input.ReadExactly(buffer.AsSpan(0,bytes));
             output.Write(buffer,0,bytes);
+            if (progress is not null && Environment.TickCount64-last>=100)
+            {
+                progress.Report(output.Position);
+                last=Environment.TickCount64;
+            }
             remaining -= bytes;
         }
     }

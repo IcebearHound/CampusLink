@@ -68,11 +68,11 @@ export class Mesh {
     this.memoryUsed = 0;
     this.storageQueue = Promise.resolve();
   }
-  receiveStorage(id,size,budget) {
+  receiveStorage(id,size,budget,kind) {
     // Mobile browsers can fall back to RAM, so the limit is shared by all
     // room links rather than multiplied by the number of recipients.
     const next = this.storageQueue.then(async ()=>{
-      const store = await this.store(id,size,Math.min(budget,maxMemory-this.memoryUsed));
+      const store = await this.store(id,size,Math.min(budget,maxMemory-this.memoryUsed),kind);
       if (!store.memory) return store;
       this.memoryUsed += size;
       let counted = true;
@@ -164,7 +164,7 @@ export class Mesh {
               this.changed();
               void pathFor(p.pc).then(family=>{ if (!p.ended && family) { p.state = family+" 直连"; this.changed(); } });
             }
-          },(id,size,budget)=>this.receiveStorage(p.engine.session+"-"+id,size,budget),this.clipboard,this.commitFile,false);
+          },(id,size,budget,kind)=>this.receiveStorage(p.engine.session+"-"+id,size,budget,kind),this.clipboard,this.commitFile,false);
           p.engine.recipient = p.name;
           room.peers.set(p.id,p);
           this.history.add(p.engine);

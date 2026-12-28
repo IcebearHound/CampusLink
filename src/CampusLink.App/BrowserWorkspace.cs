@@ -20,7 +20,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
     private readonly BrowserPairing signaling;
     private readonly CacheLocations cache;
     private readonly List<SendJob> sendQueue = [];
-    private sealed record SendJob(Guid Peer,string Name,Func<CancellationToken,Task<BrowserOutgoing>> Prepare,BrowserFolder? Group = null,string? Binding = null)
+    private sealed record SendJob(Guid Peer,string Name,Func<CancellationToken,Task<BrowserOutgoing>> Prepare,BrowserFolder? Group = null,string? Binding = null,string? SourcePath=null)
     {
         public BrowserOutgoing? Item { get; set; }
         public bool Attempted { get; set; }
@@ -89,7 +89,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
         meshApi=new(service);
         transfers = new(cache.LegacyWebRoot, kind => TransferCache.NewPayload(cache.Root(kind != "file"), TransferCache.PartialName), main.SharedFiles,rememberDevices:true,clipboardFiles:true);
         transfers.UsageSettled += main.Usage.RecordTransfer;
-        activity.CompletedCleared+=cleared=>
+        activity.RecordsCleared+=cleared=>
         {
             foreach (var row in incoming.Where(p=>cleared.Contains(p.Value)).Select(p=>p.Key).ToArray())
             {
@@ -99,6 +99,11 @@ internal sealed partial class BrowserWorkspace : IDisposable
             }
         };
         transfers.IncomingChanged += row => main.Dispatcher.InvokeAsync(() => { if (!closed) PaintIncoming(row); });
+        transfers.Preparing += (row,n) => main.Dispatcher.InvokeAsync(() =>
+        {
+            if (closed || sending is null || outgoing?.Item?.Id != row.Id) return;
+            ReportSend(outgoing,"preparing",bytes:n);
+        });
         transfers.SentProgress += (row,n) => main.Dispatcher.InvokeAsync(() =>
         {
             if (closed || sending is null || outgoing?.Item?.Id != row.Id) return;
@@ -107,6 +112,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
         transfers.SentStage += (row,stage) => main.Dispatcher.InvokeAsync(() =>
         {
             if (closed || sending is null || outgoing?.Item?.Id != row.Id) return;
+            outgoing.Item=row;
             ReportSend(outgoing,stage);
         });
         transfers.ResumeRequested += id => main.Dispatcher.InvokeAsync(async () =>
@@ -641,7 +647,14 @@ internal sealed partial class BrowserWorkspace : IDisposable
         {
             var jobs = BuildShareJobs(sources,transfers,peer);
             if (sendQueue.Count + jobs.Count > 5000) throw new IOException("发送队列最多 5000 项。");
+            if (sending is null && outgoing?.Activity is {Stage:"canceled"} previous && sendQueue.Count==0)
+            {
+                previous.Forget=null;
+                previous.Controls(null);
+                outgoing=null;
+            }
             sendQueue.AddRange(jobs);
+            ListQueued(jobs,sendQueue,peerName);
             UpdatePendingCount();
             if (outgoing is null) await RunSending();
         }
@@ -679,8 +692,8 @@ internal sealed partial class BrowserWorkspace : IDisposable
                 jobs.Add(new(peer,source.Relative,token =>
                 {
                     ReceivePaths.CheckChain(source.Local);
-                    return engine.PrepareAsync(source.Local,"file",Path.GetFileName(source.Local),token,source.Relative,batch);
-                },batch));
+                    return Task.FromResult(engine.Describe(source.Local,"file",Path.GetFileName(source.Local),token,source.Relative,batch));
+                },batch,SourcePath:source.Local));
             }
         }
         return jobs;
@@ -721,7 +734,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
                 main.ToastMessage($"请先处理发给此设备的传输，再重新复制{label}。");
                 return;
             }
-            var job = new SendJob(peer,name,token => engine.PrepareAsync(path,kind,name,token,binding:binding),Binding:binding);
+            var job = new SendJob(peer,name,token => Task.FromResult(engine.Describe(path,kind,name,token,binding:binding)),Binding:binding);
             onReady?.Invoke();
             if (target is not null) { await StartRoomUpload(target,[job]); return; }
             sendQueue.Add(job);
@@ -729,14 +742,13 @@ internal sealed partial class BrowserWorkspace : IDisposable
             main.ToastMessage($"{label}已加入传输队列，等待对方接收。");
             if (outgoing is null) _ = RunSending();
         }
+        catch (OperationCanceledException) { if (!closed) main.ToastMessage($"{label}发送已取消。"); }
         catch (Exception ex) when (Expected(ex)) { if (!closed) main.ToastMessage($"{label}未发送：{Message(ex)}"); }
         finally { clipboardWrites--; }
     }
 
     private static void ZipFolder(IEnumerable<Source> sources,string staged,CancellationToken token)
     {
-        if(sources.Sum(f => new FileInfo(f.Local).Length)>BrowserTransfers.MaxFile-4*1024*1024)
-            throw new IOException("文件夹太大，请分开打包后再发送。");
         using var archive=ZipFile.Open(staged,ZipArchiveMode.Create);
         foreach(var source in sources)
         {
@@ -758,7 +770,7 @@ internal sealed partial class BrowserWorkspace : IDisposable
     private void SkipFolder(BrowserFolder? folder)
     {
         if (folder is null) return;
-        sendQueue.RemoveAll(job => job.Group == folder);
+        RemoveQueued(sendQueue,folder);
     }
 
     private async Task RunSending()

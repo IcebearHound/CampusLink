@@ -81,6 +81,31 @@ internal static partial class Program
         var groups=(RadioButton)main.FindName("GroupsTab");
         groups.IsChecked=true;
         groups.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
+        var up=feed.Add("讲座录像.mp4","书房电脑",true);
+        var down=feed.Add("项目资料.zip","平板电脑",false);
+        up.Update("sending",size:5L<<30,bytes:3L<<30);
+        down.Update("receiving",size:4L<<30,bytes:1L<<30);
+        up.Cancel=()=>up.Update("canceled");
+        down.Cancel=()=>down.Update("canceled");
+        await Flush();
+        Require(Elements<TextBlock>(main).Any(t=>t.IsVisible && t.Text=="上传 60%") &&
+            Elements<TextBlock>(main).Any(t=>t.IsVisible && t.Text=="下载 25%"),"Missing dual live file progress.");
+        if (output is not null) await SaveWindow(main,Path.Combine(output,"live-transfers.png"));
+        Press(main,"取消上传 讲座录像.mp4");
+        await Flush();
+        Require(up.Stage=="canceled" && down.Stage=="receiving","Cancel must target only the selected upload.");
+        OpenTransferActivity(main);
+        await Flush();
+        var delete=main.Dispatcher.InvokeAsync(()=>Press(main,"删除记录"));
+        var prompt=await WaitWindow("删除这条传输记录？",limit.Token);
+        Press(prompt,"删除记录");
+        await delete;
+        await Flush();
+        Require(Shown().Length==1 && Shown()[0]==down.View,"Delete should only drop the canceled item.");
+        feed.Remove(down);
+        groups.IsChecked=true;
+        groups.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
+        await Flush();
         Console.WriteLine("PASS 1,003 transfer records, deferred rows, priority, combined filters, pending access and safe cleanup");
 
         TransferActivity.Row[] Shown()=>Elements<TransferActivity.Row>(feed).Where(r=>r.IsVisible).ToArray();

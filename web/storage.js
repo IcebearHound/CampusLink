@@ -1,4 +1,5 @@
 import { maxMemory } from "./protocol.js";
+import { blockStore } from "./file-blocks.js";
 
 const staleAge = 7 * 24 * 60 * 60_000;
 let folder;
@@ -19,15 +20,16 @@ async function staging() {
   return folder;
 }
 
-export async function receiveStore(id, size, memoryBudget = maxMemory) {
+export async function receiveStore(id, size, memoryBudget = maxMemory, kind = "file") {
   try {
     const directory = await staging();
-    const file = await directory.getFileHandle(id, {create:true});
+    const part = crypto.randomUUID();
+    const file = await directory.getFileHandle(part, {create:true});
     if (typeof file.createWritable !== "function") {
-      await directory.removeEntry(id);
+      await directory.removeEntry(part);
       throw new Error("OPFS writable streams unavailable");
     }
-    let writer;
+    let writer, moved;
     return {
       async open(offset) {
         writer = await file.createWritable({keepExistingData:offset !== 0});
@@ -41,13 +43,25 @@ export async function receiveStore(id, size, memoryBudget = maxMemory) {
         await current.close();
       },
       blob: () => file.getFile(),
+      async commitPayload(folder,dataId) {
+        if (!folder || typeof file.move !== "function") return;
+        // A move invalidates the old File snapshot. Read a fresh one after it.
+        try { await file.move(folder,dataId); }
+        catch (error) {
+          if (error.name === "NotSupportedError") return;
+          throw error;
+        }
+        moved = true;
+        return {data:{dataId},file,folder};
+      },
       async clear() {
         if (writer) { await writer.abort().catch(() => {}); writer = null; }
-        await directory.removeEntry(id).catch(() => {});
+        if (!moved) await directory.removeEntry(part).catch(() => {});
       }
     };
   } catch {
-    if (size > memoryBudget) throw new Error("浏览器存储不可用，或内存接收空间不足（64 MiB）。");
+    if (size > memoryBudget && kind === "file") return blockStore();
+    if (size > memoryBudget) throw new Error("浏览器存储不可用，或剪贴板接收空间不足。");
     const parts = [];
     return {
       memory:true,

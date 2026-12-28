@@ -3,12 +3,12 @@ import { bytesToHex } from "@noble/hashes/utils.js";
 import { Unzlib, Zip, ZipPassThrough, zlibSync } from "fflate";
 
 export const MiB = 1024 * 1024;
-export const maxFile = 1024 * MiB;
 export const maxMemory = 64 * MiB;
 export const confirmationBytes = 100_000_000;
 export const largeClipboard = kind => kind === "clipboard-text" || kind === "clipboard-image";
 export const maxClipboard = 256 * MiB;
-export const transferLimit = kind => kind === "file" ? maxFile : kind === "text" ? maxText
+// Offsets must round-trip exactly in JSON. Ordinary files have no product quota.
+export const transferLimit = kind => kind === "file" ? Number.MAX_SAFE_INTEGER : kind === "text" ? maxText
   : kind === "image" ? maxImage : largeClipboard(kind) ? maxClipboard : 0;
 export const needsConsent = ({size, group}) => size > confirmationBytes || group != null;
 export const maxText = MiB;
@@ -77,7 +77,7 @@ export function validOffer(m) {
   if (m.group != null && (m.kind !== "file" || !m.relative?.includes("/") ||
       typeof m.group.id !== "string" || !idPattern.test(m.group.id) ||
       !Number.isSafeInteger(m.group.size) || m.group.size <= confirmationBytes ||
-      m.group.size < m.size || m.group.size > maxFile * 5000)) return false;
+      m.group.size < m.size)) return false;
   const limit = transferLimit(m.kind);
   return limit > 0 && m.size <= limit && (m.kind === "file" || m.size > 0) &&
     (m.kind !== "clipboard-text" || m.size > confirmationBytes);
@@ -86,10 +86,12 @@ export function validOffer(m) {
 export async function hashBlob(blob, check = () => {}) {
   const hash = sha256.create();
   for (let i = 0; i < blob.size; i += MiB) {
-    check();
-    hash.update(new Uint8Array(await blob.slice(i, i + MiB).arrayBuffer()));
+    check(i);
+    const data = await blob.slice(i, i + MiB).arrayBuffer();
+    if (data.byteLength !== Math.min(MiB,blob.size-i)) throw new Error("文件读取不完整。");
+    hash.update(new Uint8Array(data));
   }
-  check();
+  check(blob.size);
   return bytesToHex(hash.digest());
 }
 

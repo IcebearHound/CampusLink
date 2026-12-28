@@ -17,9 +17,35 @@ internal sealed partial class BrowserWorkspace
             return Task.CompletedTask;
         }
         string name = paths.Length == 1 ? BrowserTransfers.SafeName(Path.GetFileName(paths[0])) : $"{paths.Length} 个文件";
-        return QueueClipboardAsync(BrowserTransfers.ClipboardFilesKind,name,consent,
-            (path,token) => Task.Run(() => ClipboardFileBatch.Pack(path,paths,token),token),
+        return QueueClipboardAsync(BrowserTransfers.ClipboardFilesKind,name,consent,Stage,
             () => main.RecordClipboardFiles(paths,"本机"));
+
+        async Task Stage(string path,CancellationToken token)
+        {
+            long total=await Task.Run(()=>ClipboardFileBatch.Measure(paths),token);
+            if (closed || live!=ClipboardBinding || live.CaptureConsent()!=consent) throw new OperationCanceledException();
+            // Ordinary Ctrl+C should not silently stage gigabytes on a bound computer.
+            if (total>BrowserTransfers.MaxClipboard && !await main.Requests.AskAsync("发送复制的大文件？",
+                $"要将「{name}」发给「{ClipboardPeerName}」吗？本机会先生成约 {FileSize.Format(total)} 的临时文件。对方仍需确认接收。",
+                "准备发送",token,"不发送")) throw new OperationCanceledException();
+            if (closed || live!=ClipboardBinding || live.CaptureConsent()!=consent) throw new OperationCanceledException();
+            using var stop=CancellationTokenSource.CreateLinkedTokenSource(token);
+            var item=activity.Add(name,ClipboardPeerName,true);
+            item.Peer=ClipboardEngine.Peer ?? Guid.Empty;
+            item.Cancel=stop.Cancel;
+            item.Update("packing",size:total,bytes:0);
+            item.Controls("packing",actions=>Button(actions,"取消打包",()=>item.Cancel?.Invoke(),"close"));
+            var progress=new Progress<long>(count=>
+            {
+                if (item.Cancel is not null) item.Update("packing",size:total,bytes:Math.Min(total,count));
+            });
+            try
+            {
+                await Task.Run(()=>ClipboardFileBatch.Pack(path,paths,stop.Token,progress),stop.Token);
+                stop.Token.ThrowIfCancellationRequested();
+            }
+            finally { item.Cancel=null; activity.Remove(item); }
+        }
     }
 
     private void TrackClipboardFileOffer(BrowserIncoming row)

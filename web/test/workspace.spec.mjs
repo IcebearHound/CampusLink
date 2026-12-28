@@ -1,5 +1,5 @@
 import { test, expect, devices } from "@playwright/test";
-import { readFile } from "node:fs/promises";
+import { open, readFile } from "node:fs/promises";
 
 async function openFolders(page,...names) {
   for (const name of names) await page.getByRole("button",{name:"打开文件夹 " + name,exact:true}).click();
@@ -29,6 +29,35 @@ async function connect(a,b,info) {
   await expect(a.locator("#connection")).toHaveText(/直连$/,{timeout:35000});
   await expect(b.locator("#connection")).toHaveText(/直连$/,{timeout:35000});
 }
+
+test("send a real file across the former GiB boundary",async ({browser,baseURL},info)=>{
+  test.skip(!process.env.CAMPUSLINK_LARGE_FILE,"Opt-in: uses over 3 GiB of temporary disk space.");
+  test.setTimeout(900000);
+  const path = info.outputPath("large.bin"), size = 2**30+37;
+  const f = await open(path,"w");
+  try { await f.write(Buffer.from("end"),0,3,size-3); } finally { await f.close(); }
+  const a = await browser.newPage({baseURL}), b = await browser.newPage({baseURL});
+  try {
+    await a.goto("./");
+    await connect(a,b,info);
+    await a.locator("#files").setInputFiles(path);
+    await b.locator("#transfers").getByRole("button",{name:"接收",exact:true}).click({timeout:120000});
+    await expect(a.locator("#live-transfers")).toContainText(/上传 [1-9]/,{timeout:60000});
+    await a.locator("#workspace").screenshot({path:info.outputPath("large-upload.png")});
+    await expect(b.locator("#transfers")).toContainText("已完成",{timeout:720000});
+    await expect(a.locator("#transfers")).toContainText("已完成");
+    const last = await b.locator('#workspace-files a[download="large.bin"]').evaluate(async link=>{
+      const response = await fetch(link.href,{headers:{Range:"bytes=1073741858-"}});
+      if (response.status!==206) throw new Error("Missing tail range");
+      return response.text();
+    });
+    expect(last).toBe("end");
+    await b.locator("#transfers").getByRole("button",{name:"移除文件"}).click();
+    await b.locator("#confirm-action").click();
+    await expect(b.locator("#transfers")).toContainText("已从本机移除");
+    await expect(a.locator("#workspace-files")).toContainText("large.bin");
+  } finally { await a.close(); await b.close(); }
+});
 
 test("Cloud pair, two-way verified transfers, clipboard, folder, mobile layout", async ({browser,baseURL}, info) => {
   const a = await browser.newPage({baseURL, colorScheme:"light", viewport:{width:1320,height:1040}});
@@ -477,6 +506,9 @@ test("large folder and clipboard requests need a receiver decision; receiver con
     await a.locator("#files").setInputFiles({name:"pause.bin",mimeType:"application/octet-stream",buffer:payload});
     const download = activity(b,"pause.bin");
     await expect(download).toContainText("接收中");
+    await expect(b.locator("#live-transfers")).toContainText("下载 36%");
+    await expect(a.locator("#live-transfers")).toContainText("上传 0%");
+    await b.locator("#live-transfers").screenshot({path:info.outputPath("download-mobile.png")});
     await download.getByRole("button",{name:"暂停",exact:true}).click();
     await expect(activity(a,"pause.bin")).toContainText("已暂停");
     await b.locator('[data-filter="action"]').click();
@@ -493,6 +525,15 @@ test("large folder and clipboard requests need a receiver decision; receiver con
     const save = b.waitForEvent("download");
     await b.locator("#workspace-files li").filter({hasText:"pause.bin"}).getByRole("link",{name:"保存文件"}).click();
     expect(await readFile(await (await save).path())).toEqual(payload);
+    await download.getByRole("button",{name:"删除记录"}).click();
+    await b.locator("#confirm-action").click();
+    await expect(download).toHaveCount(0);
+    await expect(b.locator("#workspace-files")).toContainText("pause.bin");
+    const upload = activity(a,"pause.bin");
+    await upload.getByRole("button",{name:"删除记录"}).click();
+    await a.locator("#confirm-action").click();
+    await expect(upload).toHaveCount(0);
+    await expect(a.locator("#workspace-files")).toContainText("pause.bin");
 
     await a.locator("#clip-toggle").click();
     await b.evaluate(() => Object.defineProperty(navigator.permissions,"query",{value:async () => ({state:"denied"})}));

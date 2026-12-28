@@ -18,7 +18,7 @@ namespace CampusLink.App;
 /// <summary>One locally authorized desktop session across both paired devices and mesh rooms.</summary>
 internal sealed partial class RemoteDesktop : IDisposable
 {
-    internal sealed record FileTarget(Func<WorkspaceFiles> Workspace,Func<bool> Connected,Func<IReadOnlyList<Source>,Task> Send);
+    internal sealed record FileTarget(Func<WorkspaceFiles> Workspace,Func<bool> Connected,Func<IReadOnlyList<Source>,Task> Send,Guid? Peer=null);
 
     internal sealed class Peer(DesktopTransport wire,string name,BrowserClipboard? clipboard,Action<bool>? wakeChanged,Func<string,Task>? offerFile,KnownDevice? automaticIdentity,Func<DesktopTransport,bool>? repair,FileTarget? files=null)
     {

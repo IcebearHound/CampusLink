@@ -500,8 +500,13 @@ internal sealed partial class BrowserWorkspace
             PaintIncoming(row);
         });
         engine.SentStage+=(row,stage)=>main.Dispatcher.InvokeAsync(()=>{
-            if (closed || owner.Upload is not { Cancel:not null } upload || upload.Jobs.FirstOrDefault()?.Item?.Id!=row.Id) return;
+            if (closed || owner.Upload is not { Cancel:not null } upload || upload.Current?.Item?.Id!=row.Id) return;
+            upload.Current.Item=row;
             PaintRoomUpload(owner,upload,stage);
+        });
+        engine.Preparing+=(row,count)=>main.Dispatcher.InvokeAsync(()=>{
+            if (closed || owner.Upload is not { Cancel:not null } upload || upload.Current?.Item?.Id!=row.Id) return;
+            PaintRoomUpload(owner,upload,"preparing",bytes:count);
         });
         engine.SentProgress+=(row,count)=>main.Dispatcher.InvokeAsync(()=>{
             if (closed || owner.Upload is not { Cancel:not null } upload || upload.Jobs.FirstOrDefault()?.Item?.Id!=row.Id) return;
@@ -595,9 +600,10 @@ internal sealed partial class BrowserWorkspace
         if (p.Ended) return;
         p.Ended=true;
         p.State=state;
+        if (p.Upload is { } running) RemoveQueued(running.Jobs);
         if (p.Upload is { Cancel:null } upload)
         {
-            PaintRoomUpload(p,upload,"interrupted",state);
+            PaintRoomUpload(p,upload,"abandoned",state);
             p.Upload=null;
         }
         p.Lifetime.Cancel();
@@ -715,7 +721,13 @@ internal sealed partial class BrowserWorkspace
         if (main.CacheCleaning) { main.ToastMessage("文件尚未发送，请稍后重试。"); return; }
         try
         {
-            if (peer.Upload is not null) throw new IOException("请先处理原来的发送。");
+            if (peer.Upload is { Cancel:null,Jobs.Count:1,Current.Activity:{Stage:"canceled"} previous })
+            {
+                previous.Forget=null;
+                previous.Controls(null);
+                peer.Upload=null;
+            }
+            if (peer.Upload is not null) throw new IOException("请先在传输活动中处理原来的发送。");
             if (!Ready(peer) || peer.Engine.Peer is not { } peerId) throw new IOException("设备已断开。");
             if (peer.Engine==transfers) { await ShareAsync(sources); return; }
             var jobs=BuildShareJobs(sources,peer.Engine,peerId);
@@ -732,6 +744,7 @@ internal sealed partial class BrowserWorkspace
     private Task StartRoomUpload(RoomPeer peer,List<SendJob> jobs)
     {
         var upload=peer.Upload=new(jobs);
+        ListQueued(jobs,jobs,peer.Name,upload);
         return RunRoomUpload(peer,upload);
     }
 
@@ -739,12 +752,26 @@ internal sealed partial class BrowserWorkspace
     {
         if (closed || upload.Current is not { } job) return;
         var entry=job.Activity??=activity.Add(job.Name,peer.Name,true);
-        bool progress=stage=="sending" && entry.Stage==stage;
-        if (stage is "paused" or "interrupted") bytes??=entry.Bytes;
+        bool progress=stage is "sending" or "preparing" && entry.Stage==stage;
+        entry.Peer=job.Peer;
+        if (!progress) entry.Cancel=()=>{ if (upload.Current==job) upload.Cancel?.Cancel(); };
+        if (stage is "paused" or "interrupted" && entry.Stage!="preparing") bytes??=entry.Bytes;
         bool finished=stage is "done" or "skipped" or "abandoned";
         entry.Update(stage,detail,job.Item?.Size,bytes,finished ? 0 : Math.Max(0,upload.Jobs.Count-1));
         if (progress) return;
         if (finished || peer.Ended) { entry.Controls(null); return; }
+        if (stage=="canceled")
+        {
+            entry.ForgetNote=FolderWarning(job,upload.Jobs);
+            entry.Forget=()=>
+            {
+                if (peer.Upload!=upload || upload.Current!=job || upload.Cancel is not null) return;
+                upload.Jobs.Remove(job);
+                if (job.Group is not null) RemoveQueued(upload.Jobs,job.Group);
+                if (upload.Jobs.Count==0) peer.Upload=null;
+                else _=RunRoomUpload(peer,upload);
+            };
+        }
         entry.Controls((stage,upload.Cancel is not null),actions=>
         {
             if (upload.Cancel is not null)
@@ -762,8 +789,9 @@ internal sealed partial class BrowserWorkspace
                     CancelRoomUpload(peer,upload);
                     PaintRoomUpload(peer,upload,"canceled");
                 },"close");
-                Button(actions,"放弃此次发送",()=>{
+                if (stage!="canceled" || upload.Jobs.Count>1) Button(actions,"放弃此次发送",()=>{
                     CancelRoomUpload(peer,upload);
+                    RemoveQueued(upload.Jobs);
                     peer.Upload=null;
                     PaintRoomUpload(peer,upload,"abandoned");
                 },"trash").SetResourceReference(FrameworkElement.StyleProperty,"Caution");
@@ -801,7 +829,7 @@ internal sealed partial class BrowserWorkspace
             catch (BrowserTransferDeclined)
             {
                 upload.Jobs.RemoveAt(0);
-                if (job.Group is not null) upload.Jobs.RemoveAll(next=>next.Group==job.Group);
+                if (job.Group is not null) RemoveQueued(upload.Jobs,job.Group);
                 stage="skipped";
                 message="对方拒绝了接收。";
             }
@@ -814,11 +842,16 @@ internal sealed partial class BrowserWorkspace
             }
             finally { upload.Cancel=upload.Pause=null; }
             if (peer.Upload!=upload) return;
+            if (peer.Ended && stage=="interrupted") stage="abandoned";
             PaintRoomUpload(peer,upload,stage,message);
             bool resume=upload.ResumeRequested;
             upload.ResumeRequested=false;
             if (stage is not ("done" or "skipped") && !resume && !peer.Ended && !disconnected.IsCancellationRequested) return;
         }
-        if (peer.Upload==upload) peer.Upload=null;
+        if (peer.Upload==upload)
+        {
+            RemoveQueued(upload.Jobs);
+            peer.Upload=null;
+        }
     }
 }

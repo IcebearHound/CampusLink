@@ -313,7 +313,7 @@ internal static class BrowserSmoke
         try { await send; throw new IOException("A declined transfer succeeded."); }
         catch (BrowserTransferDeclined) { }
 
-        var batch = new BrowserFolder(Guid.NewGuid(),BrowserTransfers.ConfirmationBytes+1);
+        var batch = new BrowserFolder(Guid.NewGuid(),(1L<<43)+7);
         var grouped = await a.PrepareAsync(small,"file","part.bin",token,"big-folder/part.bin",batch);
         using var pause = new CancellationTokenSource();
         void PauseAtCheckpoint(BrowserOutgoing row,long offset)
@@ -376,6 +376,42 @@ internal static class BrowserSmoke
         if (!savedScreenshot.AsSpan().SequenceEqual(png)) throw new IOException("The confirmed screenshot did not retain its bytes.");
         File.Delete(screenshotOffer.Path); // This negotiated fixture is not part of the separate cache-cleanup case.
         Console.WriteLine("PASS native large file, folder and clipboard consent; screenshot overflow and resumable files");
+        var giant=Path.Combine(sandbox,"beyond-limit.bin");
+        const long length=(1L<<30)+37;
+        using (var file=File.Create(giant)) { file.Position=length-1; file.WriteByte(47); }
+        var test=a.Describe(giant,"file","beyond-limit.bin",token);
+        bool full=Environment.GetEnvironmentVariable("CAMPUSLINK_LARGE_FILE")=="1";
+        long progress=0;
+        using var stop=CancellationTokenSource.CreateLinkedTokenSource(token);
+        void Track(BrowserOutgoing row,long n)
+        {
+            if (row.Id!=test.Id) return;
+            progress=n;
+            if (!full && n>0) stop.Cancel();
+        }
+        a.SentProgress+=Track;
+        var requestFile=await Wait(test.Id,"waiting",()=>{ send=a.SendAsync(test,false,stop.Token); return Task.CompletedTask; });
+        if (requestFile.Size!=length || File.Exists(requestFile.Path)) throw new IOException("Unexpected size or premature storage access.");
+        if (full)
+        {
+            await b.DecideAsync(requestFile,true);
+            await send;
+            using var file=File.OpenRead(requestFile.Path);
+            file.Position=length-1;
+            if (file.Length!=length || file.ReadByte()!=47 || progress!=length || requestFile.Count!=length)
+                throw new IOException("Progress or content truncated after 1 GiB.");
+            Console.WriteLine($"PASS native send and receive {progress} bytes, verified last byte");
+        }
+        else
+        {
+            await Wait(test.Id,"canceled",()=>b.DecideAsync(requestFile,true));
+            try { await send; throw new IOException("Canceled send completed."); }
+            catch (BrowserTransferStopped ex) when (ex.Status=="canceled") { }
+            if (progress<=0 || requestFile.Count!=0 || File.Exists(requestFile.Path) || !File.Exists(giant))
+                throw new IOException("Cancellation failed to discard only the partial file.");
+            Console.WriteLine("PASS native file beyond 1 GiB, checkpoint progress, cancel and partial cleanup");
+        }
+        a.SentProgress-=Track;
     }
 
     internal static async Task RunProbeAsync(string sandbox,bool cloud,bool join,CancellationToken token)

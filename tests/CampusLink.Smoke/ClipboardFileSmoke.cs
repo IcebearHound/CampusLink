@@ -16,6 +16,18 @@ internal static class ClipboardFileSmoke
         await File.WriteAllBytesAsync(paths[1],[],token);
         var batch=Path.Combine(root,"clipboard-file-batch");
         ClipboardFileBatch.Pack(batch,paths,token);
+        if (new FileInfo(batch).Length!=ClipboardFileBatch.Measure(paths)) throw new IOException("Clipboard file package size mismatch.");
+        if (Environment.GetEnvironmentVariable("CAMPUSLINK_LARGE_FILE")=="1")
+        {
+            string big=Path.Combine(first,"beyond-clipboard.bin"),archive=Path.Combine(root,"large.clip");
+            using (var file=File.Create(big)) file.SetLength(BrowserTransfers.MaxClipboard+1);
+            ClipboardFileBatch.Pack(archive,[big],token);
+            var unpacked=ClipboardFileBatch.Unpack(archive,Path.Combine(root,"large-extracted")).Single();
+            if (new FileInfo(unpacked).Length!=BrowserTransfers.MaxClipboard+1 ||
+                new FileInfo(archive).Length>BrowserTransfers.Limit(BrowserTransfers.ClipboardFilesKind))
+                throw new IOException("Large clipboard files were truncated.");
+            Console.WriteLine("PASS clipboard file packing beyond 256 MiB and extraction");
+        }
 
         foreach (var (sender,receiver) in new[] { (a,b),(b,a) })
         {

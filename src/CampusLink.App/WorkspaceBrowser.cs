@@ -385,7 +385,7 @@ internal sealed class WorkspaceBrowser : StackPanel
     {
         var items=matches.Where(selected.Contains).ToArray();
         if (items.Length==0) return;
-        if (!main.CanRemoveWorkspaceItems) { main.ToastMessage("请在连接和文件操作结束后移除。"); return; }
+        if (!main.CanRemoveWorkspaceItems) { main.ToastMessage("请先完成或取消正在进行的文件操作。"); return; }
         if (!WorkspaceRemoval.Confirm(main,"移出本机工作区？",items)) return;
         if (!selected.SetEquals(items)) { main.ToastMessage("所选文件发生变化，请重新选择。"); return; }
         SetSelecting(false);

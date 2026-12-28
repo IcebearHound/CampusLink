@@ -29,8 +29,29 @@ function addLink(parent,row,url) {
   parent.append(link);
 }
 
-export function activityPanel(engines,{copy,copyImage,reveal,afterClear}) {
+function progressOf(row) {
+  const checking = row.status === "hashing" || row.status === "checking";
+  const count = checking ? row.checked : row.count;
+  const direction = row.dir === "out" ? "上传" : "下载";
+  const stage = checking || row.status === "offered" ? (row.status === "checking" && row.dir === "out"
+    ? "等待对方校验" : names[row.status]) : direction;
+  const percent = count != null && row.size > 0 ? Math.floor(count / row.size * 100) + "%" : "";
+  const size = (count != null ? bytes(count) + " / " : "") + bytes(row.size);
+  const time = row.started ? (performance.now()-row.started)/1000 : 0;
+  const speed = ["sending","receiving"].includes(row.status) && time > .3 ? (row.count-row.startCount)/time : 0;
+  return {stage,percent,size,count,speed:speed > 0 ? bytes(speed) + "/s" : "",
+    remaining:speed > 0 ? Math.ceil((row.size-row.count)/speed) : null};
+}
+
+function meter(node,row,count) {
+  node.max = Math.max(1,row.size);
+  if (count == null) node.removeAttribute("value");
+  else node.value = count;
+}
+
+export function activityPanel(engines,{copy,copyImage,reveal,remove,afterClear}) {
   const rows = new Map(), list = $("transfers");
+  const live = new Map(), strip = $("live-transfers");
   const search = $("activity-search"), direction = $("activity-direction");
   const filters = [...$("activity-filters").querySelectorAll("button")];
   let filter = "all", limit = pageSize, queued = false;
@@ -47,7 +68,7 @@ export function activityPanel(engines,{copy,copyImage,reveal,afterClear}) {
   }
   function query() {
     const term = search.value.trim().toLowerCase();
-    const counts = {all:0,active:0,action:0,ended:0}, entries = [];
+    const counts = {all:0,active:0,action:0,ended:0}, entries = [], current = [];
     let total = 0, open = 0, waiting = false, waitingFile = false;
     for (const engine of engines()) {
       const blocked = engine.folderBlockers();
@@ -59,6 +80,8 @@ export function activityPanel(engines,{copy,copyImage,reveal,afterClear}) {
         }
         const held = blocked.has(row), group = category(row.status,held);
         if (group !== "ended") open++;
+        if (row.kind === "file" && group === "active" && !["queued","opening"].includes(row.status))
+          current.push({engine,row});
         if (direction.value && row.dir !== direction.value) continue;
         if (term && ![row.recipient,row.name,row.relative,row.savedPath].some(s=>s?.toLowerCase().includes(term))) continue;
         counts.all++;
@@ -68,7 +91,7 @@ export function activityPanel(engines,{copy,copyImage,reveal,afterClear}) {
       }
     }
     const ended = filter === "all" || filter === "ended" ? counts.ended : 0;
-    return {counts,entries,total,open,waiting,waitingFile,ended};
+    return {counts,entries,total,open,waiting,waitingFile,ended,current};
   }
   search.oninput = direction.onchange = () => select(filter);
   for (const button of filters) button.onclick = () => select(button.dataset.filter);
@@ -112,7 +135,8 @@ export function activityPanel(engines,{copy,copyImage,reveal,afterClear}) {
   }
   function render() {
     queued = false;
-    const {counts,entries,total,open,waiting,waitingFile,ended} = query();
+    const {counts,entries,total,open,waiting,waitingFile,ended,current} = query();
+    paintLive(current);
     if (!total && (filter !== "all" || search.value || direction.value)) reset();
     entries.sort((a,b)=>priority(a)-priority(b) || b.row.sequence-a.row.sequence);
     const visible = entries.slice(0,limit), displayed = new Set(visible.map(entry=>entry.row));
@@ -138,6 +162,41 @@ export function activityPanel(engines,{copy,copyImage,reveal,afterClear}) {
     }
   }
 
+  // Keep the current files next to the drop zone, independent of history filters.
+  function paintLive(current) {
+    strip.hidden = current.length === 0;
+    for (const [row,ui] of live) if (!current.some(x=>x.row === row)) {
+      ui.li.remove();
+      live.delete(row);
+    }
+    for (const {engine,row} of current) {
+      let ui = live.get(row);
+      if (!ui) {
+        const li = document.createElement("li"), body = document.createElement("div"),
+          title = document.createElement("strong"), detail = document.createElement("p"),
+          progress = document.createElement("progress"), label = document.createElement("span");
+        li.className = "workspace-state";
+        li.append(icon(row.dir === "out" ? "upload" : "download"));
+        body.append(title,detail);
+        title.append(label,document.createTextNode(row.name));
+        title.title = row.relative ?? row.name;
+        li.append(body,progress);
+        const cancel = addButton(li,"取消",()=>engine.cancel(row));
+        cancel.setAttribute("aria-label",(row.dir === "out" ? "取消上传 " : "取消下载 ") + row.name);
+        progress.setAttribute("aria-label",(row.dir === "out" ? "上传 " : "下载 ") + row.name);
+        strip.append(li);
+        live.set(row,ui={li,detail,progress,label,cancel});
+      }
+      const {stage,percent,count,size,speed} = progressOf(row);
+      const offered = row.status === "offered";
+      ui.label.textContent = stage + (offered ? "" : " " + percent);
+      ui.detail.textContent = [row.recipient,offered ? bytes(row.group?.size ?? row.size) : size,speed].filter(Boolean).join(" · ");
+      ui.cancel.hidden = row.status === "checking";
+      ui.progress.hidden = offered;
+      meter(ui.progress,row,count);
+    }
+  }
+
   function paintRow({row,engine,held},index) {
     let ui = rows.get(row);
     if (!ui) {
@@ -158,18 +217,17 @@ export function activityPanel(engines,{copy,copyImage,reveal,afterClear}) {
     const folderOffer = row.dir === "in" && row.status === "waiting" && row.group;
     const title = folderOffer ? row.relative.split("/")[0] : row.savedPath ?? row.relative ?? row.name;
     if (ui.title.textContent !== title) ui.title.textContent = title;
-    const time = row.started ? (performance.now()-row.started)/1000 : 0;
-    const speed = time > .3 ? (row.count-row.startCount)/time : 0;
-    const info = ["sending","receiving"].includes(row.status) && speed > 0 ?
-      " · " + bytes(speed) + "/s · 约 " + Math.ceil((row.size-row.count)/speed) + " 秒" : "";
-    const details = (row.dir === "in" ? "接收" : "发送") + " · " + (row.recipient ? row.recipient + " · " : "") + names[row.status] + " · " +
-      (folderOffer ? "整个文件夹 · " + bytes(row.group.size) : (row.count > 0 && row.count < row.size ? bytes(row.count) + " / " : "") + bytes(row.size))
+    const active = ["hashing","sending","receiving","checking","paused","interrupted"].includes(row.status);
+    const progress = progressOf(row);
+    const info = progress.speed ? " · " + progress.speed + " · 约 " + progress.remaining + " 秒" : "";
+    const details = (row.dir === "in" ? "接收" : "发送") + " · " + (row.recipient ? row.recipient + " · " : "") +
+      (row.status === "checking" ? progress.stage : names[row.status]) + (active && progress.percent ? " " + progress.percent : "") + " · " +
+      (folderOffer ? "整个文件夹 · " + bytes(row.group.size) : active ? progress.size : bytes(row.size))
       + info + (row.detail ? " · " + row.detail : "") + (held ? " · 文件夹后续项目等待处理" : "")
       + (row.savedPath && !row.savedFile ? " · 已从本机移除" : "");
     if (ui.sub.textContent !== details) ui.sub.textContent = details;
-    ui.progress.max = Math.max(1,row.size);
-    ui.progress.value = row.status === "done" ? ui.progress.max : row.count;
-    ui.progress.hidden = !["sending","receiving","checking","paused","interrupted"].includes(row.status);
+    meter(ui.progress,row,progress.count);
+    ui.progress.hidden = !active;
     const current = row.peer === engine.link?.peer && engine.link?.channel.readyState === "open";
     const canRetry = current && engine.canRetry(row);
     const key = row.status + current + canRetry + held + !!row.savedFile;
@@ -196,9 +254,20 @@ export function activityPanel(engines,{copy,copyImage,reveal,afterClear}) {
       if (await confirmAction("放弃文件夹发送？","不再发送这个文件夹后续排队的文件。已发送的文件不受影响。","放弃发送",e.currentTarget)
           && row.revision === revision) engine.abandonFolder(row);
     });
+    if (!held && row.kind === "file" && ["done","canceled","skipped"].includes(row.status)) {
+      const button = addButton(ui.actions,"删除记录",async e=>{
+        const snapshot = new Map([[row,row.revision]]);
+        if (!await confirmAction("删除这条传输记录？","只删除「" + row.name + "」的记录，不删除文件。删除后不能从这条记录重试。","删除记录",e.currentTarget)) return;
+        const cleared = await engine.clear(snapshot);
+        afterClear();
+        toast(cleared ? "已删除记录，文件已保留。" : "传输状态已变化，未删除。");
+      });
+      button.className = "flat";
+    }
     if (row.dir !== "in" || row.status !== "done") return;
     if (row.kind === "file" && row.savedFile) {
       addButton(ui.actions,"定位文件",()=>reveal(row.savedFile),false,"folder");
+      addButton(ui.actions,"移除文件",e=>remove(row.savedFile,e.currentTarget),false,"trash");
     } else if (row.kind === "text") {
       if (!ui.preview) {
         ui.preview = document.createElement("pre");

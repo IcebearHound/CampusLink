@@ -156,6 +156,16 @@ internal static partial class Program
                 "A name collision should leave the original untouched and show the actual saved name.");
             if (preview is not null) await SaveWindow(windows[1],Path.ChangeExtension(preview,".received.png"));
             Console.WriteLine("PASS live group transfer, per-recipient send history, verified receive actions and renamed copies");
+            var receivedRow=Elements<TransferActivity.Row>(windows[1]).Single(r=>r.IsVisible &&
+                Elements<TextBlock>(r).Any(t=>t.Text.StartsWith("已保存为：")));
+            var receivedName=Elements<TextBlock>(receivedRow).Single(t=>t.Text.StartsWith("已保存为：")).Text["已保存为：".Length..];
+            var remove=windows[1].Dispatcher.InvokeAsync(()=>Elements<Button>(receivedRow)
+                .Single(b=>Equals(b.Content,"移除文件")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent)));
+            var confirm=await WaitWindow("移出本机工作区？",token);
+            Press(confirm,"移除");
+            await remove;
+            await Until(()=>File.Exists(Path.Combine(target.RemovedRoot,receivedName)),"Move a verified file to recovery while paired");
+            Require(File.Exists(original) && File.Exists(sources[0].Local),"Removing a received copy touched the original.");
 
             // One byte above the confirmation boundary. No payload should leave this profile.
             var large=new Source(Path.Combine(root.FullName,"确认测试.bin"),"确认测试.bin");

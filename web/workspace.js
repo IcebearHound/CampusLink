@@ -1,4 +1,5 @@
 import { fileName, maxMemory, MiB, validRelative } from "./protocol.js";
+import { blockStore, deleteBlocks, pruneBlocks, readBlocks } from "./file-blocks.js";
 
 async function payloads() {
   const root = await navigator.storage.getDirectory();
@@ -8,30 +9,47 @@ async function payloads() {
 // Some WebKit storage modes allow IndexedDB but abort writes containing
 // a Blob. Own the bytes in the same transaction as the file's identity.
 async function memoryData(blob) {
-  if (blob.size > maxMemory) throw new Error("此浏览器无法保存超过 64 MiB 的工作区文件。");
   return {recordId:crypto.randomUUID(),bytes:await blob.arrayBuffer()};
 }
 
 // An IndexedDB Blob can still reference the original file, including an OPFS
 // partial that we are about to delete. Copy into workspace-owned storage first.
-async function storePayload(blob) {
+async function storePayload(blob,{store,progress,signal}) {
   let folder, file;
   const dataId = crypto.randomUUID();
   try {
     folder = await payloads();
-    file = await folder.getFileHandle(dataId,{create:true});
   } catch { /* Older browsers can keep small, materialized files in IndexedDB. */ }
+  if (store?.commitPayload) {
+    const adopted = await store.commitPayload(folder,dataId);
+    if (adopted) return adopted;
+  }
+  if (folder) file = await folder.getFileHandle(dataId,{create:true});
   if (typeof file?.createWritable !== "function") {
     if (file) await folder.removeEntry(dataId).catch(() => {});
-    return {data:await memoryData(blob)};
+    if (blob.size <= maxMemory) return {data:await memoryData(blob)};
+    const target = blockStore();
+    try {
+      await copy(new WritableStream({write:target.write,close:target.seal}));
+      return {...target.commitPayload(),clear:target.clear,blob:await target.blob()};
+    } catch (error) { await target.clear(); throw error; }
   }
   try {
-    const writable = await file.createWritable();
-    await blob.stream().pipeTo(writable);
+    await copy(await file.createWritable());
     return {data:{dataId},file,folder};
   } catch {
     await folder.removeEntry(dataId).catch(() => {});
+    signal?.throwIfAborted();
     throw new Error("无法写入浏览器工作区，请检查站点存储容量。");
+  }
+
+  async function copy(writable) {
+    let count = 0;
+    const source = blob.stream();
+    const stream = progress ? source.pipeThrough(new TransformStream({
+      transform(chunk,controller) { count += chunk.byteLength; progress(count); controller.enqueue(chunk); }
+    })) : source;
+    await stream.pipeTo(writable,{signal});
   }
 }
 
@@ -54,32 +72,37 @@ function open() {
   return database;
 }
 
-export async function saveFile(relative, blob) {
+export async function saveFile(relative, blob, options = {}) {
   if (!validRelative(relative)) throw new Error("文件路径无效。");
   const db = await open();
-  const {data,file,folder: payloadFolder} = await storePayload(blob);
+  const payload = await storePayload(blob,options);
+  const {data,file,folder: payloadFolder} = payload;
   try {
-    const saved = await file?.getFile();
+    const saved = file ? await file.getFile() : data.blockCount ? payload.blob ?? blob : null;
+    options.signal?.throwIfAborted();
     const [entry] = await commit(db,[{relative,data}]);
-    return file ? {...entry,blob:saved} : storedFile(entry);
+    payload.retain?.();
+    return saved ? {...entry,blob:saved} : storedFile(entry);
   } catch (error) {
+    await payload.clear?.();
     if (payloadFolder) await payloadFolder.removeEntry(data.dataId).catch(() => {});
     throw error;
   }
 }
 
-export async function* saveFiles(entries) {
+export async function* saveFiles(entries,options = {}) {
   // Without OPFS, reading and committing one file at a time can dominate
   // folder imports. Bound both the concurrent reads and the byte budget.
   const disk = typeof navigator.storage?.getDirectory === "function";
   for (let i = 0; i < entries.length;) {
+    options.signal?.throwIfAborted();
     const start = i++;
     const {relative,blob} = entries[start];
     let size = blob.size;
     while (!disk && i < entries.length && i - start < 64 && size + entries[i].blob.size <= 4 * MiB)
       size += entries[i++].blob.size;
     if (i === start + 1) {
-      yield await saveFile(relative,blob);
+      yield await saveFile(relative,blob,options);
       continue;
     }
     const db = await open();
@@ -87,6 +110,7 @@ export async function* saveFiles(entries) {
       if (!validRelative(relative)) throw new Error("文件路径无效。");
       return {relative,data:await memoryData(blob)};
     }));
+    options.signal?.throwIfAborted();
     for (const entry of await commit(db,batch)) yield storedFile(entry);
   }
 }
@@ -134,7 +158,12 @@ export async function listFiles() {
   // A change in storage permissions may hide OPFS while IndexedDB still
   // works. Don't mistake that for a deleted file or hide readable copies.
   const folder = entries.some(entry => entry.dataId) ? await payloads().catch(()=>null) : null;
+  void pruneBlocks(entries).catch(()=>{});
   return Promise.all(entries.map(async entry => {
+    if (entry.blockCount) {
+      try { return {...entry,blob:await readBlocks(entry)}; }
+      catch { return {...entry,unavailable:true}; }
+    }
     if (!entry.dataId) return storedFile(entry);
     if (!folder) return {...entry,unavailable:true};
     try { return {...entry,blob:await (await folder.getFileHandle(entry.dataId)).getFile()}; }
@@ -168,6 +197,7 @@ export async function removeFiles(entries) {
     tx.onabort = () => reject(new Error(tx.error ? "无法移除文件，请重试。" : "工作区已更改，请刷新页面核对文件。"));
   });
   for (const id of payloadIds) await folder.removeEntry(id).catch(() => {});
+  for (const file of entries) if (file.blockCount) await deleteBlocks(file.recordId).catch(()=>{});
 }
 
 export function localPath(path) {

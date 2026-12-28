@@ -27,6 +27,8 @@ public sealed class BrowserIncoming(Guid id, Guid peer, string kind, string name
     internal string? Binding { get; init; }
     internal BrowserTransfers.FolderApproval? Approval { get; init; }
     public long Count { get; internal set; }
+    public long CheckedBytes { get; internal set; }
+    internal DateTime? SavedAt { get; set; }
     public string Status { get; internal set; } = "waiting";
     internal bool Accepted, Completed;
     internal long Checkpoint, AttemptBytes;
@@ -37,7 +39,7 @@ public sealed class BrowserIncoming(Guid id, Guid peer, string kind, string name
 public sealed class BrowserTransfers(string directory, Func<string, string>? cachePayload = null, WorkspaceFiles? workspace = null, bool autoAccept = true, bool clipboardEnabled = true, bool rememberDevices = false, bool desktopClipboardOnly = false, bool clipboardFiles = false) : IDisposable
 {
     public const int Chunk = 16384, WindowBytes = 16 * Chunk;
-    public const long MaxFile = 1L << 30, MaxText = 1L << 20, MaxImage = 12L << 20;
+    public const long MaxFile = long.MaxValue, MaxText = 1L << 20, MaxImage = 12L << 20;
     public const long ConfirmationBytes = 100_000_000, MaxClipboard = 256L << 20;
     private readonly Dictionary<(Guid Peer, Guid Group),FolderApproval> folders = [];
     internal sealed class FolderApproval(string root,long size,WorkspaceFiles? workspace)
@@ -87,6 +89,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
     public event Action<BrowserIncoming>? IncomingChanged;
     internal event Action<TransferUsage>? UsageSettled;
     public event Action<BrowserOutgoing,long>? SentProgress;
+    internal event Action<BrowserOutgoing,long>? Preparing;
     public event Action? Disconnected;
     public event Action<object,bool>? LinkEnded;
     public event Action<object,DesktopTransport>? DesktopReplaced;
@@ -173,7 +176,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
     internal const string ClipboardFilesKind = "clipboard-files";
     private static bool IsBoundClipboard(string kind) => IsLargeClipboard(kind) || kind == ClipboardFilesKind;
     public static long Limit(string kind) => kind switch
-        { "file" => MaxFile, "text" => MaxText, "image" => MaxImage, "clipboard-text" or "clipboard-image" or ClipboardFilesKind => MaxClipboard, _ => 0 };
+        { "file" or ClipboardFilesKind => MaxFile, "text" => MaxText, "image" => MaxImage, "clipboard-text" or "clipboard-image" => MaxClipboard, _ => 0 };
     public static bool NeedsConsent(long size,BrowserFolder? group = null) => size > ConfirmationBytes || group is not null;
     public string? ClipboardTransferToken(int consent) => Clipboard?.TransferToken(consent);
     public bool CanSendClipboard(string? binding) => SupportsControls && Clipboard?.AuthorizesTransfer(binding,true) == true;
@@ -194,17 +197,48 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
         BrowserFolder? group=null,string? binding=null)
     {
         token.ThrowIfCancellationRequested();
+        using var file = File.OpenRead(path);
+        var item = Describe(path,kind,name,token,relative,group,binding);
+        string hash = Convert.ToHexStringLower(await SHA256.HashDataAsync(file,token).ConfigureAwait(false));
+        return item with {Hash=hash};
+    }
+
+    // For an immediate send, hash once on the same open stream used for transmission.
+    // The first "offered" event supplies the sealed offer to retain for retries.
+    internal BrowserOutgoing Describe(string path,string kind,string name,CancellationToken token,string? relative=null,
+        BrowserFolder? group=null,string? binding=null)
+    {
+        token.ThrowIfCancellationRequested();
         var peer = Peer ?? throw new IOException("请先连接对方设备。");
         if (relative is not null) ReceivePaths.Validate(relative);
-        using var file = File.OpenRead(path);
+        var file = new FileInfo(path);
         if (Limit(kind) == 0 || file.Length > Limit(kind) || kind != "file" && file.Length == 0 ||
             kind=="clipboard-text" && file.Length <= ConfirmationBytes) throw new IOException("超出传输大小限制。");
         if (NeedsConsent(file.Length,group) && (!SupportsControls || group is not null && !SupportsPaths))
             throw new IOException("对方版本不支持大内容接收确认，请先更新。");
         if (IsBoundClipboard(kind) && (current is not { } link || !CanTransferClipboard(link,kind,binding,true)))
             throw new IOException("剪贴板绑定已解除或对方不支持此格式。");
-        string hash = Convert.ToHexStringLower(await SHA256.HashDataAsync(file,token).ConfigureAwait(false));
-        return new(Guid.NewGuid(),peer,kind,SafeName(name),path,file.Length,hash,relative,group,binding);
+        return new(Guid.NewGuid(),peer,kind,SafeName(name),path,file.Length,"",relative,group,binding);
+    }
+
+    private static async Task<string> Checksum(FileStream file,Action<long> progress,CancellationToken token)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(1024*1024);
+        try
+        {
+            long last=Environment.TickCount64;
+            int n;
+            while ((n=await file.ReadAsync(buffer,token).ConfigureAwait(false))>0)
+            {
+                hash.AppendData(buffer,0,n);
+                if (Environment.TickCount64-last<100) continue;
+                progress(file.Position);
+                last=Environment.TickCount64;
+            }
+            return Convert.ToHexStringLower(hash.GetHashAndReset());
+        }
+        finally { System.Buffers.ArrayPool<byte>.Shared.Return(buffer); }
     }
 
     public async Task SendAsync(BrowserOutgoing item,bool retry,CancellationToken token,CancellationToken pause = default)
@@ -221,8 +255,11 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
         long attemptBytes = 0;
         try
         {
-            using var input = File.OpenRead(item.Path);
-            if (input.Length != item.Size || Convert.ToHexStringLower(await SHA256.HashDataAsync(input,ct).ConfigureAwait(false)) != item.Hash)
+            using var input = new FileStream(item.Path,FileMode.Open,FileAccess.Read,FileShare.Read,65536,true);
+            if (input.Length != item.Size) throw new IOException("源文件大小已改变，请重新选择文件。");
+            var hash = await Checksum(input,n=>Preparing?.Invoke(item,n),ct).ConfigureAwait(false);
+            if (item.Hash.Length==0) item=item with { Hash=hash };
+            else if (hash != item.Hash)
                 throw new IOException("源文件已改变，无法续传。请重新选择文件。");
             Check();
             SentStage?.Invoke(item,"offered");
@@ -237,7 +274,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
             var buffer = new byte[chunkSize];
             while (offset < item.Size)
             {
-                long checkpoint = Math.Min(item.Size,offset+windowSize);
+                long checkpoint = offset + Math.Min(item.Size-offset,windowSize);
                 while (offset < checkpoint)
                 {
                     int count = (int)Math.Min(chunkSize,checkpoint-offset);
@@ -296,7 +333,9 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
             {
                 if (sending.Error is { } immediate) throw immediate;
                 Send(link,message);
-                var wait = expected == "ready" && link.Controls ? Timeout.InfiniteTimeSpan : TimeSpan.FromSeconds(expected == "ack" ? 25 : 120);
+                var wait = expected == "ready" && link.Controls ? Timeout.InfiniteTimeSpan :
+                    expected == "done" ? TimeSpan.FromMilliseconds(Math.Min(int.MaxValue,120000L + item.Size/1024)) :
+                    TimeSpan.FromSeconds(expected == "ack" ? 25 : 120);
                 return await reply.Task.WaitAsync(wait,ct).ConfigureAwait(false);
             }
             catch (TimeoutException) { throw new IOException("等待对方响应超时。"); }
@@ -311,8 +350,13 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
         await gate.WaitAsync().ConfigureAwait(false);
         try
         {
-            if (current is not { } link || link.Peer != item.Peer || item.Completed ||
-                onlyWaiting && (link.Receiving != item || item.Status != "waiting")) return;
+            if (item.Completed) return;
+            if (current is not { } link || link.Peer != item.Peer)
+            {
+                if (!accept && !onlyWaiting && item.Status is "paused" or "interrupted") Drop(null,item,"canceled");
+                return;
+            }
+            if (onlyWaiting && (link.Receiving != item || item.Status != "waiting")) return;
             if (!accept)
             {
                 if (item.Status is not ("waiting" or "receiving" or "paused" or "interrupted")) return;
@@ -375,9 +419,15 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
                         link.Clipboard?.Read(clip);
                     else if (link.Receiving is { Stream: { } file } row && frame.Data is { } chunk)
                     {
-                        if (row.Count + chunk.Length > row.Size || row.Count + chunk.Length - row.Checkpoint > WindowBytes)
+                        if (chunk.Length > row.Size-row.Count || row.Count-row.Checkpoint + chunk.Length > WindowBytes)
                             throw new IOException("对方发送了超出接收窗口的内容。");
-                        await file.WriteAsync(chunk).ConfigureAwait(false);
+                        try { await file.WriteAsync(chunk).ConfigureAwait(false); }
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                        {
+                            TrySend(link,new {type="interrupt",row.Id});
+                            Drop(link,row,"failed");
+                            continue;
+                        }
                         row.Count += chunk.Length;
                         row.AttemptBytes += chunk.Length;
                     }
@@ -568,7 +618,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
                     !Guid.TryParseExact(Value(g,"id"),"D",out var groupId) || groupId == Guid.Empty)
                 { TrySend(link,new {type="skip",id}); return; }
                 long total = Number(g,"size");
-                if (total <= ConfirmationBytes || total < size || total > MaxFile * 5000)
+                if (total <= ConfirmationBytes || total < size)
                 { TrySend(link,new {type="skip",id}); return; }
                 group = new(groupId,total);
                 var key = (link.Peer,groupId);
@@ -580,7 +630,7 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
                 }
                 if (approval.Declined || approval.Root != root || approval.Size != total ||
                     (approval.Seen.TryGetValue(id,out var known) ? old is null || known != size :
-                        approval.Seen.Count >= 5000 || approval.Total + size > total))
+                        approval.Seen.Count >= 5000 || size > total - approval.Total))
                 { TrySend(link,new {type="skip",id}); return; }
                 if (approval.Seen.TryAdd(id,size)) approval.Total += size;
             }
@@ -642,10 +692,12 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
         {
             stream.Dispose();
             r.Stream = null;
+            r.CheckedBytes=0;
             Change(r,"checking");
-            using (var content=File.OpenRead(r.Path))
+            using (var content=new FileStream(r.Path,FileMode.Open,FileAccess.Read,FileShare.Read,65536,true))
             {
-                if (r.Size != content.Length || Convert.ToHexStringLower(await SHA256.HashDataAsync(content).ConfigureAwait(false)) != r.Hash)
+                if (r.Size != content.Length || await Checksum(content,n=>
+                    { r.CheckedBytes=n; IncomingChanged?.Invoke(r); },CancellationToken.None).ConfigureAwait(false) != r.Hash)
                 {
                     content.Dispose();
                     TrySend(link,new {type="interrupt",id});
@@ -671,6 +723,8 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
                     Drop(link,r,"failed");
                     return;
                 }
+                try { r.SavedAt=File.GetLastWriteTimeUtc(r.Path); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
             }
             else if (cachePayload is not null)
             {
@@ -757,9 +811,9 @@ public sealed class BrowserTransfers(string directory, Func<string, string>? cac
         Change(row,status);
     }
 
-    private void Drop(Link link,BrowserIncoming row,string status)
+    private void Drop(Link? link,BrowserIncoming row,string status)
     {
-        if (link.Receiving == row) link.Receiving = null;
+        if (link?.Receiving == row) link.Receiving = null;
         try { row.Stream?.Dispose(); } catch (IOException) { }
         row.Stream = null;
         SettleIncoming(row,completed:false);

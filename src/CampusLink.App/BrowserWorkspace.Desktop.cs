@@ -28,7 +28,7 @@ internal sealed partial class BrowserWorkspace
         var link=transfers.Connection;
         desktopPeer=desktop.Track(transfers.Desktop,peerName,transfers.Clipboard,identity,ReceiveWakeGrant,
             path=>ShareAsync([main.SharedFiles.BrowseFile(path)]),transfers.RepairDesktop,
-            new(()=>transfers.ReceiveWorkspace ?? main.SharedFiles,()=>FileLinkLive(transfers,link),items=>ShareAsync(items,link)));
+            new(()=>transfers.ReceiveWorkspace ?? main.SharedFiles,()=>FileLinkLive(transfers,link),items=>ShareAsync(items,link),transfers.Peer));
     }
 
     private void TrackRoomDesktop(RoomPeer peer)
@@ -41,7 +41,7 @@ internal sealed partial class BrowserWorkspace
                     SaveWakeGrant(id,allow);
             },
             offerFile:path=>SendToPeer([main.SharedFiles.BrowseFile(path)],peer),repair:peer.Engine.RepairDesktop,
-            files:new(()=>peer.Group.Files,()=>!peer.Ended && FileLinkLive(peer.Engine,link),items=>SendToPeer(items,peer)));
+            files:new(()=>peer.Group.Files,()=>!peer.Ended && FileLinkLive(peer.Engine,link),items=>SendToPeer(items,peer),peer.Engine.Peer));
         if (peer.Desktop is { } remote) remote.ShortcutMailbox=peer.Pairing?.Mailbox ?? peer.Authenticated?.Mailbox;
     }
 

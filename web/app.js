@@ -5,12 +5,12 @@ import { confirmAction } from "./confirm.js";
 import { checkPairingService, Pairing } from "./pairing.js";
 import { pairingScanner } from "./qr-scanner.js";
 import { pairCodeField } from "./pair-code.js";
-import { cleanName, codePattern, confirmationBytes, inviteUrl, maxFile, packFolder, pairingTarget, parseInvite } from "./protocol.js";
+import { cleanName, codePattern, confirmationBytes, inviteUrl, packFolder, pairingTarget, parseInvite } from "./protocol.js";
 import { droppedFiles, localPath, saveFile, saveFiles } from "./workspace.js";
 import { workspaceFeedback, workspacePanel } from "./workspace-panel.js";
 import { activityPanel } from "./activity-panel.js";
 import { $, addButton, hidden, text, toast, trackNavigation } from "./ui.js";
-import { Transfers } from "./transfers.js";
+import { bytes, Transfers } from "./transfers.js";
 import { clipboardPanel } from "./clipboard-panel.js";
 import { Mesh } from "./mesh.js";
 import { receiveStore } from "./storage.js";
@@ -218,7 +218,7 @@ function startDirect(mode, inviteOrCode, target) {
 }
 
 async function commitFile(row,blob) {
-  const file = await saveFile(row.relative ?? row.name,blob);
+  const file = await saveFile(row.relative ?? row.name,blob,{store:row.store});
   row.savedPath = file.path;
   row.savedFile = file;
   workspace.add(file);
@@ -249,7 +249,7 @@ const workspace = workspacePanel({
     paint();
   }
 });
-const paint = activityPanel(engines,{copy,copyImage,reveal:workspace.reveal,afterClear:pruneHistory});
+const paint = activityPanel(engines,{copy,copyImage,reveal:workspace.reveal,remove:workspace.remove,afterClear:pruneHistory});
 mesh = new Mesh(renderRoom,paint,commitFile,receiveStore,clipboard);
 primaryTransfers = directEngine(()=>{});
 let roomFiles = [], roomOpener, roomSendScope, recipientSnapshot, recipientSignature;
@@ -408,7 +408,7 @@ roomDialog.addEventListener("close",()=>{
   recipientSnapshot = undefined;
 });
 function directEngine(ready) {
-  const engine = new Transfers(paint, ready, (id,size,budget)=>mesh.receiveStorage(engine.session+"-"+id,size,budget),
+  const engine = new Transfers(paint, ready, (id,size,budget,kind)=>mesh.receiveStorage(engine.session+"-"+id,size,budget,kind),
     clipboard, commitFile);
   return engine;
 }
@@ -604,10 +604,15 @@ async function sendWorkspace(files, link, engine) {
   return true;
 }
 
+let importing;
+handle("cancel-import",()=>importing?.abort());
 async function importFiles(read) {
   if (folderBusy) return;
   const peer = soloPeer(), link = peer?.engine.link;
   folderBusy = true; workState();
+  importing = new AbortController();
+  const {signal} = importing;
+  hidden("cancel-import",false);
   lastImported = [];
   lastImportShared = false;
   hidden("room-import-send",true);
@@ -619,23 +624,36 @@ async function importFiles(read) {
   try {
     const entries = await read();
     if (!entries.length) { workspaceFeedback("workspace-import","empty","没有可添加的文件","空文件夹会跳过。"); return; }
-    if (entries.length > 5000 || entries.some(f => f.blob.size > maxFile))
-      throw new Error("一次最多添加 5000 个文件，单个文件最多 1 GiB。");
-    meter.max = entries.length;
+    signal.throwIfAborted();
+    if (entries.length > 5000) throw new Error("一次最多添加 5000 个文件。");
+    const total = entries.reduce((n,f)=>n+f.blob.size,0);
+    meter.max = total || entries.length;
     text("import-detail","共 " + entries.length + " 项，正在保存…");
-    for await (const file of saveFiles(entries)) {
+    let saved = 0, last = -Infinity;
+    const progress = n => {
+      if (n && performance.now()-last < 80) return;
+      last = performance.now();
+      meter.value = total ? saved+n : files.length;
+      text("import-detail",files.length + " / " + entries.length + " 项 · " + bytes(saved+n) + " / " + bytes(total));
+    };
+    for await (const file of saveFiles(entries,{signal,progress})) {
       files.push(file);
-      meter.value = files.length;
-      text("import-detail",files.length + " / " + entries.length + " 项");
+      saved += file.blob.size;
+      progress(0);
     }
+    signal.throwIfAborted();
+    hidden("cancel-import",true);
     lastImportShared = !!link && peer === soloPeer() && link === peer.engine.link &&
       await sendWorkspace(files,link,peer.engine);
     const sharing = lastImportShared;
     workspaceFeedback("workspace-import","saved","已存入共享工作区",files.length + " 项 · " + (sharing ? "发送进度见传输记录" : "保留在本机"));
     meter.hidden = true;
   } catch (e) {
-    workspaceFeedback("workspace-import","error","操作未完成",(files.length ? "已保存 " + files.length + " 项。" : "") + e.message);
+    if (signal.aborted) workspaceFeedback("workspace-import","empty","已取消添加","已保存 " + files.length + " 项，未发给其他设备。");
+    else workspaceFeedback("workspace-import","error","操作未完成",(files.length ? "已保存 " + files.length + " 项。" : "") + e.message);
   } finally {
+    importing = null;
+    hidden("cancel-import",true);
     for (const file of files) workspace.add(file);
     lastImported = files;
     hidden("room-import-send",!files.length || !usablePeers().length || lastImportShared);

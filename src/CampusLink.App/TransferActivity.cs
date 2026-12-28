@@ -9,6 +9,7 @@ internal sealed class TransferActivity : Border
 {
     private const int PageSize=24;
     private readonly List<Item> items=[];
+    internal readonly HashSet<Item> Live=[];
     private readonly List<Item> visible=[];
     private readonly StackPanel list=new();
     private readonly TextBlock summary=Text("","Soft");
@@ -25,7 +26,7 @@ internal sealed class TransferActivity : Border
     private int limit=PageSize;
     private bool scheduled;
     internal event Action<int,int,int>? ActiveChanged;
-    internal event Action<IReadOnlySet<Item>>? CompletedCleared;
+    internal event Action<IReadOnlySet<Item>>? RecordsCleared;
 
     internal TransferActivity()
     {
@@ -95,8 +96,20 @@ internal sealed class TransferActivity : Border
     internal void Remove(Item item)
     {
         if (!items.Remove(item)) return;
+        Live.Remove(item);
         counts[item.Bucket]--;
         Schedule();
+    }
+
+    private void DeleteRecord(Item item)
+    {
+        var stage=item.Stage;
+        if (!item.Deletable || !PopupWindow.Confirm(Window.GetWindow(this),"删除这条传输记录？",
+            $"删除「{item.Name}」的记录，不删除文件。删除后不能从这条记录重试。"+item.ForgetNote,"删除记录","trash")) return;
+        if (item.Stage!=stage || !item.Deletable || !items.Contains(item)) return;
+        item.Forget?.Invoke();
+        Remove(item);
+        RecordsCleared?.Invoke(new HashSet<Item>{item});
     }
 
     private void ClearFinished()
@@ -106,7 +119,7 @@ internal sealed class TransferActivity : Border
             $"清除本次运行中全部 {finished.Length} 条已完成记录，包括筛选外的记录。文件和未完成的传输会保留。","清除记录","trash")) return;
         var selected=finished.Where(i=>i.Bucket==4).ToHashSet();
         counts[4]-=items.RemoveAll(selected.Contains);
-        CompletedCleared?.Invoke(selected);
+        RecordsCleared?.Invoke(selected);
         Schedule();
     }
 
@@ -163,7 +176,9 @@ internal sealed class TransferActivity : Border
                 (query.Length==0 || i.Name.Contains(query,StringComparison.CurrentCultureIgnoreCase)
                 || i.Device.Contains(query,StringComparison.CurrentCultureIgnoreCase)
                 || i.Note.Contains(query,StringComparison.CurrentCultureIgnoreCase)))
-            .OrderBy(i=>i.Bucket).ToArray();
+            // A paused/canceled head must stay reachable even with thousands of
+            // pending files whose start depends on it.
+            .OrderBy(i=>i.Stage=="queued" ? 3.5 : i.Forget is not null ? 3 : i.Bucket).ToArray();
         string result=matches.Length==items.Count ? $"共 {items.Count} 项" : $"匹配 {matches.Length} / {items.Count} 项";
         var parts=new List<string>{result};
         if (counts[2]>0) parts.Add($"{counts[2]} 项进行中");
@@ -230,6 +245,18 @@ internal sealed class TransferActivity : Border
         internal string Stage="",Note="";
         internal int Bucket,Queued;
         internal long? Size,Bytes;
+        internal Guid Peer;
+        internal Action? Cancel,Forget;
+        internal string ForgetNote="";
+        internal bool Deletable => Bucket is 4 or 5 || Stage=="failed";
+        internal void Delete() => owner.DeleteRecord(this);
+        internal event Action? ProgressChanged;
+        private long lastPaint,start,initial;
+        internal string Rate => Stage is "sending" or "receiving" && Bytes>initial && Environment.TickCount64-start>=400
+            ? "  ·  "+FileSize.Format((Bytes.Value-initial)*1000d/(Environment.TickCount64-start))+"/s" : "";
+        internal string Percent => Bytes is long count && Size is >0 ? $" {Math.Floor(100d*count/Size.Value):0}%" : "";
+        internal string Amount => Size is long total ?
+            (Bytes is long count ? FileSize.Format(count)+" / " : "")+FileSize.Format(total) : "";
         internal Row? View;
         internal Action<Panel>? BuildActions;
         private object? actionState;
@@ -239,12 +266,21 @@ internal sealed class TransferActivity : Border
             int next=stage switch
             {
                 "waiting"=>1,
-                "preparing" or "sending" or "receiving" or "checking" or "offered"=>2,
+                "queued" or "packing" or "preparing" or "sending" or "receiving" or "checking" or "offered"=>2,
                 "paused" or "interrupted" or "failed"=>3,
                 "done"=>4,
                 _=>5
             };
             bool changed=Stage!=stage || Note!=note;
+            if (Stage!=stage)
+            {
+                start=Environment.TickCount64;
+                initial=bytes ?? 0;
+                if (next==2 && stage!="queued") owner.Live.Add(this);
+                else owner.Live.Remove(this);
+                if (next!=2) Cancel=null;
+                if (stage!="canceled") { Forget=null; ForgetNote=""; }
+            }
             if (next!=Bucket)
             {
                 if (Bucket>0) owner.counts[Bucket]--;
@@ -257,8 +293,13 @@ internal sealed class TransferActivity : Border
             Size=size ?? Size;
             Bytes=bytes;
             if (changed) owner.Schedule();
-            if (View is not null && (changed || bytes==size || Environment.TickCount64-View.LastPaint>=50))
-                View.Refresh(this);
+            if (changed && Deletable) View?.RenderActions(this);
+            if (changed || bytes==size || Environment.TickCount64-lastPaint>=80)
+            {
+                lastPaint=Environment.TickCount64;
+                View?.Refresh(this);
+                ProgressChanged?.Invoke();
+            }
         }
 
         internal void Controls(object? key,Action<Panel>? build=null)
@@ -272,7 +313,6 @@ internal sealed class TransferActivity : Border
 
     internal sealed class Row : Border
     {
-        internal long LastPaint { get; private set; }
         private readonly TextBlock status=Text("","Accent",true), detail=Text("","Soft"), note=Text("","Soft");
         private readonly ProgressBar meter=new() { Margin=new(0,7,0,1) };
         private readonly WrapPanel actions=new() { Margin=new(0,8,0,0) };
@@ -304,25 +344,24 @@ internal sealed class TransferActivity : Border
 
         internal void Refresh(Item item)
         {
-            LastPaint=Environment.TickCount64;
             status.Text=item.Stage switch
             {
-                "waiting"=>"等待接收","preparing"=>"正在准备","offered"=>"等待对方接收",
-                "receiving"=>"接收中","sending"=>"发送中","checking"=>item.Sending ? "等待对方校验" : "正在校验",
+                "queued"=>"排队中","packing"=>"打包中","waiting"=>"等待接收","preparing"=>"准备上传","offered"=>"等待对方接收",
+                "receiving"=>"下载中","sending"=>"上传中","checking"=>item.Sending ? "等待对方校验" : "正在校验",
                 "done"=>item.Sending ? "已发送" : "已接收","paused"=>"已暂停","interrupted"=>"已中断",
                 "canceled"=>"已取消","skipped"=>"已拒绝","abandoned"=>"已放弃",_=>"失败"
             };
             status.SetResourceReference(TextBlock.ForegroundProperty,item.Bucket switch
                 { 3=>"Warn",4=>"Success",5=>"Soft",_=>"Accent" });
-            bool progress=(item.Stage is "receiving" or "sending" or "paused" or "interrupted") && item.Bytes is not null;
-            if (progress && item.Size is >0) status.Text+=$" · {100d*item.Bytes/item.Size:0}%";
-            string size=item.Size is not long total ? "" : "  ·  "+(progress ? FileSize.Format(item.Bytes!.Value)+" / " : "")+FileSize.Format(total);
+            bool progress=(item.Stage is "receiving" or "sending" or "paused" or "interrupted" or "packing" or "preparing" or "checking") && item.Bytes is not null;
+            if (progress) status.Text+=item.Percent;
+            string size=item.Size is not long total ? "" : "  ·  "+(progress ? item.Amount+item.Rate : FileSize.Format(total));
             string queue=item.Queued>0 ? $"  ·  {item.Queued} 个排队中" : "";
             string who=(item.Sending ? "发往 " : "来自 ")+(string.IsNullOrWhiteSpace(item.Device) ? "对方设备" : item.Device);
             detail.Text=$"{who}{size}{queue}  ·  {item.At:HH:mm:ss}";
             note.Text=item.Note;
             note.Visibility=item.Note.Length==0 ? Visibility.Collapsed : Visibility.Visible;
-            meter.IsIndeterminate=item.Stage is "checking" or "preparing";
+            meter.IsIndeterminate=!progress && item.Stage is "checking" or "preparing";
             meter.Visibility=meter.IsIndeterminate || progress ? Visibility.Visible : Visibility.Collapsed;
             meter.Maximum=Math.Max(1,item.Size ?? 1);
             meter.Value=item.Bytes ?? 0;
@@ -332,7 +371,85 @@ internal sealed class TransferActivity : Border
         {
             actions.Children.Clear();
             item.BuildActions?.Invoke(actions);
+            if (item.Deletable)
+            {
+                var delete=Button("删除记录","trash",item.Delete);
+                delete.SetResourceReference(StyleProperty,"Quiet");
+                actions.Children.Add(delete);
+            }
             actions.Visibility=actions.Children.Count>0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+    }
+
+    // The workbench and floating file window share the same live items as the
+    // history page. No second transfer queue, and no dependency on its filters.
+    internal sealed class Strip : StackPanel
+    {
+        private readonly Dictionary<Item,(FrameworkElement View,Action Update)> rows=[];
+
+        internal void ShowActive(TransferActivity feed,Guid? peer=null)
+        {
+            foreach (var (item,row) in rows.ToArray())
+            {
+                if (feed.Live.Contains(item) && (peer is null || peer==item.Peer)) continue;
+                item.ProgressChanged-=row.Update;
+                Children.Remove(row.View);
+                rows.Remove(item);
+            }
+            foreach (var item in feed.Live)
+            {
+                if (rows.ContainsKey(item) || peer is not null && item.Peer!=peer) continue;
+                var view=new Border { Margin=new(0,0,0,8),Padding=new(10,8,10,8) };
+                view.SetResourceReference(StyleProperty,"WorkspaceState");
+                var heading=new DockPanel();
+                string direction=item.Sending ? "上传" : "下载";
+                var cancel=Button("取消","close",()=>item.Cancel?.Invoke());
+                AutomationProperties.SetName(cancel,"取消"+direction+" "+item.Name);
+                cancel.SetResourceReference(StyleProperty,"Quiet");
+                DockPanel.SetDock(cancel,Dock.Right);
+                heading.Children.Add(cancel);
+                var status=Text("","Accent",true);
+                status.Margin=new(0,0,9,0);
+                status.VerticalAlignment=VerticalAlignment.Center;
+                heading.Children.Add(status);
+                var title=Text(item.Name,"Ink",true);
+                title.TextWrapping=TextWrapping.NoWrap;
+                title.TextTrimming=TextTrimming.CharacterEllipsis;
+                title.VerticalAlignment=VerticalAlignment.Center;
+                title.ToolTip=item.Name;
+                heading.Children.Add(title);
+                var info=Text("","Soft");
+                info.TextTrimming=TextTrimming.CharacterEllipsis;
+                info.TextWrapping=TextWrapping.NoWrap;
+                var meter=new ProgressBar { Margin=new(0,6,0,0) };
+                AutomationProperties.SetName(meter,direction+"进度 "+item.Name);
+                view.Child=new StackPanel { Children={heading,info,meter} };
+                rows[item]=(view,Update);
+                item.ProgressChanged+=Update;
+                Children.Add(view);
+                Update();
+
+                void Update()
+                {
+                    status.Text=(item.Stage switch {
+                        "packing"=>"打包中","preparing"=>"准备上传","checking"=>item.Sending ? "等待校验" : "正在校验",
+                        "offered"=>"等待接收",_=>direction })+item.Percent;
+                    info.Text=(item.Size is null ? "" : item.Amount+item.Rate+"  ·  ")+item.Device;
+                    info.ToolTip=info.Text;
+                    cancel.Visibility=item.Cancel is not null && item.Stage!="checking" ? Visibility.Visible : Visibility.Collapsed;
+                    meter.Visibility=item.Stage=="offered" ? Visibility.Collapsed : Visibility.Visible;
+                    meter.IsIndeterminate=item.Bytes is null;
+                    meter.Maximum=Math.Max(1,item.Size ?? 1);
+                    meter.Value=item.Bytes ?? 0;
+                }
+            }
+        }
+
+        internal void ClearRows()
+        {
+            foreach (var (item,row) in rows) item.ProgressChanged-=row.Update;
+            rows.Clear();
+            Children.Clear();
         }
     }
 }

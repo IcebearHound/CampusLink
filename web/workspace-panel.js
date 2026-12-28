@@ -287,6 +287,7 @@ export function workspacePanel({send,inUse,onRemove}) {
   void load();
   return {
     add(file) { files.set(file.pathKey,file); schedule(); },
+    remove(file,opener) { return requestRemoval([file],opener); },
     reveal(file) {
       reveal = file;
       enter(file.path.split("/").slice(0,-1));

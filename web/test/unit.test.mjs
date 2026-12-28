@@ -288,8 +288,13 @@ test("large offers wait before opening storage; the boundary and legacy gate are
     send({type:"cancel",id:exact});
     await until(() => row(b).status === "canceled");
     const id = crypto.randomUUID();
-    send({...offer,id,size:100_000_001});
+    const size = 2**32+17;
+    assert.equal(validOffer({...offer,id,size,relative:"folder/size.bin",group:{id:crypto.randomUUID(),size:2**43}}),true);
+    for (const invalid of [-1,0.5,Number.MAX_SAFE_INTEGER+1])
+      assert.equal(validOffer({...offer,id,size:invalid}),false);
+    send({...offer,id,size});
     await until(() => row(b).status === "waiting");
+    assert.equal(row(b).size,size);
     assert.equal(opened,1);
     x.send(new ArrayBuffer(10));
     await b.inbox;

@@ -56,10 +56,21 @@ public partial class WidgetWindow : Window
         }
         main.ConnectionViewChanged += RefreshDropCard;
         main.WorkspaceContentsChanged += RefreshWorkspace;
+        var strip=new TransferActivity.Strip();
+        LiveTransfers.Content=strip;
+        void ShowActive(int waiting,int active,int stopped)
+        {
+            strip.ShowActive(main.Activity,transfer?.Target.Peer);
+            UpdateSelectionFooter();
+        }
+        main.Activity.ActiveChanged+=ShowActive;
+        strip.ShowActive(main.Activity,transfer?.Target.Peer);
         Closed += (_, _) =>
         {
             main.ConnectionViewChanged -= RefreshDropCard;
             main.WorkspaceContentsChanged -= RefreshWorkspace;
+            main.Activity.ActiveChanged-=ShowActive;
+            strip.ClearRows();
             ClearDrag();
             hintClock.Stop();
         };
@@ -400,7 +411,7 @@ public partial class WidgetWindow : Window
         SendSelection.ToolTip=!CanSend ? "先连接设备，再发送文件" : SendSelection.IsEnabled
             ? WidgetPeer.Text+" · Ctrl+Enter" : "正在处理文件，请稍候";
         RemoveSelection.IsEnabled=count>0 && CanRemoveSelection;
-        RemoveSelection.ToolTip=RemoveSelection.IsEnabled ? "移出共享区 · Delete" : "请在连接和文件操作结束后移除";
+        RemoveSelection.ToolTip=RemoveSelection.IsEnabled ? "移出共享区 · Delete" : "请先完成或取消文件操作";
     }
     private void ClearSelection(object sender, RoutedEventArgs e)
     {
@@ -441,7 +452,7 @@ public partial class WidgetWindow : Window
     {
         var selected = SelectedRows();
         if (selected.Length == 0 || displayedFiles is not { } files) return;
-        if (!CanRemoveSelection) { Notice("请在连接和文件操作结束后移除。"); return; }
+        if (!CanRemoveSelection) { Notice("请先完成或取消文件操作。"); return; }
         var items = selected.Select(row => row.Entry).ToArray();
         if (!WorkspaceRemoval.Confirm(this,"移出本机共享区？",items)) return;
         if (!ReferenceEquals(files,Files)) { Notice("工作区已切换，未移除文件。"); return; }

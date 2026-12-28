@@ -143,9 +143,12 @@
       </DataTemplate></ListBox.ItemTemplate>
     </ListBox>
    </Grid>
-   <Border x:Name="WidgetNotice" Grid.Row="3" Visibility="Collapsed" CornerRadius="8" Background="{DynamicResource Tint}" Padding="9,6" Margin="0,5,0,0">
+   <StackPanel Grid.Row="3">
+   <ScrollViewer x:Name="LiveTransfers" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" MaxHeight="110"/>
+   <Border x:Name="WidgetNotice" Visibility="Collapsed" CornerRadius="8" Background="{DynamicResource Tint}" Padding="9,6" Margin="0,5,0,0">
     <TextBlock x:Name="NoticeText" TextWrapping="Wrap" MaxHeight="40" TextTrimming="CharacterEllipsis" FontSize="12" AutomationProperties.LiveSetting="Polite"/>
    </Border>
+   </StackPanel>
    <Grid Grid.Row="4" Margin="0,6,0,0" MinHeight="30">
     <DockPanel x:Name="WorkspaceFooter">
      <Button DockPanel.Dock="Right" ui:Glyph.Icon="external" Content="打开共享文件夹" Click="OpenFolder" Style="{StaticResource Quiet}" Padding="5,3" MinHeight="28" FontSize="12"/>

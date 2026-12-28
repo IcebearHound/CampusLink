@@ -173,6 +173,47 @@ test("small files persist when neither OPFS nor IndexedDB Blob writes are availa
   await expect(page.locator("#workspace-state")).toContainText("工作区还没有文件");
 });
 
+test("canceling a local import leaves no partial workspace file",async ({page})=>{
+  await page.goto("./");
+  await page.locator("#files").evaluate(input=>{
+    const dt=new DataTransfer();
+    dt.items.add(new File([new Uint8Array(16*1024*1024)],"cancel.bin"));
+    input.files=dt.files;
+    input.dispatchEvent(new Event("change",{bubbles:true}));
+    document.getElementById("cancel-import").click();
+  });
+  await expect(page.locator("#import-title")).toHaveText("已取消添加");
+  await expect(page.locator("#workspace-files li")).toHaveCount(0);
+  await expect(page.locator("#choose-files")).toBeEnabled();
+});
+
+test("large files persist and can be removed without OPFS",async ({page})=>{
+  await page.addInitScript(()=>Object.defineProperty(navigator.storage,"getDirectory",{value:undefined}));
+  await page.goto("./");
+  await page.locator("#files").evaluate(input=>{
+    const dt=new DataTransfer();
+    dt.items.add(new File([new Uint8Array(64*1024*1024),"end"],"blocks.bin"));
+    input.files=dt.files;
+    input.dispatchEvent(new Event("change",{bubbles:true}));
+  });
+  const row=page.locator("#workspace-files li").filter({hasText:"blocks.bin"});
+  await expect(row).toBeVisible({timeout:20000});
+  await page.reload();
+  await expect(row).toBeVisible({timeout:20000});
+  expect(await row.getByRole("link").evaluate(async a=>
+    (await fetch(a.href,{headers:{Range:"bytes=67108864-"}})).text())).toBe("end");
+  await row.getByRole("button",{name:"移除 blocks.bin"}).click();
+  await page.locator("#confirm-action").click();
+  await expect(row).toHaveCount(0);
+  expect(await page.evaluate(()=>new Promise(resolve=>{
+    const request=indexedDB.open("campuslink-file-blocks");
+    request.onsuccess=()=>{
+      const count=request.result.transaction("blocks").objectStore("blocks").count();
+      count.onsuccess=()=>resolve(count.result);
+    };
+  }))).toBe(0);
+});
+
 test("a storage permission change keeps other downloads usable and allows retry",async ({page},info)=>{
   await page.goto("./");
   await page.locator("#files").setInputFiles(file("磁盘.txt",7));
