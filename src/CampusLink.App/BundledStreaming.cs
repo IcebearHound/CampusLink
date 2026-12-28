@@ -5,12 +5,18 @@ using System.Net.Sockets;
 
 namespace CampusLink.App;
 
-internal sealed record StreamComponent(string Archive,string Executable);
+internal sealed record StreamComponent(string Folder,string Executable)
+{
+    // Keep existing profiles, pairing keys and path-specific firewall rules.
+    internal const string Revision="cl1";
+    internal string Archive=>Folder+"-"+Revision+".zip";
+}
 
 internal sealed class BundledStreaming(string profileRoot,string? appRoot=null)
 {
-    internal static readonly StreamComponent Client=new("Moonlight-VPlus-Portable-x64-6.5.11.zip","Moonlight.exe");
-    internal static readonly StreamComponent Host=new("Sunshine.v2026.1202.Portable-x64.zip",Path.Combine("Sunshine","sunshine.exe"));
+    internal static readonly StreamComponent Client=new("Moonlight-VPlus-Portable-x64-6.5.11","Moonlight.exe");
+    internal static readonly StreamComponent Host=new("Sunshine.v2026.1202.Portable-x64",Path.Combine("Sunshine","sunshine.exe"));
+    internal const string RevisionFile=".campuslink-"+StreamComponent.Revision;
     private const string ClientPreferences=@"Moonlight Game Streaming Project\Moonlight.ini";
     internal static bool Present => File.Exists(Path.Combine(AppContext.BaseDirectory,"StreamComponents",Client.Archive)) &&
         File.Exists(Path.Combine(AppContext.BaseDirectory,"StreamComponents",Host.Archive));
@@ -20,20 +26,20 @@ internal sealed class BundledStreaming(string profileRoot,string? appRoot=null)
 
     internal bool Available(StreamComponent component) => File.Exists(Path.Combine(packages,component.Archive));
 
-    internal string HostPath => Path.Combine(root,Path.GetFileNameWithoutExtension(Host.Archive),Host.Executable);
+    internal string HostPath => Path.Combine(InstallFolder(Host,false),Host.Executable);
 
     internal async Task WarmManagedClientAsync()
     {
         // Local files only. PrepareAsync's installation gate also covers a
         // request arriving while the first extraction is still in progress.
-        if (!Available(Client) || File.Exists(Path.Combine(InstallFolder(Client,true),Client.Executable))) return;
+        if (!Available(Client) || File.Exists(Path.Combine(InstallFolder(Client,true),RevisionFile))) return;
         try { await PrepareAsync(Client,CancellationToken.None,managedClient:true).ConfigureAwait(false); }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
         { /* A subsequent desktop request will surface any install error. */ }
     }
 
     private string InstallFolder(StreamComponent component,bool managed) =>
-        Path.Combine(root,(managed ? "managed-" : "")+Path.GetFileNameWithoutExtension(component.Archive));
+        Path.Combine(root,(managed ? "managed-" : "")+component.Folder);
 
     internal async Task<string> PrepareAsync(StreamComponent component,CancellationToken token,bool managedClient=false)
     {
@@ -46,6 +52,11 @@ internal sealed class BundledStreaming(string profileRoot,string? appRoot=null)
         {
             if (File.Exists(executable))
             {
+                if (!File.Exists(Path.Combine(install,RevisionFile)))
+                {
+                    if (!Available(component)) throw new IOException("缺少新版串流组件，请用完整的 CampusLink 安装包更新。");
+                    await Task.Run(()=>UpgradeExecutable(archive,component,install,executable,token),token).ConfigureAwait(false);
+                }
                 if (managedClient)
                     await Task.Run(()=>ConfigureManagedClient(Path.Combine(install,ClientPreferences)),token).ConfigureAwait(false);
                 return executable;
@@ -83,6 +94,7 @@ internal sealed class BundledStreaming(string profileRoot,string? appRoot=null)
                         Directory.CreateDirectory(config);
                         File.WriteAllText(Path.Combine(config,"sunshine.conf"),HostDefaults);
                     }
+                    File.WriteAllText(Path.Combine(stage,RevisionFile),"");
                     token.ThrowIfCancellationRequested();
                     Directory.Move(stage,install);
                     return executable;
@@ -95,6 +107,26 @@ internal sealed class BundledStreaming(string profileRoot,string? appRoot=null)
             },token).ConfigureAwait(false);
         }
         finally { installGate.Release(); }
+    }
+
+    // Only the executable differs from the upstream portable build. A locked
+    // executable must fail the upgrade, not silently negotiate live pause.
+    private static void UpgradeExecutable(string archive,StreamComponent component,string install,string executable,CancellationToken token)
+    {
+        using var zip=ZipFile.OpenRead(archive);
+        var entry=zip.GetEntry(component.Executable.Replace('\\','/'))
+            ?? throw new InvalidDataException("安装包中的串流组件不完整。");
+        string temp=executable+"."+Guid.NewGuid().ToString("N")+".tmp";
+        try
+        {
+            entry.ExtractToFile(temp);
+            token.ThrowIfCancellationRequested();
+            try { File.Move(temp,executable,overwrite:true); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            { throw new IOException("串流组件无法更新，请关闭正在运行的 Moonlight 或 Sunshine 后重试。",ex); }
+            File.WriteAllText(Path.Combine(install,RevisionFile),"");
+        }
+        finally { File.Delete(temp); }
     }
 
     private static Task ExtractAsync(string archive,string stage,CancellationToken token)

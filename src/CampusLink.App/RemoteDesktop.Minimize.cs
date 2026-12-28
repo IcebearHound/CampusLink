@@ -2,9 +2,11 @@ namespace CampusLink.App;
 
 internal sealed partial class RemoteDesktop
 {
-    // Streaming peers acknowledge ViewerDisplay before we close the media
-    // process. Older hosts would mistake the pause for a lost video session.
+    // 2.0.4 closes the media process after an acknowledgement. New peers
+    // gate the existing encoder instead; never send this mode to an old host.
     internal const byte StreamPauseFeature=1<<6;
+    internal const byte LivePauseFeature=1<<7;
+    internal const byte PauseVideo=2;
 
     private void UpdateViewerDisplay(Session s)
     {
@@ -17,28 +19,50 @@ internal sealed partial class RemoteDesktop
 
     private void StreamDisplay(Session s,ReadOnlySpan<byte> body)
     {
-        if (s.AwaitingPin || body.Length!=1 || body[0]>1) return;
-        bool pause=body[0]==0;
+        if (s.AwaitingPin || body.Length!=1 || body[0]>PauseVideo) return;
         if (s.Phase==Phase.Viewing)
         {
-            if (pause) s.PauseAck?.TrySetResult();
+            if (body[0]==0) s.PauseAck?.TrySetResult();
             return;
         }
         if (s.Phase!=Phase.Hosting) return;
-        if (pause)
+        if (body[0]!=1)
         {
+            if (body[0]==PauseVideo)
+            {
+                if (s.MediaPaused || s.HostVideoGate is not { Ready:true } gate) return;
+                gate.SetPaused(true);
+            }
+            else if (s.HostVideoGate?.Paused==true) return;
             s.MediaPaused=true;
             s.PreviewHost?.Stop();
             if (s.InputHelper is { Active:false } pending) pending.Stop();
             s.RefreshInputMenu?.Invoke();
-            Send(s,DesktopMessage.ViewerDisplay,[0]);
+            if (body[0]==0) Send(s,DesktopMessage.ViewerDisplay,[0]);
         }
         else if (s.MediaPaused)
         {
             s.MediaPaused=false;
-            s.MediaResumed=clock.GetTimestamp();
+            if (s.HostVideoGate is { Paused:true } gate) gate.SetPaused(false);
+            else s.MediaResumed=clock.GetTimestamp();
             s.RefreshInputMenu?.Invoke();
         }
+    }
+
+    private void UpdateLiveVideo(Session s,MoonlightViewer viewer,MoonlightQualityPolicy quality,bool minimized)
+    {
+        if (session!=s || s.StreamViewer!=viewer || viewer.StreamClosed ||
+            s.StreamProcess is not { } process) return;
+        // Moonlight signals readiness only after decoding its first keyframe.
+        // Its normal startup timeout must still work if minimized during launch.
+        bool pause=minimized && process.VideoGate.Ready;
+        if (s.MediaPaused==pause) return;
+        process.VideoGate.SetPaused(pause);
+        s.MediaPaused=pause;
+        // Time with no pictures is neither sustained loss nor evidence for a
+        // higher tier. Require fresh observations before changing the session.
+        if (!pause) quality.ResumeObservations();
+        Send(s,DesktopMessage.ViewerDisplay,[pause ? PauseVideo : (byte)1]);
     }
 
     private async Task<bool> PauseMediaAsync(Session s,MoonlightViewer viewer,CancellationToken token)

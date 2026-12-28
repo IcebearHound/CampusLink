@@ -87,6 +87,7 @@ public partial class MainWindow
 
     internal void RefreshClipboardBinding()
     {
+        clipboardBridge?.RefreshBinding();
         if (bindingToggle is null) return;
         var live = browser.ClipboardBinding;
         bool enabled = live?.Enabled == true, active = live?.Active == true;

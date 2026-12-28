@@ -5,18 +5,17 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 [IO.Directory]::CreateDirectory($CacheDirectory) > $null
+$release = 'https://github.com/IcebearHound/CampusLink/releases/download/stream-video-v1'
 $components = @(
     @{
-        Name = 'Sunshine.v2026.1202.Portable-x64.zip'
-        Url = 'https://github.com/AlkaidLab/foundation-sunshine/releases/download/v2026.1202.61647.%E6%9D%82%E9%B1%BC/Sunshine.v2026.1202.Portable-x64.zip'
-        Sha256 = '3213241ffac0404e175babf41fca24ad18be1120c9998a44a24f242cc08e3c88'
-        Required = @('Sunshine/sunshine.exe', 'Sunshine/assets/apps.json', 'Sunshine/LICENSE', 'Sunshine/NOTICE')
+        Name = 'Sunshine.v2026.1202.Portable-x64-cl1.zip'
+        Sha256 = '656d384a5e75037a7111074f3cfaac9fa9f879504646178b8d9edf6f49023d06'
+        Required = @('Sunshine/sunshine.exe', 'Sunshine/assets/apps.json', 'Sunshine/LICENSE', 'Sunshine/NOTICE', 'sunshine.patch')
     },
     @{
-        Name = 'Moonlight-VPlus-Portable-x64-6.5.11.zip'
-        Url = 'https://github.com/qiin2333/moonlight-qt/releases/download/v6.5.11/Moonlight-VPlus-Portable-x64-6.5.11.zip'
-        Sha256 = '60aebf6f176eaf1a0bb9ac2171732a190ae018fc6f5bca105520b654e2d41c72'
-        Required = @('Moonlight.exe', 'portable.dat', 'Qt6Core.dll', 'SDL2.dll', 'SDL3.dll')
+        Name = 'Moonlight-VPlus-Portable-x64-6.5.11-cl1.zip'
+        Sha256 = 'ff1f41a7ba72cb610436a114cd3bd2e32f6ad132543003839e311ba8152b3d5c'
+        Required = @('Moonlight.exe', 'portable.dat', 'Qt6Core.dll', 'SDL2.dll', 'SDL3.dll', 'moonlight.patch')
     }
 )
 foreach ($component in $components) {
@@ -25,16 +24,16 @@ foreach ($component in $components) {
     if (!(Test-Path -LiteralPath $archive -PathType Leaf)) {
         $staged = $archive + '.' + [guid]::NewGuid().ToString('N') + '.partial'
         try {
-            Invoke-WebRequest -Uri $component.Url -OutFile $staged
+            Invoke-WebRequest -Uri "$release/$($component.Name)" -OutFile $staged
             if ((Get-FileHash -LiteralPath $staged -Algorithm SHA256).Hash -ne $component.Sha256) {
-                throw "The upstream SHA-256 does not match: $($component.Name)"
+                throw "The component SHA-256 does not match: $($component.Name)"
             }
             Move-Item -LiteralPath $staged -Destination $archive -Force
         } finally {
             if (Test-Path -LiteralPath $staged) { Remove-Item -LiteralPath $staged }
         }
     } elseif ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $component.Sha256) {
-        throw "The cached upstream archive failed integrity verification: $archive"
+        throw "The cached component archive failed integrity verification: $archive"
     }
     $zip = [IO.Compression.ZipFile]::OpenRead($archive)
     try {

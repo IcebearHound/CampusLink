@@ -61,7 +61,8 @@ internal sealed partial class RemoteDesktop : IDisposable
         public StreamRecovery? Recovery;
         public StreamProfiles FirewallIssue;
         public MoonlightViewer? StreamViewer;
-        public bool SupportsStreamPause, MediaPaused;
+        public bool SupportsStreamPause, SupportsLivePause, MediaPaused;
+        public StreamVideoGate? HostVideoGate;
         public TaskCompletionSource? PauseAck;
         public long? MediaResumed;
         public Action<MoonlightViewer>? RestoreAdminInput;

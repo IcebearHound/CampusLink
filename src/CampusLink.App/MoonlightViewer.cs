@@ -33,6 +33,8 @@ internal sealed partial class MoonlightViewer : Window
     private WindowPlacement placement;
     private int originalStyle;
     private bool fullscreen, focused, streamForeground, closed;
+    private bool minimized;
+    internal event Action<bool>? MinimizedChanged;
 
     internal MoonlightViewer(nint stream,string title,bool clipboard,Action<bool> syncClipboard,
         Action<bool> focusChanged,Action stop,Action displayOff,Func<bool> getSystemShortcuts,Func<bool,bool> setSystemShortcuts,
@@ -199,13 +201,21 @@ internal sealed partial class MoonlightViewer : Window
         fullscreenControls.Visibility=fullscreen || !HasWindowedFrame(GetWindowLong(stream,StyleIndex))
             ? Visibility.Visible : Visibility.Collapsed;
         var foreground=GetForegroundWindow();
-        bool streamActive=foreground==stream && !IsIconic(stream);
+        bool iconic=IsIconic(stream);
+        if (minimized!=iconic)
+        {
+            minimized=iconic;
+            if (iconic) ReleaseAdminInput();
+            MinimizedChanged?.Invoke(iconic);
+            if (closed) return;
+        }
+        bool streamActive=foreground==stream && !iconic;
         pointerGuard.Track(stream,streamActive,GameMouse);
         // SDL regrabs system keys on focus gain. Keep the fullscreen Escape ahead of its hook.
         if (streamActive && !streamForeground) keys.TryInstall(prioritize:true);
         streamForeground=streamActive;
         TrackAutoMouse(streamActive);
-        bool active=!IsIconic(stream) &&
+        bool active=!iconic &&
             (streamActive || foreground==new WindowInteropHelper(this).Handle || hud.Menu.IsOpen);
         if (active==focused) return;
         focused=active;

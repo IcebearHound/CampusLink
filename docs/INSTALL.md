@@ -49,7 +49,7 @@ Windows + .NET 10 SDK + [Inno Setup](https://jrsoftware.org/isdl.php) 6.7.3 或�
 
 跨平台传输使用 [libdatachannel v0.25.0 的官方 Windows x64 构建](https://github.com/paullouisageneau/libdatachannel/releases/tag/v0.25.0)；对应源代码及依赖版本见[上游源码](https://github.com/paullouisageneau/libdatachannel/tree/v0.25.0)，授权文本随安装包提供。运行时随程序打包，不需要 WebView2。Windows 远程桌面使用系统 DXGI 屏幕捕获，随包附带的 Vortice 和 SharpGen 组件见 [MIT 授权](licenses/DesktopCapture-MIT.txt)。
 
-两种 Windows 包都内置 [IPv6 自适应串流组件](licenses/Streaming-Components.md)。构建脚本按固定版本和上游摘要校验归档。首次打开支持串流的连接面板或用桌面快捷方式重连时，会提前解包本机客户端。安装时不启动主机或添加防火墙规则。
+两种 Windows 包都内置 [IPv6 自适应串流组件](licenses/Streaming-Components.md)。构建脚本按固定版本和发行摘要校验归档。首次打开支持串流的连接面板或用桌面快捷方式重连时，会提前解包本机客户端。安装时不启动主机或添加防火墙规则。
 
 这会从同一份发布内容生成 `artifacts/CampusLink-<版本>-win-x64-Setup.exe` 和便携 ZIP。Setup 将 [CodexQuota 的 MIT 授权界面](licenses/CodexQuota-MIT.txt)编译为独立的 WPF 前端，由 Inno Setup 后端写入程序文件；前端不进入应用目录或更新包。若未找到本机编译器，可把环境变量 `ISCC` 设为 `ISCC.exe` 的完整路径。GitHub 发布运行器使用校验过的 Inno Setup 7.1.1。
 
@@ -64,5 +64,7 @@ dotnet run --project tests/CampusLink.DesktopProbe -c Release -- --trusted-recon
 ~~~
 
 发布流水线会先检查线上 WebRTC 配对服务。涉及接口变更时，按[云配对部署与验收](CLOUD_PAIRING.md)安排 Worker 更新；退役接口应等新版应用和网页均已发布，再切换并验证。
+
+验证[内置串流组件](licenses/Streaming-Components.md)时，请在已解锁、有显示输出且未运行 Sunshine 的独立 Windows 测试桌面执行 `./scripts/get-stream-components.ps1`，然后执行 `dotnet run --project tests/CampusLink.DesktopProbe -c Release -- --video-pause-loopback`。测试使用临时配置，仅在本机回环地址配对并串流该测试桌面，核对暂停 12 秒期间的帧计数和恢复后的会话编号。
 
 若需要给已发布的版本补装安装包，用 `./scripts/package-installer.ps1 -PortableZip <该版本已发布的ZIP>` 重打安装器，不重建或替换原 ZIP。

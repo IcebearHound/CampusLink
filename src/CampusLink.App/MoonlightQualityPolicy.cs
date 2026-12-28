@@ -83,9 +83,14 @@ internal sealed class MoonlightQualityPolicy
 
     internal void Started()
     {
+        ResumeObservations();
+        poor=false; // Moonlight considers a newly started stream good until it detects video loss.
+    }
+
+    internal void ResumeObservations()
+    {
         started=statusSince=clock.GetTimestamp();
         healthySince=motionSince=stalledSince=lastObservation=clearSince=null;
-        poor=false; // Moonlight considers a newly started stream good until it detects video loss.
     }
 
     internal void ConnectionChanged(bool poor)

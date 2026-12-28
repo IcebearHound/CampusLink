@@ -49,11 +49,23 @@ internal static class MoonlightProbe
             string ini=Path.Combine(Path.GetDirectoryName(client)!,"Moonlight Game Streaming Project","Moonlight.ini");
             File.WriteAllText(ini,"[General]\nsunshineabr=false\n");
             File.AppendAllText(conf,"\nsunshine_name = Preserved\n");
+            // Simulate both legacy cache entries. The host firewall exception
+            // and Sunshine configuration are tied to the unmodified path.
+            Check(host==Path.Combine(profile,"stream-components","Sunshine.v2026.1202.Portable-x64","Sunshine","sunshine.exe")
+                && host==bundle.HostPath,"Host upgrade would invalidate existing firewall rules.");
+            foreach (var component in new[] { BundledStreaming.Host,BundledStreaming.Client })
+            {
+                string install=Path.Combine(profile,"stream-components",component.Folder);
+                File.Delete(Path.Combine(install,BundledStreaming.RevisionFile));
+                File.WriteAllText(Path.Combine(install,component.Executable),"legacy");
+            }
             Check(client==await bundle.PrepareAsync(BundledStreaming.Client,token) &&
                 !MoonlightStream.AdaptiveEnabled(client),"The component reinstated ABR over a saved preference.");
             Check(host==await bundle.PrepareAsync(BundledStreaming.Host,token) &&
                 File.ReadAllText(conf).Contains("sunshine_name = Preserved",StringComparison.Ordinal),
                 "The component discarded an edited host configuration.");
+            Check(new FileInfo(host).Length>1024 && new FileInfo(client).Length>1024,
+                "The old streaming executable survived a component upgrade.");
             string snapshot=Path.Combine(Path.GetDirectoryName(conf)!,"original_display_settings.json");
             File.WriteAllText(snapshot,"previous display mode");
             BundledStreamHost.PrepareDisplayRecovery(host,managed:true);

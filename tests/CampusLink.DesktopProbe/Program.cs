@@ -51,6 +51,11 @@ internal static partial class Program
         if (args is ["--managed-stream-child"]) { Thread.Sleep(TimeSpan.FromSeconds(30)); return 0; }
         if (args is ["--managed-stream-window" or "--managed-stream-mouse-toggle" or "--managed-stream-loss"])
         {
+            if (Environment.GetEnvironmentVariable(StreamVideoGate.Variable) is { } name)
+            {
+                using var ready=EventWaitHandle.OpenExisting(name+".ready");
+                ready.Set();
+            }
             using var window=new StreamFixture
             {
                 Text="Moonlight test stream",Width=680,Height=420,FormBorderStyle=System.Windows.Forms.FormBorderStyle.None
@@ -101,7 +106,7 @@ internal static partial class Program
             try
             {
                 using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(args.FirstOrDefault() is
-                    "--motion-bench" or "--scroll-bench" or "--streaming-desktop" ? 65 : 40));
+                    "--motion-bench" or "--scroll-bench" or "--streaming-desktop" or "--video-pause-loopback" ? 65 : 40));
                 if (args.FirstOrDefault()=="--known-settings") await KnownSettingsProbe.RunAsync(args.ElementAtOrDefault(1),limit.Token);
                 else if (args is ["--device-shortcuts"]) await RemoteShortcutProbe.RunAsync(limit.Token);
                 else if (args.FirstOrDefault()=="--remote-app-ui") await RemoteAppUi(args.ElementAtOrDefault(1));
@@ -111,6 +116,7 @@ internal static partial class Program
                 else if (args.FirstOrDefault()=="--viewer-preview") ViewerPreview(args.ElementAtOrDefault(1));
                 else if (args.FirstOrDefault()=="--viewer-window-layout") await ViewerWindowLayout(args.ElementAtOrDefault(1));
                 else if (args.FirstOrDefault()=="--moonlight") await MoonlightProbe.RunAsync(args.ElementAtOrDefault(1),limit.Token);
+                else if (args is ["--video-pause-loopback"]) await VideoPauseProbe.RunAsync(limit.Token);
                 else if (args is ["--stream-startup"])
                 {
                     await StreamStartupChecks.RunAsync(limit.Token);

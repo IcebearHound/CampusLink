@@ -4,7 +4,7 @@ on:
     inputs:
       component:
         type: choice
-        options: [both, sunshine, moonlight]
+        options: [both, sunshine, moonlight, verify]
         default: both
   push:
     branches: [main]
@@ -17,8 +17,26 @@ permissions:
 # Build the two modified GPL programs separately from CampusLink. The package
 # step pins reviewed binaries, not a mutable latest build or a CI cache.
 jobs:
+  verify:
+    if: inputs.component == 'verify'
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Test the pinned binaries on the isolated runner desktop
+        shell: pwsh
+        run: |
+          ./scripts/get-libdatachannel.ps1
+          ./scripts/get-stream-components.ps1
+          dotnet run --project tests/CampusLink.DesktopProbe -c Release -- --video-pause-loopback
+
   sunshine:
-    if: inputs.component != 'moonlight'
+    if: inputs.component != 'moonlight' && inputs.component != 'verify'
     runs-on: windows-latest
     timeout-minutes: 75
     env:
@@ -94,7 +112,7 @@ jobs:
           if-no-files-found: error
 
   moonlight:
-    if: inputs.component != 'sunshine'
+    if: inputs.component != 'sunshine' && inputs.component != 'verify'
     runs-on: windows-2022
     timeout-minutes: 45
     env:

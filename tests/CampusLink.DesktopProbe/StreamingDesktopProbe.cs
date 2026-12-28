@@ -264,6 +264,27 @@ internal static class StreamingDesktopProbe
             DesktopProtocol.Send(wire,DesktopMessage.Probe,hosting,new byte[8]);
             await Read(DesktopMessage.ProbeReply,hosting);
             Check(pausedField.GetValue(hostSession) is false,"Host did not resume stream monitoring.");
+            var hostCommand=new ProcessStartInfo();
+            using var hostGate=new StreamVideoGate(hostCommand);
+            hostSession.GetType().GetField("HostVideoGate")!.SetValue(hostSession,hostGate);
+            string eventName=hostCommand.Environment[StreamVideoGate.Variable]!;
+            using var hostSignal=EventWaitHandle.OpenExisting(eventName);
+            using var hostReady=EventWaitHandle.OpenExisting(eventName+".ready");
+            async Task DisplayState(byte state)
+            {
+                DesktopProtocol.Send(wire,DesktopMessage.ViewerDisplay,hosting,[state]);
+                DesktopProtocol.Send(wire,DesktopMessage.Probe,hosting,new byte[8]);
+                await Read(DesktopMessage.ProbeReply,hosting);
+            }
+            await DisplayState(RemoteDesktop.PauseVideo);
+            Check(!hostSignal.WaitOne(0),"Cannot gate video before the host encoder is ready.");
+            hostReady.Set();
+            await DisplayState(RemoteDesktop.PauseVideo);
+            await DisplayState(3);
+            Check(hostSignal.WaitOne(0) && pausedField.GetValue(hostSession) is true,
+                "Host did not pause its own encoder or accepted an invalid transition.");
+            await DisplayState(1);
+            Check(!hostSignal.WaitOne(0) && pausedField.GetValue(hostSession) is false,"Host encoder stayed paused.");
             clock.Advance(10);
             await Read(DesktopMessage.Pulse,hosting);
             DesktopProtocol.Send(wire,DesktopMessage.End,hosting);
@@ -638,7 +659,60 @@ internal static class StreamingDesktopProbe
             try { await loop; } catch (OperationCanceledException) when (!remote.SessionActive) { }
             Check(!remote.SessionActive && remote.Viewer is null && commands.Count==6,
                 "Peer stop during pause left a live session or restarted media.");
-            Console.WriteLine("PASS native minimize stopped media, retained heartbeat and signed grant, direct restore without retry");
+            Console.WriteLine("PASS legacy 2.0.4 pause, heartbeat, signed grant and restore without retry");
+
+            recovering=await StartStream("Requesting");
+            active=typeof(RemoteDesktop).GetField("session",flags)!.GetValue(remote)!;
+            life=(CancellationTokenSource)sessionType.GetField("Life")!.GetValue(active)!;
+            DesktopProtocol.Send(wire,DesktopMessage.RequestReceived,recovering,[1]);
+            DesktopProtocol.Send(wire,DesktopMessage.Features,recovering,
+                [RemoteDesktop.StreamPauseFeature | RemoteDesktop.LivePauseFeature | 1 | 1<<5]);
+            while (sessionType.GetField("FeaturesReceived")!.GetValue(active) is not true) await Task.Delay(10,token);
+            phase.SetValue(active,Enum.Parse(phase.FieldType,"Viewing"));
+            clipboardTransitions.Clear();
+            peerFiles.Clipboard!.SetDesktopSession(recovering);
+            typeof(RemoteDesktop).GetMethod("SetClipboardSession",flags)!.Invoke(remote,[active,true]);
+            while (!localFiles.Clipboard.Active || !peerFiles.Clipboard.Active) await Task.Delay(10,token);
+            var initialConsent=localFiles.Clipboard.CaptureConsent();
+            loop=RunMedia();
+            var live=await NextViewer(null);
+            media=(ManagedDesktopProcess)sessionType.GetField("StreamProcess")!.GetValue(active)!;
+            var nativeWindow=Find(media.Process.Id);
+            await Read(DesktopMessage.StreamAdminInput,recovering);
+            await Read(DesktopMessage.StreamAdminInput,recovering);
+            DesktopProtocol.Send(wire,DesktopMessage.StreamAdminInput,recovering,
+                [..Guid.NewGuid().ToByteArray(),..new StreamSourceSize(1920,1080).Encode(),2]);
+            await Read(DesktopMessage.StreamAdminInput,recovering);
+            var liveSigner=sessionType.GetField("InputSigner")!.GetValue(active);
+            for (int cycle=0;cycle<2;cycle++)
+            {
+                Check(PostMessage(nativeWindow,0x0112,0xf020,0),"Minimize live viewer");
+                await Read(DesktopMessage.ViewerDisplay,recovering);
+                Check(inbox.Current.AsSpan(DesktopProtocol.HeaderSize) is [RemoteDesktop.PauseVideo] &&
+                    media.VideoGate.Paused && live.Minimized && remote.Viewer is null,"Viewer closed instead of gating video.");
+                if (cycle==0)
+                {
+                    await Read(DesktopMessage.Pulse,recovering);
+                    Check(initialConsent==localFiles.Clipboard.CaptureConsent() && clipboardTransitions.SequenceEqual(new[]{true}),
+                        "Minimizing changed the active clipboard grant.");
+                    await CheckBackgroundClipboard(main,localFiles.Clipboard,peerFiles.Clipboard,recovering,token);
+                }
+                live.ActivateStream();
+                await Read(DesktopMessage.ViewerDisplay,recovering);
+                Check(inbox.Current.AsSpan(DesktopProtocol.HeaderSize) is [1] && !media.VideoGate.Paused &&
+                    !live.Minimized && !media.Process.HasExited && Find(media.Process.Id)==nativeWindow &&
+                    commands.Count==7 && sessionType.GetField("StreamViewer")!.GetValue(active)==live &&
+                    liveSigner is not null && sessionType.GetField("InputSigner")!.GetValue(active)==liveSigner &&
+                    ((StreamRecovery)sessionType.GetField("Recovery")!.GetValue(active)!).Attempts==0,
+                    "Unexpected media, HWND, signed grant or retry change across live video pause.");
+            }
+            Check(PostMessage(nativeWindow,0x0112,0xf020,0),"Minimize before stop");
+            await Read(DesktopMessage.ViewerDisplay,recovering);
+            DesktopProtocol.Send(wire,DesktopMessage.End,recovering);
+            try { await loop; } catch (OperationCanceledException) when (!remote.SessionActive) { }
+            Check(!remote.SessionActive && commands.Count==7 && !localFiles.Clipboard.Active &&
+                clipboardTransitions.SequenceEqual(new[]{true,false}),"Remote stop did not end the paused session.");
+            Console.WriteLine("PASS live pause: same process, HWND, signed grant, clipboard and zero retries");
 
             // Failed first launch, not a mid-stream loss. A missing profile should
             // produce actionable guidance on the viewer, not an administrator action.
@@ -664,6 +738,42 @@ internal static class StreamingDesktopProbe
             if (Path.GetDirectoryName(root.FullName)==Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath())))
                 root.Delete(true);
         }
+    }
+
+    private static async Task CheckBackgroundClipboard(Window owner,BrowserClipboard local,BrowserClipboard peer,
+        Guid id,CancellationToken token)
+    {
+        // Simulate missed Windows notifications without reading or changing the user's clipboard.
+        uint sequence=1;
+        int reads=0;
+        var outgoing=new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var incoming=new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        peer.Received+=(_,_,data)=>outgoing.TrySetResult(data);
+        local.Received+=(_,_,data)=>incoming.TrySetResult(data);
+        using var monitor=new ClipboardBridge(HwndSource.FromHwnd(new WindowInteropHelper(owner).EnsureHandle()),
+            _=>{},()=>local,(_,_,_)=>{},(_,_,_)=>Task.CompletedTask,(_,_,_)=>Task.CompletedTask,
+            ()=>sequence,()=>
+            {
+                if (++reads==1) return null; // Clipboard owner is still rendering.
+                var copy=new DataObject();
+                copy.SetText("background copy");
+                return copy;
+            });
+        sequence++;
+        Check((await outgoing.Task.WaitAsync(TimeSpan.FromSeconds(3),token)).AsSpan().SequenceEqual("background copy"u8),
+            "A missed notification lost the local copy while minimized.");
+        Check(peer.Publish("text","peer copy"u8.ToArray()) &&
+            (await incoming.Task.WaitAsync(TimeSpan.FromSeconds(3),token)).AsSpan().SequenceEqual("peer copy"u8),
+            "The minimized viewer did not receive the remote copy.");
+        local.PauseDesktopSession(id,true);
+        monitor.RefreshBinding();
+        sequence++;
+        await Task.Delay(650,token);
+        local.PauseDesktopSession(id,false);
+        monitor.RefreshBinding();
+        await Task.Delay(650,token);
+        Check(reads==2,"A paused or already processed clipboard item was read again.");
+        Console.WriteLine("PASS minimized clipboard in both directions, missed notification and consent boundaries");
     }
 
     private static void CheckRecovery()

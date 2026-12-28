@@ -168,6 +168,16 @@ internal static class StreamStartupChecks
         var path=await bundle.PrepareAsync(component,token,managedClient:true);
         await warm;
         Check(File.Exists(path) && Directory.GetFileSystemEntries(installs).Length==1,"single atomic managed install");
+        var previous=Path.Combine(installs,"managed-Moonlight-VPlus-Portable-x64-6.5.11");
+        Check(Path.GetDirectoryName(path)==previous,"upgrade must use the previous profile");
+        string saved=Path.Combine(previous,"Moonlight Game Streaming Project","Moonlight.ini");
+        File.AppendAllText(saved,"\n[hosts]\n1\\hostname=existing\n");
+        File.Delete(Path.Combine(previous,BundledStreaming.RevisionFile));
+        File.WriteAllText(path,"legacy");
+        await bundle.WarmManagedClientAsync();
+        Check(new FileInfo(path).Length==0 && File.Exists(Path.Combine(previous,BundledStreaming.RevisionFile)) &&
+            File.ReadAllText(saved).Contains("1\\hostname=existing",StringComparison.Ordinal),
+            "upgrade the managed executable without discarding pairing state");
         for (int i=0;i<64;i++)
             Check(File.ReadAllText(Path.Combine(Path.GetDirectoryName(path)!,$"qml/group-{i%4}/{i}.qml"))==i.ToString(),
                 "parallel ZIP readers must not mix entry data");

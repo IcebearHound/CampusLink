@@ -25,6 +25,11 @@ public sealed class ClipboardBridge : IDisposable
     private readonly Func<string,byte[],int,Task> shareLarge;
     private readonly Func<string[],BrowserClipboard,int,Task> shareFiles;
     internal static uint Sequence => GetClipboardSequenceNumber();
+    private readonly Func<uint> sequenceNumber;
+    private readonly Func<IDataObject?> readData;
+    private readonly DispatcherTimer check;
+    private BrowserClipboard? watching;
+    private int version;
     private uint last;
     private bool disposed;
 
@@ -42,28 +47,57 @@ public sealed class ClipboardBridge : IDisposable
     public ClipboardBridge(HwndSource source, Action<string> feedback,
         Func<BrowserClipboard?> binding, Action<string, byte[], string> boundCopy, Func<string,byte[],int,Task> shareLarge,
         Func<string[],BrowserClipboard,int,Task> shareFiles)
+        : this(source,feedback,binding,boundCopy,shareLarge,shareFiles,GetClipboardSequenceNumber,Clipboard.GetDataObject) { }
+
+    internal ClipboardBridge(HwndSource source, Action<string> feedback,
+        Func<BrowserClipboard?> binding, Action<string, byte[], string> boundCopy, Func<string,byte[],int,Task> shareLarge,
+        Func<string[],BrowserClipboard,int,Task> shareFiles, Func<uint> sequenceNumber, Func<IDataObject?> readData)
     {
         this.source = source; this.feedback = feedback;
         this.binding = binding; this.boundCopy = boundCopy; this.shareLarge = shareLarge; this.shareFiles = shareFiles;
+        this.sequenceNumber=sequenceNumber;
+        this.readData=readData;
+        check=new(DispatcherPriority.Background,source.Dispatcher) { Interval=TimeSpan.FromMilliseconds(500) };
+        check.Tick+=(_,_)=>CheckForChanges();
         source.AddHook(Hook);
-        if (!AddClipboardFormatListener(source.Handle)) feedback("无法启动 Windows 剪贴板监听。");
+        if (!AddClipboardFormatListener(source.Handle)) feedback("无法接收剪贴板通知，已改为定时检查。");
+        RefreshBinding();
+    }
+
+    // A missed WM_CLIPBOARDUPDATE must not require another copy or a window activation.
+    // Baseline each grant separately: never publish a copy made before consent or while paused.
+    internal void RefreshBinding()
+    {
+        if (disposed) return;
+        var live=binding();
+        if (live?.CaptureConsent() is not { } consent)
+        {
+            check.Stop();
+            watching=null;
+            return;
+        }
+        if (watching==live && version==consent) return;
+        watching=live;
+        version=consent;
+        last=sequenceNumber();
+        check.Start();
     }
 
     private IntPtr Hook(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
-        if (message == Update)
-        {
-            var bound = binding();
-            var consent = bound?.CaptureConsent();
-            if (bound is null || consent is null) return IntPtr.Zero;
-            uint sequence = GetClipboardSequenceNumber();
-            if (sequence != last)
-            {
-                last = sequence;
-                _ = source.Dispatcher.InvokeAsync(() => CaptureAsync(sequence,bound,consent.Value), DispatcherPriority.Background);
-            }
-        }
+        if (message == Update) CheckForChanges();
         return IntPtr.Zero;
+    }
+
+    private void CheckForChanges()
+    {
+        if (disposed || watching is not { } bound) return;
+        int consent=version;
+        if (bound!=binding() || bound.CaptureConsent()!=consent) { RefreshBinding(); return; }
+        uint sequence=sequenceNumber();
+        if (sequence==0 || sequence==last) return;
+        last=sequence;
+        _=source.Dispatcher.InvokeAsync(()=>CaptureAsync(sequence,bound,consent),DispatcherPriority.Background);
     }
 
     private async Task CaptureAsync(uint sequence, BrowserClipboard bound, int consent)
@@ -72,20 +106,26 @@ public sealed class ClipboardBridge : IDisposable
         {
             for (int attempt = 0; attempt < 5; attempt++)
             {
-                if (disposed || bound != binding() || bound.CaptureConsent() != consent || sequence != GetClipboardSequenceNumber()) return;
+                if (disposed || bound != binding() || bound.CaptureConsent() != consent || sequence != sequenceNumber()) return;
                 string app = ClipboardApplication();
                 string kind;
                 byte[] payload;
                 bool confirm = false;
                 try
                 {
-                    var data = Clipboard.GetDataObject();
-                    if (data is null || data.GetDataPresent(Origin,false) || data.GetDataPresent(Private,false) ||
+                    var data = readData();
+                    if (data is null)
+                    {
+                        if (attempt==4) return;
+                        await Task.Delay(45*(attempt+1));
+                        continue;
+                    }
+                    if (data.GetDataPresent(Origin,false) || data.GetDataPresent(Private,false) ||
                         Excludes(data,IncludeInHistory) || Excludes(data,UploadToCloud)) return;
                     if (data.GetDataPresent(DataFormats.FileDrop,false))
                     {
                         var paths = ReadFileCopy(data);
-                        if (paths is not null && sequence == Sequence && bound == binding() && bound.CaptureConsent() == consent)
+                        if (paths is not null && sequence == sequenceNumber() && bound == binding() && bound.CaptureConsent() == consent)
                             await shareFiles(paths,bound,consent);
                         return;
                     }
@@ -111,7 +151,7 @@ public sealed class ClipboardBridge : IDisposable
                     else return;
                 }
                 catch (ExternalException) { if (attempt == 4) throw; await Task.Delay(45 * (attempt + 1)); continue; }
-                if (disposed || sequence != GetClipboardSequenceNumber() || bound != binding() || bound.CaptureConsent() != consent) return;
+                if (disposed || sequence != sequenceNumber() || bound != binding() || bound.CaptureConsent() != consent) return;
                 if (payload.Length > BrowserTransfers.MaxClipboard) { feedback("剪贴板单项最多 256 MiB，未发送。"); return; }
                 if (confirm || payload.Length > BrowserTransfers.ConfirmationBytes) await shareLarge(kind,payload,consent);
                 else if (bound.Publish(kind,payload,consent)) boundCopy(kind,payload,"本机 · " + app);
@@ -270,6 +310,8 @@ public sealed class ClipboardBridge : IDisposable
     public void Dispose()
     {
         disposed = true;
+        check.Stop();
+        watching=null;
         RemoveClipboardFormatListener(source.Handle);
         source.RemoveHook(Hook);
     }

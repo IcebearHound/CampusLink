@@ -149,6 +149,14 @@ internal static partial class Program
         Check(MoonlightQualityPolicy.PoorConnection("00:00:12 - SDL Info (0): Connection status update: 1")==true &&
             MoonlightQualityPolicy.PoorConnection("00:00:22 - SDL Info (0): Connection status update: 0")==false &&
             MoonlightQualityPolicy.PoorConnection("Stream discussion: Connection status update: 1") is null,"unexpected loss status");
+        var pauseClock=new LinkClock();
+        var restored=new MoonlightQualityPolicy(165,pauseClock);
+        restored.ConnectionChanged(true);
+        pauseClock.Step(60000);
+        restored.ResumeObservations();
+        Check(!restored.TryChange() && restored.Current==165,"time minimized counted as sustained video loss");
+        pauseClock.Step(31000);
+        Check(restored.TryChange() && restored.Current<165,"real loss after resume did not trigger normal adaptation");
         var automatic=RemoteStreamPreset.HighRefresh;
         var live=new MoonlightQualityPolicy(180,clock,2,automatic.MaxFps,automatic.StartMaxFps);
         var source=MoonlightStream.ManagedResolutions(new(new(2560,1600),180),null,automatic);

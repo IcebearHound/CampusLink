@@ -20,6 +20,7 @@ internal sealed class ManagedDesktopHost : IDisposable
     { this.process=process; this.http=http; this.probe=probe; }
 
     internal bool Running => !process.Process.HasExited;
+    internal StreamVideoGate VideoGate=>process.VideoGate;
     private bool hasStreamed;
     internal int InitialClientCount { get; private set; }
     internal StreamSourceSize? SourceSize { get; private set; }
@@ -30,16 +31,17 @@ internal sealed class ManagedDesktopHost : IDisposable
         if (pairingMeasurement is { } measurement) SourceSize=await measurement;
     }
 
-    internal static async Task<ManagedDesktopHost> StartAsync(string root,string executable,string verifiedKey,CancellationToken token)
+    internal static async Task<ManagedDesktopHost> StartAsync(string root,string executable,string verifiedKey,CancellationToken token,
+        bool loopbackOnly=false)
     {
         await BundledStreamHost.StartupGate.WaitAsync(token);
         // The port table, profile I/O, process creation and local TLS handshake
         // shouldn't queue behind WPF (or block the sharing bar's Stop action).
-        try { return await Task.Run(()=>StartExclusiveAsync(root,executable,verifiedKey,token),token); }
+        try { return await Task.Run(()=>StartExclusiveAsync(root,executable,verifiedKey,token,loopbackOnly),token); }
         finally { BundledStreamHost.StartupGate.Release(); }
     }
 
-    private static async Task<ManagedDesktopHost> StartExclusiveAsync(string root,string executable,string verifiedKey,CancellationToken token)
+    private static async Task<ManagedDesktopHost> StartExclusiveAsync(string root,string executable,string verifiedKey,CancellationToken token,bool loopbackOnly)
     {
         if (await PortsOccupiedAsync(SunshineTarget.DefaultPort,BundledStreamHost.ManagementPort,token))
             throw new IOException("已有 Sunshine 正在使用串流端口。请先停止它，再开启远程桌面。");
@@ -56,6 +58,13 @@ internal sealed class ManagedDesktopHost : IDisposable
         command.CreateNoWindow=true;
         command.RedirectStandardOutput=true;
         command.ArgumentList.Add(config);
+        if (loopbackOnly)
+        {
+            // Isolated native component probe, no remote access or input.
+            foreach (string option in new[] { "address_family=ipv4","bind_address=127.0.0.1",
+                "mouse=disabled","keyboard=disabled","controller=disabled","encoder=software" })
+                command.ArgumentList.Add(option);
+        }
         if (await StreamEncoderHint.ReadAsync(Path.Combine(folder,"sunshine.log"),executable,token) is { } hint)
         {
             command.ArgumentList.Add("encoder="+hint.Backend); // Foundation validates it and retains fallback.
@@ -211,10 +220,12 @@ internal sealed class ManagedDesktopHost : IDisposable
         return clients.GetArrayLength();
     }
 
+    internal Task<JsonElement> PerformanceSnapshotAsync(CancellationToken token)=>ReadAsync("api/perf/current",token);
+
     internal async Task<(StreamPerformance? Sample,bool Inactive)> PerformanceAsync(CancellationToken token)
     {
         if (probe.ClientDisconnected) return (null,true);
-        var snapshot=await ReadAsync("api/perf/current",token).ConfigureAwait(false);
+        var snapshot=await PerformanceSnapshotAsync(token).ConfigureAwait(false);
         var sample=StreamPerformance.FromSunshine(snapshot);
         if (sample is not null) hasStreamed=true;
         return (sample,hasStreamed && sample is null && StreamPerformance.NoVideoSession(snapshot));
@@ -259,25 +270,30 @@ internal sealed class ManagedDesktopProcess : IDisposable
 {
     private readonly SafeFileHandle job;
     internal Process Process { get; }
+    internal StreamVideoGate VideoGate { get; }
     private bool boosted;
-    private ManagedDesktopProcess(SafeFileHandle job,Process process) { this.job=job; Process=process; }
+    private ManagedDesktopProcess(SafeFileHandle job,Process process,StreamVideoGate gate)
+    { this.job=job; Process=process; VideoGate=gate; }
 
     internal static ManagedDesktopProcess Start(ProcessStartInfo command)
     {
         SafeFileHandle handle=CreateJobObject(IntPtr.Zero,null);
         Process? process=null;
+        StreamVideoGate? gate=null;
         try
         {
             if (handle.IsInvalid) throw new Win32Exception();
             var limits=new ExtendedLimits {Basic=new() {Flags=0x2000}}; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
             if (!SetInformationJobObject(handle,9,ref limits,(uint)Marshal.SizeOf<ExtendedLimits>())) throw new Win32Exception();
+            gate=new(command);
             process=Process.Start(command) ?? throw new IOException("无法启动内置串流程序。");
             if (!AssignProcessToJobObject(handle,process.SafeHandle)) throw new Win32Exception();
-            return new(handle,process);
+            return new(handle,process,gate);
         }
         catch
         {
             handle.Dispose();
+            gate?.Dispose();
             if (process is not null)
             {
                 try { if (!process.HasExited) process.Kill(); }
@@ -331,6 +347,7 @@ internal sealed class ManagedDesktopProcess : IDisposable
     public void Dispose()
     {
         job.Dispose();
+        VideoGate.Dispose();
         Process.Dispose();
     }
 
