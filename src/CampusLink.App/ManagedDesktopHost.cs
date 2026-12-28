@@ -104,7 +104,9 @@ internal sealed class ManagedDesktopHost : IDisposable
                                 remote.RawData.AsSpan().SequenceEqual(publicCert)};
                         var http=new HttpClient(handler)
                         {
-                            BaseAddress=new("https://localhost:47990/"),
+                            // An IPv4-only loopback test has no ::1 listener. Waiting for
+                            // that socket to fail can exceed the entire API timeout.
+                            BaseAddress=new(loopbackOnly ? "https://127.0.0.1:47990/" : "https://localhost:47990/"),
                             Timeout=TimeSpan.FromSeconds(2),
                             // Performance snapshots include the current stream and recent FPS switches.
                             MaxResponseContentBufferSize=384*1024
@@ -133,7 +135,12 @@ internal sealed class ManagedDesktopHost : IDisposable
                             return host;
                         }
                         catch (Exception ex) when ((ex is HttpRequestException or OperationCanceledException) &&
-                            !startup.IsCancellationRequested) { http.Dispose(); }
+                            !startup.IsCancellationRequested)
+                        {
+                            http.Dispose();
+                            if (loopbackOnly && ex is HttpRequestException failure)
+                                pending=$"验证本机管理接口（{failure.HttpRequestError} {failure.StatusCode}）";
+                        }
                         catch { http.Dispose(); throw; }
                     }
                 }

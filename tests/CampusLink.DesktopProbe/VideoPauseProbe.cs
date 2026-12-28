@@ -56,6 +56,13 @@ internal static class VideoPauseProbe
             foreach (var arg in new[] { "--video-decoder","software","--video-codec","H.264" })
                 command.ArgumentList.Add(arg);
             using var viewer=ManagedDesktopProcess.Start(command);
+            viewer.Process.ErrorDataReceived+=(_,e)=>
+            {
+                if (e.Data is not { } line) return;
+                foreach (string stage in new[] { "Starting RTSP", "Failed to start", "Failed to connect",
+                    "Connection terminated", "Failed to initialize", "No audio", "No video", "Unable to start" })
+                    if (line.Contains(stage,StringComparison.OrdinalIgnoreCase)) Console.WriteLine($"Viewer: {stage}");
+            };
             viewer.Process.BeginErrorReadLine();
             while (!viewer.VideoGate.Ready && !viewer.Process.HasExited) await Task.Delay(50,token);
             if (!host.VideoGate.Ready || !viewer.VideoGate.Ready) throw new IOException("Native video gates unavailable.");
@@ -92,6 +99,19 @@ internal static class VideoPauseProbe
             if (resumed.Id!=paused.Id || resumed.Frames<=paused.Frames || viewer.Process.HasExited || !viewer.VideoGate.Ready)
                 throw new IOException("No video recovery in the original session.");
             Console.WriteLine($"PASS same native session, no new frames for 12 s; next host frame observed after {elapsed.ElapsedMilliseconds} ms");
+        }
+        catch
+        {
+            // Report only known diagnostics, never publish pairing data or raw logs.
+            foreach (var log in root.GetFiles("sunshine.log",SearchOption.AllDirectories))
+            {
+                string text=await File.ReadAllTextAsync(log.FullName);
+                foreach (string stage in new[] { "Unable to find display", "No displays", "Failed to initialize",
+                    "Failed to create", "No working encoder", "Unable to find any", "CLIENT CONNECTED",
+                    "CLIENT DISCONNECTED", "Desktop Duplication", "Using encoder", "Encoder failed" })
+                    if (text.Contains(stage,StringComparison.OrdinalIgnoreCase)) Console.WriteLine($"Host: {stage}");
+            }
+            throw;
         }
         finally
         {
