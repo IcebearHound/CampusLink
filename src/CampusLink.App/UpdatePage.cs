@@ -13,7 +13,7 @@ public partial class MainWindow
     private CheckBox? promptsSetting;
     private bool checkingUpdates, applyingUpdate, rollbackAvailable;
 
-    private void UpdateSettings(Panel parent)
+    private void UpdateSettings(SettingsPanel parent)
     {
         var banner = new Border
         {
@@ -22,6 +22,7 @@ public partial class MainWindow
         banner.SetResourceReference(Border.BackgroundProperty, "Hero");
         banner.SetResourceReference(Border.BorderBrushProperty, "HeroLine");
         parent.Children.Add(banner);
+        parent.Register(banner, "当前版本", "download", "检查更新", "GitHub Releases");
         var row = new DockPanel();
         banner.Child = row;
         var icon = SettingsTile("download", 42, 22);

@@ -67,7 +67,9 @@ internal static partial class Program
         await ReplyIpv6(false);
         await Expect(ipv6,"不可用","Warn",canRefresh:true);
         window.UpdateLayout();
-        var pairingButton=Elements<Button>(window).First(b=>Equals(b.Content,"配对设备"));
+        var pairingButton=FindButton(window,"配对设备");
+        if (pairingButton is null || pairingButton.ActualWidth<26)
+            throw new IOException("A compact title bar must keep an accessible pairing button.");
         double controlsLeft=pairingButton.TranslatePoint(new Point(0,0),window).X;
         foreach (var indicator in new[] { cloud,ipv6 })
         {
@@ -102,9 +104,22 @@ internal static partial class Program
         app.Resources.MergedDictionaries[0]=StatusPalette("Dark");
         window.Width=1070;
         window.UpdateLayout();
+        if (!Equals(pairingButton.Content,"配对设备"))
+            throw new IOException("Restore the pairing label when the window is widened.");
         if (!Equals(cloud.Dot.Fill,window.FindResource("Success")) || !Equals(ipv6.Dot.Fill,window.FindResource("Success")))
             throw new IOException("The status lights did not follow the new theme.");
         if (output is not null) await SaveWindow(window,Path.Combine(output,"status-dark-default.png"));
+
+        var settings=Elements<RadioButton>(window).Single(b=>Equals(b.Tag,"Settings"));
+        settings.RaiseEvent(new RoutedEventArgs(RadioButton.ClickEvent));
+        window.UpdateLayout();
+        var network=Elements<TabItem>(window).Single(t=>Equals(t.Header,"网络"));
+        network.IsSelected=true;
+        window.UpdateLayout();
+        await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+        var panel=Elements<NetworkCheckPanel>(window).Single(t=>t.IsVisible);
+        if (Elements<TextBlock>(panel).Count(t=>t.Text=="可用")!=2 || server.Pending() || ipv6Requests.Reader.TryPeek(out _))
+            throw new IOException("Network settings must reflect both current probes without extra requests.");
 
         window.Hide();
         window.Show();
@@ -112,6 +127,8 @@ internal static partial class Program
         await ReplyIpv6(false);
         await Expect(cloud,"不可用","Warn",canRefresh:true);
         await Expect(ipv6,"不可用","Warn",canRefresh:true);
+        if (Elements<TextBlock>(panel).Count(t=>t.Text=="不可用")!=2)
+            throw new IOException("Network settings must reflect changes to live statuses.");
         window.Hide();
         await Reply("200 OK");
         await ReplyIpv6(true);

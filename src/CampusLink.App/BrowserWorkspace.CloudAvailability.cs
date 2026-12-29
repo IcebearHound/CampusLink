@@ -22,7 +22,7 @@ internal sealed partial class BrowserWorkspace
     internal void PaintInviteShortcut(Button button,TextBlock hint)
     {
         ApplyCloudAppearance(button,featured:true);
-        hint.Text=CloudUnavailable ? "服务不可用 · 查看" : "配对码、链接或二维码";
+        hint.Text=CloudUnavailable ? "服务不可用 · 查看" : "配对码或二维码";
     }
 
     private Room? addDeviceTarget;

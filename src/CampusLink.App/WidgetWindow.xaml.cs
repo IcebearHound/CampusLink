@@ -8,6 +8,8 @@ using Forms = System.Windows.Forms;
 
 namespace CampusLink.App;
 
+public enum WidgetCorner { BottomRight, TopRight, TopLeft, BottomLeft }
+
 public partial class WidgetWindow : Window
 {
     internal sealed record RemoteTransfer(string PeerName,bool Hosting,RemoteDesktop.FileTarget Target,Func<bool> Available);
@@ -56,6 +58,11 @@ public partial class WidgetWindow : Window
         }
         main.ConnectionViewChanged += RefreshDropCard;
         main.WorkspaceContentsChanged += RefreshWorkspace;
+        void OnPreference(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName==nameof(state.ConfirmRecipient)) RefreshDropCard();
+        }
+        state.PropertyChanged+=OnPreference;
         var strip=new TransferActivity.Strip();
         LiveTransfers.Content=strip;
         void ShowActive(int waiting,int active,int stopped)
@@ -69,6 +76,7 @@ public partial class WidgetWindow : Window
         {
             main.ConnectionViewChanged -= RefreshDropCard;
             main.WorkspaceContentsChanged -= RefreshWorkspace;
+            state.PropertyChanged-=OnPreference;
             main.Activity.ActiveChanged-=ShowActive;
             strip.ClearRows();
             ClearDrag();
@@ -80,13 +88,42 @@ public partial class WidgetWindow : Window
             else { ClearDrag(); SetDropState(DropState.None); }
         };
         RefreshDropCard();
-        Left = Math.Max(SystemParameters.WorkArea.Left, SystemParameters.WorkArea.Right - Width - 22);
-        Top = Math.Max(SystemParameters.WorkArea.Top, SystemParameters.WorkArea.Bottom - Height - 22);
+        var origin = Placement(SystemParameters.WorkArea, new(Width, Height), 22, Corner);
+        Left = origin.X;
+        Top = origin.Y;
         hintClock.Tick += (_, _) =>
         {
             WidgetNotice.Visibility=Visibility.Collapsed;
             hintClock.Stop();
         };
+    }
+
+    // A fullscreen controller must not cover the host's file pane in the stream.
+    private WidgetCorner Corner => transfer is null ? ((RelayState)DataContext).WidgetPosition
+        : transfer.Hosting ? WidgetCorner.BottomRight : WidgetCorner.TopLeft;
+
+    internal static Point Placement(Rect area, Size size, double inset, WidgetCorner corner)
+    {
+        double x = corner is WidgetCorner.TopLeft or WidgetCorner.BottomLeft ? area.Left + inset : area.Right - size.Width - inset;
+        double y = corner is WidgetCorner.TopLeft or WidgetCorner.TopRight ? area.Top + inset : area.Bottom - size.Height - inset;
+        return new(Math.Clamp(x, area.Left, Math.Max(area.Left, area.Right - size.Width)),
+            Math.Clamp(y, area.Top, Math.Max(area.Top, area.Bottom - size.Height)));
+    }
+
+    internal void MoveToCorner()
+    {
+        var handle = new WindowInteropHelper(this).Handle;
+        if (handle == 0 || transfer is not null) return;
+        Position(handle, Forms.Screen.FromHandle(handle).WorkingArea);
+    }
+
+    private void Position(nint handle, System.Drawing.Rectangle area)
+    {
+        const uint noActivate = 0x0010, noSize = 0x0001, noZOrder = 0x0004;
+        double scale = GetDpiForWindow(handle) / 96.0;
+        var origin = Placement(new Rect(area.Left,area.Top,area.Width,area.Height),
+            new Size(Math.Ceiling(Width*scale),Math.Ceiling(Height*scale)),Math.Ceiling(22*scale),Corner);
+        SetWindowPos(handle, 0, (int)origin.X, (int)origin.Y, 0, 0, noActivate | noSize | noZOrder);
     }
 
     internal void PresentAtCorner(bool dragging,Window? anchor=null)
@@ -97,13 +134,7 @@ public partial class WidgetWindow : Window
         // Move onto the destination monitor first so WPF receives its DPI before placement.
         const uint noActivate = 0x0010, noSize = 0x0001, noZOrder = 0x0004;
         SetWindowPos(handle, 0, area.Left, area.Top, 0, 0, noActivate | noSize | noZOrder);
-        double scale = GetDpiForWindow(handle) / 96.0;
-        // In fullscreen, the controller widget must not cover the host widget shown in the stream.
-        int inset = (int)Math.Ceiling(22 * scale);
-        bool controller = transfer is { Hosting:false };
-        int left = controller ? area.Left + inset : Math.Max(area.Left, area.Right - (int)Math.Ceiling((Width + 22) * scale));
-        int top = controller ? area.Top + inset : Math.Max(area.Top, area.Bottom - (int)Math.Ceiling((Height + 22) * scale));
-        SetWindowPos(handle, 0, left, top, 0, 0, noActivate | noSize | noZOrder);
+        Position(handle, area);
         if (dragging) SetCurrentValue(TopmostProperty, true);
         Show();
         SurfaceWithoutFocus();
@@ -279,13 +310,13 @@ public partial class WidgetWindow : Window
         }
         if (transfer is null) WidgetStatus.Text=main.DeviceConnectionStatus;
         WidgetPeer.Text=transfer is not null ? CanSend ? $"发送给 {transfer.PeerName}" : "远程设备已断开" :
-            main.DeviceConnected ? main.HasMultipleRecipients ? $"选择接收设备 · {main.DeviceDisplayName}" : $"共享到 {main.DeviceDisplayName}"
+            main.DeviceConnected ? main.HasMultipleRecipients || main.ConfirmRecipient ? $"选择接收设备 · {main.DeviceDisplayName}" : $"共享到 {main.DeviceDisplayName}"
             : main.WidgetGroupName is { } group ? $"本机保存 · {group}" : "仅添加到本机";
         WidgetPeer.ToolTip=WidgetPeer.Text;
         UpdateSelectionFooter();
         SendLabel.Text = dropState switch
         {
-            DropState.Ready => transfer is not null ? "松开发送" : main.HasMultipleRecipients ? "松开后选择接收设备" :
+            DropState.Ready => transfer is not null ? "松开发送" : main.DeviceConnected && (main.HasMultipleRecipients || main.ConfirmRecipient) ? "松开后选择接收设备" :
                 main.DeviceConnected ? "松开添加并共享" : "松开添加到本机",
             DropState.Busy => "工作区忙，请稍候",
             DropState.CopyUnavailable => "请按住 Ctrl 拖入副本",
@@ -479,7 +510,7 @@ public partial class WidgetWindow : Window
     {
         public string Name => Entry.Name;
         public bool IsFolder => Entry.Size is null;
-        public string Icon => IsFolder ? "folder" : "file";
+        public string Icon => IsFolder ? "folder" : FileGlyph.For(Name);
         public string Detail => Entry.Size is { } size ? FileSize.Format(size) : "文件夹";
     }
 }

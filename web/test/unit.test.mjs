@@ -4,9 +4,14 @@ import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { deflateSync } from "node:zlib";
 import { addressFamily, description, fileName, hashBlob, inviteUrl, isPrivatePairingText, pairingTarget, parseInvite, scannedPairingTarget, validOffer, windowBytes } from "../protocol.js";
-import { Transfers } from "../transfers.js";
+import { Transfers, duration } from "../transfers.js";
 import { ClipboardLink } from "../clipboard-link.js";
 import { PairingDiagnostics } from "../pairing-diagnostics.js";
+
+test("transfer estimates hide invalid speeds and use human time units", () => {
+  assert.deepEqual([NaN,Infinity,-1,0,.9,59,59.6,81,3600,5400,129600].map(duration),
+    ["","","","","1 秒","59 秒","1 分钟","2 分钟","1 小时","1.5 小时","1.5 天"]);
+});
 
 test("pairing diagnostics export useful categories without network addresses, tokens or session IDs", async () => {
   const trace = new PairingDiagnostics("join",{
@@ -264,6 +269,29 @@ test("resume from a persisted nonzero offset, then cancel a new transfer before 
     await until(() => row(b).status === "canceled");
     assert.equal(row(b).count,0);
   } finally { again.close(); }
+});
+
+test("a failed checkpoint write cannot be acknowledged or used for resume", async () => {
+  const a = new Transfers(()=>{},()=>{},store);
+  let full = true, acks = 0;
+  const b = new Transfers(()=>{},()=>{},()=>({
+    ...store(), async flush() { if (full) throw new Error("quota"); }
+  }),null,async ()=>{});
+  const [x,y] = attach(a,b);
+  try {
+    await until(()=>a.link.peer && b.link.peer);
+    y.check = m => { if (m.type === "ack") acks++; return true; };
+    a.queue([{name:"retry.bin",blob:new Blob([Buffer.alloc(windowBytes+5,73)])}]);
+    await until(()=>row(a)?.status === "interrupted" && row(b)?.status === "interrupted");
+    assert.equal(acks,0);
+    assert.equal(row(b).count,0);
+    assert.match(row(b).detail,/无法写入/);
+    full = false;
+    a.retry(row(a));
+    await until(()=>row(a).status === "done" && row(b).status === "done");
+    assert.equal(row(a).startCount,0);
+    assert.equal(acks,2);
+  } finally { x.close(); }
 });
 
 test("Windows screenshot overflow can offer compressed PNG for confirmation", () => {

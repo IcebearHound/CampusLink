@@ -1,4 +1,4 @@
-import { maxMemory } from "./protocol.js";
+import { maxMemory, windowBytes } from "./protocol.js";
 import { blockStore } from "./file-blocks.js";
 
 const staleAge = 7 * 24 * 60 * 60_000;
@@ -29,18 +29,34 @@ export async function receiveStore(id, size, memoryBudget = maxMemory, kind = "f
       await directory.removeEntry(part);
       throw new Error("OPFS writable streams unavailable");
     }
-    let writer, moved;
+    // Transfers serializes incoming packets and bounds them to one checkpoint.
+    // Coalesce OPFS writes without buffering the whole file or acknowledging
+    // data that the writable stream has not accepted.
+    let writer, moved, buffer, pending = 0;
+    async function flush() {
+      if (!pending) return;
+      await writer.write(buffer.subarray(0,pending));
+      pending = 0;
+    }
     return {
       async open(offset) {
         writer = await file.createWritable({keepExistingData:offset !== 0});
-        await writer.truncate(offset);
-        await writer.seek(offset);
+        if (offset) {
+          await writer.truncate(offset);
+          await writer.seek(offset);
+        }
+        buffer = new Uint8Array(Math.min(windowBytes,size-offset));
       },
-      write: data => writer.write(data),
+      write(data) {
+        buffer.set(new Uint8Array(data),pending);
+        pending += data.byteLength;
+      },
+      flush,
       async seal() {
         if (!writer) return;
-        const current = writer; writer = null;
-        await current.close();
+        await flush();
+        await writer.close();
+        writer = buffer = null;
       },
       blob: () => file.getFile(),
       async commitPayload(folder,dataId) {
@@ -55,6 +71,8 @@ export async function receiveStore(id, size, memoryBudget = maxMemory, kind = "f
         return {data:{dataId},file,folder};
       },
       async clear() {
+        buffer = null;
+        pending = 0;
         if (writer) { await writer.abort().catch(() => {}); writer = null; }
         if (!moved) await directory.removeEntry(part).catch(() => {});
       }

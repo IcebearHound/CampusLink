@@ -1,6 +1,8 @@
 import qrcode from "qrcode-generator";
 import { setupWebInstall, setupWebUpdates } from "./install.js";
-import { icon } from "./icons.js";
+import { fileIcon, icon } from "./icons.js";
+import { setupPreferences } from "./preferences.js";
+import { setupFinder } from "./finder.js";
 import { confirmAction } from "./confirm.js";
 import { checkPairingService, Pairing } from "./pairing.js";
 import { pairingScanner } from "./qr-scanner.js";
@@ -257,6 +259,7 @@ let paintedRoster, groupOptions;
 function usablePeers() { return [...(mesh?.room?.peers.values() ?? [])].filter(p=>!p.ended && p.engine.link?.peer); }
 function soloPeer() { const peers=usablePeers(); return peers.length === 1 ? peers[0] : undefined; }
 const roomDialog = $("room-send");
+const confirmRecipient = () => $("confirm-recipient").checked;
 function renderRoom(message) {
   const room = mesh.room, solo = soloPeer(), peers = usablePeers();
   $("create").disabled = !!pairing?.active && !pairing.active.connected || [...mesh.rooms].some(r=>r.state === "opening");
@@ -273,7 +276,8 @@ function renderRoom(message) {
   const mode = peers.map(p=>p.id);
   workspace.setRecipients(mode);
   hidden("room-import-send",!lastImported.length || !peers.length || lastImportShared);
-  text("import-hint",solo ? "添加后会直接发给「" + solo.name + "」。" +
+  text("import-hint",solo && confirmRecipient() ? "添加后先核对文件，确认后再发给「" + solo.name + "」。" :
+    solo ? "添加后会直接发给「" + solo.name + "」。" +
     (solo.engine.autoAccept ? "超过 100 MB 需对方确认。" : "需对方确认接收。") :
     peers.length ? "当前组有 " + peers.length + " 台设备在线，添加后可选择接收方。" :
     "未连接时，文件只保存在本机浏览器。");
@@ -339,36 +343,45 @@ function renderRoom(message) {
       }
       $("room-roster").append(li);
     }
-    if (roomDialog.open) renderRecipients();
   }
+  if (roomDialog.open) renderRecipients();
   paint();
 }
-async function openRoomSend(files,opener) {
+async function openRoomSend(files,opener,review = confirmRecipient()) {
   const peers = usablePeers();
   if (!peers.length || !files.length) { note("当前没有可用的接收设备。"); return; }
-  if (peers.length === 1) {
+  if (peers.length === 1 && !review) {
     const {engine} = peers[0];
     toast(await sendWorkspace(files,engine.link,engine) ? "已向「" + peers[0].name + "」发出文件邀请。" : "设备已断开。");
     return;
   }
   roomFiles = files; roomOpener = opener;
   roomSendScope = mesh.room;
-  // A peer that joins while the picker is open is not part of this send.
-  recipientSnapshot = new Set(peers.map(p=>p.id));
+  // The confirmation applies to these connections, never a newly joined or reconnected peer.
+  recipientSnapshot = new Map(peers.map(p=>[p,p.engine.link]));
   recipientSignature = undefined;
   $("room-recipient-options").replaceChildren();
-  text("room-send-count",roomSendScope.name+" · "+(files.length === 1 ? files[0].path : files.length+" 个文件"));
+  text("room-send-title",peers.length === 1 ? "确认接收设备" : "选择接收设备");
+  text("room-send-count",roomSendScope.name+" · "+files.length+" 个文件 · "+bytes(files.reduce((n,f)=>n+f.blob.size,0)));
+  $("room-send-files").replaceChildren(...files.map(file=>{
+    const li = document.createElement("li"), name = document.createElement("span"), size = document.createElement("small");
+    name.textContent = file.path;
+    size.textContent = bytes(file.blob.size);
+    li.append(fileIcon(file.path),name,size);
+    return li;
+  }));
   renderRecipients();
   roomDialog.showModal();
   $("room-send-title").focus();
 }
-const eligibleRecipients = () => roomSendScope === mesh.room ? usablePeers().filter(p=>recipientSnapshot?.has(p.id)) : [];
+const eligibleRecipients = () => roomSendScope === mesh.room ? usablePeers().filter(p=>recipientSnapshot?.get(p) === p.engine.link) : [];
 const selectedRecipients = () => [...$("room-recipient-options").querySelectorAll("input:checked")].map(i=>i.value);
 function renderRecipients() {
   const list = $("room-recipient-options");
   const peers = eligibleRecipients();
   const signature = JSON.stringify(peers.map(p=>[p.id,p.name]));
   if (signature === recipientSignature) return;
+  const single = recipientSignature === undefined && recipientSnapshot.size === 1;
   recipientSignature = signature;
   const old = selectedRecipients();
   const focused = list.contains(document.activeElement) ? document.activeElement.value : undefined;
@@ -388,7 +401,7 @@ function renderRecipients() {
     radio.type = "checkbox";
     radio.name = "room-recipient";
     radio.value = id;
-    radio.checked = old.includes(id);
+    radio.checked = single || old.includes(id);
     radio.setAttribute("aria-labelledby",name.id);
     row.append(tile,copy,radio);
     list.append(row);
@@ -397,15 +410,21 @@ function renderRecipients() {
   for (const p of peers) option(p.id,p.name,"已直连");
   if (focused && !list.contains(document.activeElement)) $("room-send-title").focus();
   const lost = old.length > selectedRecipients().length;
+  hidden("room-send-all",peers.length <= 1);
+  if (lost) for (const box of list.querySelectorAll("input")) box.checked = false;
   text("room-recipient-status",peers.length ? (lost ? "所选设备已断开，请重新选择。" : "") : "没有可发送的直连设备。");
   hidden("room-recipient-status",peers.length>0 && !lost);
   $("room-send-confirm").disabled = !selectedRecipients().length;
 }
 roomDialog.addEventListener("close",()=>{
-  roomOpener?.focus();
+  if (roomDialog.open) return;
+  if (!document.querySelector("dialog[open]")) roomOpener?.focus({preventScroll:true});
   roomFiles = [];
+  roomOpener = undefined;
   roomSendScope = undefined;
   recipientSnapshot = undefined;
+  $("room-send-files").replaceChildren();
+  $("room-recipient-options").replaceChildren();
 });
 function directEngine(ready) {
   const engine = new Transfers(paint, ready, (id,size,budget,kind)=>mesh.receiveStorage(engine.session+"-"+id,size,budget,kind),
@@ -444,6 +463,13 @@ const deviceName = () => {
   return name;
 };
 $("name").addEventListener("change",()=>{ $("name").value = deviceName(); });
+$("name").addEventListener("keydown",e=>{
+  if (e.key === "Enter" && !e.isComposing) {
+    e.preventDefault();
+    $("name").blur();
+    toast("下次配对时显示为「"+$("name").value+"」。");
+  }
+});
 function closeOrCancel() {
   if (pairing?.active && !pairing.active.connected) pairing.stop();
   else closePair();
@@ -606,9 +632,13 @@ async function sendWorkspace(files, link, engine) {
 
 let importing;
 handle("cancel-import",()=>importing?.abort());
-async function importFiles(read) {
+function captureTarget() {
+  const peer = soloPeer();
+  return {peer,link:peer?.engine.link,room:mesh.room,review:confirmRecipient()};
+}
+async function importFiles(read,target = captureTarget()) {
   if (folderBusy) return;
-  const peer = soloPeer(), link = peer?.engine.link;
+  const {peer,link,room,review} = target;
   folderBusy = true; workState();
   importing = new AbortController();
   const {signal} = importing;
@@ -643,11 +673,14 @@ async function importFiles(read) {
     }
     signal.throwIfAborted();
     hidden("cancel-import",true);
-    lastImportShared = !!link && peer === soloPeer() && link === peer.engine.link &&
-      await sendWorkspace(files,link,peer.engine);
+    const sameTarget = !!link && peer === soloPeer() && link === peer.engine.link && room === mesh.room;
+    const shouldReview = review || confirmRecipient();
+    lastImportShared = sameTarget && !shouldReview && await sendWorkspace(files,link,peer.engine);
     const sharing = lastImportShared;
     workspaceFeedback("workspace-import","saved","已存入共享工作区",files.length + " 项 · " + (sharing ? "发送进度见传输记录" : "保留在本机"));
     meter.hidden = true;
+    if (sameTarget && shouldReview && !document.querySelector("dialog[open]"))
+      await openRoomSend(files,$("room-import-send"),true);
   } catch (e) {
     if (signal.aborted) workspaceFeedback("workspace-import","empty","已取消添加","已保存 " + files.length + " 项，未发给其他设备。");
     else workspaceFeedback("workspace-import","error","操作未完成",(files.length ? "已保存 " + files.length + " 项。" : "") + e.message);
@@ -655,6 +688,7 @@ async function importFiles(read) {
     importing = null;
     hidden("cancel-import",true);
     for (const file of files) workspace.add(file);
+    if (target.localOnly && files.length === 1) workspace.reveal(files[0]);
     lastImported = files;
     hidden("room-import-send",!files.length || !usablePeers().length || lastImportShared);
     meter.hidden = true;
@@ -663,12 +697,20 @@ async function importFiles(read) {
   }
 }
 handle("dismiss-import",()=>hidden("workspace-import",true));
-handle("choose-files",() => $("files").click());
-handle("choose-folder",() => $("folders").click());
+const pickerTargets = new WeakMap();
+for (const [button,input] of [["choose-files","files"],["choose-folder","folders"]]) {
+  handle(button,()=>{
+    pickerTargets.set($(input),captureTarget());
+    $(input).click();
+  });
+  $(input).addEventListener("cancel",()=>pickerTargets.delete($(input)));
+}
 function pick(e) {
   const files = [...e.target.files];
+  const target = pickerTargets.get(e.target);
+  pickerTargets.delete(e.target);
   e.target.value = "";
-  return importFiles(() => files.map(blob => ({blob,relative:localPath(blob.webkitRelativePath || blob.name)})));
+  return importFiles(() => files.map(blob => ({blob,relative:localPath(blob.webkitRelativePath || blob.name)})),target);
 }
 handle("files",pick,"change",note);
 handle("folders",pick,"change",note);
@@ -686,6 +728,17 @@ handle("workspace",e => {
 },"drop",note);
 window.addEventListener("dragover",e => { if (e.dataTransfer.types.includes("Files")) e.preventDefault(); });
 window.addEventListener("drop",e => { if (e.dataTransfer.types.includes("Files")) e.preventDefault(); });
+// Only a user-initiated paste supplies files here. Don't request clipboard read
+// permission, consume text meant for an editor, or auto-send a pasted batch.
+document.addEventListener("paste",e=>{
+  if (e.defaultPrevented || !e.clipboardData?.files.length || document.querySelector("dialog[open]") ||
+    !(e.target instanceof Element) || e.target.closest("input,textarea,select,[contenteditable],#clipboard-tool")) return;
+  if (!$("workspace").contains(e.target) && e.target !== document.body) return;
+  e.preventDefault();
+  if (folderBusy) { toast("正在添加文件，请稍后再粘贴。"); return; }
+  void importFiles(()=>droppedFiles(e.clipboardData),{localOnly:true});
+  $("workspace-title").scrollIntoView({block:"start"});
+});
 
 function pruneHistory() {
   for (const engine of mesh.history)
@@ -787,10 +840,15 @@ handle("room-send-all",()=>{
 handle("room-send-confirm",async ()=>{
   const selected = selectedRecipients();
   const targets = eligibleRecipients().filter(p=>selected.includes(p.id));
-  if (!targets.length) { renderRecipients(); return; }
+  if (!targets.length || targets.length !== selected.length) { renderRecipients(); return; }
   const files = roomFiles;
   roomDialog.close();
-  await sendTo(files,targets);
+  const sent = await sendTo(files,targets);
+  if (sent && files === lastImported && targets.length === 1 && usablePeers().length === 1) {
+    lastImportShared = true;
+    hidden("room-import-send",true);
+    text("import-detail",files.length+" 项 · 发送进度见传输记录");
+  }
 });
 async function sendTo(files,targets) {
   const errors = [];
@@ -801,6 +859,7 @@ async function sendTo(files,targets) {
   }));
   if (errors.length) note(errors.join("；"));
   else toast("已向 "+targets.length+" 台设备发出文件邀请。");
+  return errors.length === 0;
 }
 
 window.addEventListener("pagehide",()=>mesh.stopAll());
@@ -847,6 +906,8 @@ desktop?.addEventListener("message", event => {
   } catch { error("请粘贴完整的 CampusLink 网页配对链接。"); }
 });
 window.addEventListener("hashchange",readFragment);
+const openSettings = setupPreferences({clipboard,workspace,refresh:()=>renderRoom()});
+setupFinder(workspace,openSettings);
 readFragment();
 workState();
 tellDesktop("ready");

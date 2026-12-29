@@ -27,6 +27,9 @@
         <a href="#activity-title" class="nav-history"><svg class="icon" aria-hidden="true"><use href="#i-history"/></svg>传输记录<span id="activity-badge" hidden></span></a>
       </nav>
       <div class="utilities">
+        <button id="finder-open" type="button" class="flat" aria-label="搜索文件和操作" title="搜索文件和操作 · Ctrl+K" aria-keyshortcuts="Control+k Meta+k" aria-haspopup="dialog">
+          <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><span>搜索</span><kbd>Ctrl K</kbd>
+        </button>
         <a class="nav-download" href="#desktop-app"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg><span>下载与安装</span></a>
         <div class="theme-control">
           <svg class="icon theme-icon" aria-hidden="true"><use href="#i-monitor"/></svg>
@@ -37,7 +40,8 @@
           </select>
           <svg class="icon theme-chevron" aria-hidden="true"><use href="#i-chevron"/></svg>
         </div>
-        <noscript><style>.theme-control { display: none; }</style></noscript>
+        <button id="settings-open" type="button" class="flat icon-button" aria-label="设置" title="设置 · Ctrl+," aria-keyshortcuts="Control+, Meta+," aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg></button>
+        <noscript><style>.theme-control, #finder-open, #settings-open { display: none; }</style></noscript>
       </div>
     </div>
   </header>
@@ -154,13 +158,17 @@
               <h3>剪贴板记录</h3>
               <button id="clip-clear" class="flat" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg>清空记录</button>
             </div>
+            <div class="clip-options">
+              <button class="flat" id="clip-privacy" type="button"><svg class="icon" aria-hidden="true"><use href="#i-eye-off"/></svg><span>隐藏预览</span></button>
+              <button class="flat" id="clip-pause" type="button"><svg class="icon" aria-hidden="true"><use href="#i-pause"/></svg><span>暂停记录</span></button>
+            </div>
             <label id="clip-search-field" class="search-field" hidden>
               <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
               <input type="search" id="clip-search" placeholder="搜索文本或来源" aria-label="搜索剪贴板记录" autocomplete="off" maxlength="255">
             </label>
             <p id="clip-empty">还没有记录。</p>
             <ul id="clip-records" aria-label="剪贴板记录"></ul>
-            <p class="privacy"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>记录只在本页保留，刷新或关闭后清空。</p>
+            <p class="privacy"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg><span id="clip-privacy-note">记录只在本页保留，刷新或关闭后清空。</span></p>
           </div>
         </section>
       </div>
@@ -168,7 +176,10 @@
         <section class="card workspace-column workspace-files" id="workspace" aria-labelledby="workspace-title" tabindex="-1">
           <div class="card-title">
             <div class="inline-title"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg><h2 id="workspace-title" tabindex="-1">共享工作区</h2></div>
-            <span class="workspace-total" id="workspace-total" hidden></span>
+            <div class="workspace-summary">
+              <span class="workspace-total" id="workspace-total" hidden></span>
+              <button id="file-finder" class="flat icon-button" type="button" aria-label="跨文件夹搜索" aria-haspopup="dialog" aria-keyshortcuts="Control+Shift+f Meta+Shift+f" title="跨文件夹搜索 · Ctrl+Shift+F" hidden><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button>
+            </div>
           </div>
           <section id="drop" aria-labelledby="send-title">
             <svg class="folder-art" viewBox="0 0 132 90" fill="none" aria-hidden="true">
@@ -317,7 +328,8 @@
       <div>
         <p>推荐用新版 Safari、Chrome、Edge 或 Firefox。连不上时，先让两台设备接入同一个 Wi-Fi，再试一次。没有云配对服务时，可以交换离线邀请。</p>
         <p>文件和剪贴板通过 WebRTC 加密直传，浏览器会选择可达的 IPv6 或 IPv4 路径。若能识别地址类型，连接状态会显示 IPv6 或 IPv4。配对服务只协商连接，不中继文件。传输时请保持页面打开，手机不要锁屏。</p>
-        <p>在线时，只有一台设备可接收就直接发送；有多台时由你选择。大于 100 MB 的文件或文件夹、通过在线组邀请收到的文件，都需要接收方先确认。</p>
+        <p>在线时，只有一台设备可接收就直接发送；有多台时由你选择。可以在设置中开启「发送前确认接收设备」。大于 100 MB 的文件或文件夹、通过在线组邀请收到的文件，都需要接收方先确认。</p>
+        <p>按 Ctrl+K 搜索文件和操作，按 Ctrl+, 打开设置。在工作区按 Ctrl+V 粘贴文件，只存到本机，不自动发送。</p>
         <p>浏览器允许读取时，网页在前台可自动同步剪贴板。权限受限时，可以在绑定区粘贴新内容或复制最新内容。</p>
         <p class="windows-help">Windows 安装包默认只为当前用户安装。使用便携 ZIP 时，完整解压后再运行 CampusLink.exe。</p>
       </div>
@@ -325,6 +337,65 @@
   </main>
   <div id="incoming-alert" aria-live="polite"><a id="incoming-link" href="#activity-title" hidden>有待确认的传输</a></div>
   <p id="feedback" role="status"></p>
+  <dialog class="modal preferences" id="settings" aria-labelledby="settings-title" aria-describedby="prefs-save">
+    <div class="prefs-head">
+      <span class="tile"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg></span>
+      <div><h2 id="settings-title" tabindex="-1" autofocus>设置</h2><p id="prefs-save" role="status">更改会自动保存在此浏览器中。</p></div>
+      <form method="dialog"><button class="icon-button flat" aria-label="关闭设置"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></form>
+    </div>
+    <div class="prefs-content">
+      <section aria-labelledby="personalization">
+        <h3 id="personalization"><svg class="icon" aria-hidden="true"><use href="#i-palette"/></svg>外观</h3>
+        <fieldset class="choice-set">
+          <legend>外观主题</legend>
+          <div class="theme-options">
+            <label><input type="radio" name="theme-choice" value="system"><svg class="icon" aria-hidden="true"><use href="#i-monitor"/></svg>跟随系统</label>
+            <label><input type="radio" name="theme-choice" value="light"><svg class="icon" aria-hidden="true"><use href="#i-sun"/></svg>浅色</label>
+            <label><input type="radio" name="theme-choice" value="dark"><svg class="icon" aria-hidden="true"><use href="#i-moon"/></svg>深色</label>
+          </div>
+        </fieldset>
+        <fieldset class="choice-set">
+          <legend>强调色</legend>
+          <div class="accent-options">
+            <label><input type="radio" name="accent-choice" value="blue"><span class="swatch blue"></span>海蓝</label>
+            <label><input type="radio" name="accent-choice" value="mint"><span class="swatch mint"></span>青松</label>
+            <label><input type="radio" name="accent-choice" value="violet"><span class="swatch violet"></span>紫藤</label>
+            <label><input type="radio" name="accent-choice" value="graphite"><span class="swatch graphite"></span>石墨</label>
+          </div>
+        </fieldset>
+        <label class="switch-row"><span><strong>紧凑布局</strong><small>缩小拖放区域和列表间距，让更多文件同屏显示。</small></span><input type="checkbox" role="switch" id="compact" aria-label="紧凑布局"></label>
+      </section>
+      <section aria-labelledby="privacy-title">
+        <h3 id="privacy-title"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>传输与隐私</h3>
+        <label class="switch-row"><span><strong>发送前确认接收设备</strong><small>即使只有一台设备在线，也先核对文件和接收方。</small></span><input id="confirm-recipient" type="checkbox" role="switch" aria-label="发送前确认接收设备"></label>
+        <label class="switch-row"><span><strong>保留剪贴板记录</strong><small>本页最多保留 30 条。关闭后停止记录，不影响同步。</small></span><input id="keep-clipboard" type="checkbox" role="switch" aria-label="保留剪贴板记录" checked></label>
+        <label class="switch-row"><span><strong>隐藏剪贴板预览</strong><small>隐藏文字和图片，点开单条记录时才会显示。</small></span><input id="hide-previews" type="checkbox" role="switch" aria-label="隐藏剪贴板预览"></label>
+      </section>
+      <section aria-labelledby="storage-title">
+        <h3 id="storage-title"><svg class="icon" aria-hidden="true"><use href="#i-drive"/></svg>本机存储</h3>
+        <div class="disk-info">
+          <div><strong>共享工作区</strong><span id="storage-files"></span></div>
+          <div><span id="storage-estimate" role="status"></span><button class="flat icon-button" id="storage-refresh" type="button" aria-label="刷新存储信息"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button></div>
+          <meter id="storage-gauge" aria-label="站点已用空间占比" min="0" max="1" value="0" hidden></meter>
+          <p id="storage-note"></p>
+          <button type="button" id="storage-persist" hidden>请求保留站点数据</button>
+        </div>
+      </section>
+    </div>
+  </dialog>
+  <dialog class="modal finder" id="finder" aria-labelledby="finder-title">
+    <form method="dialog" class="dialog-head">
+      <h2 id="finder-title">搜索文件和操作</h2>
+      <button class="flat icon-button" aria-label="关闭搜索"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+    </form>
+    <label class="search-field"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+      <input type="search" id="finder-query" autocomplete="off" placeholder="搜索文件名、路径或操作" aria-label="搜索关键词" maxlength="256"
+        role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="finder-results" autofocus>
+    </label>
+    <ul id="finder-results" role="listbox" aria-label="搜索结果"></ul>
+    <p class="no-results" id="finder-empty" hidden>没有找到匹配项，试试更短的关键词。</p>
+    <div class="finder-foot"><span id="finder-count" role="status"></span><button type="button" class="flat" id="finder-more" hidden>显示更多</button><span>↑ ↓ 选择　Enter 确认　Esc 关闭</span></div>
+  </dialog>
   <dialog class="modal" id="pair-dialog" aria-labelledby="pair-title" aria-describedby="pair-message">
     <div class="dialog-head">
       <span class="tile dialog-tile"><svg class="icon" aria-hidden="true"><use id="pair-icon" href="#i-qr"/></svg></span>
@@ -453,6 +524,7 @@
   <div class="dialog-head"><span class="tile dialog-tile"><svg class="icon" aria-hidden="true"><use href="#i-transfer"/></svg></span></div>
   <h2 id="room-send-title" tabindex="-1">选择接收设备</h2>
   <p id="room-send-count" class="pair-message"></p>
+  <ul id="room-send-files" aria-label="待发送文件" tabindex="0"></ul>
   <fieldset id="room-send-peers"><legend>发送给</legend><div id="room-recipient-options"></div></fieldset>
   <p id="room-recipient-status" class="pair-message" role="status" hidden></p>
   <div class="dialog-actions">

@@ -12,7 +12,7 @@ internal sealed partial class BrowserWorkspace
     private readonly Dictionary<Room,WorkbenchCard> workbenchCards=[];
     private RoomPeer? draggedPeer;
 
-    private sealed record WorkbenchCard(Border Surface, TextBlock Title, TextBlock Status, StackPanel Devices, WorkspaceBrowser Files)
+    private sealed record WorkbenchCard(Border Surface, TextBlock Title, TextBlock Status, StackPanel Devices, WorkspaceBrowser Files, Button Select)
     {
         public (RoomPeer Peer,string Name,string State,bool Ready,bool Desktop)[] Rows=[];
         public SavedRow[] Offline=[];
@@ -36,6 +36,9 @@ internal sealed partial class BrowserWorkspace
 
     internal IEnumerable<QuickAccessItem> GroupFileShortcuts =>
         rooms.Select(group=>new QuickAccessItem(Guid.NewGuid(),QuickAccessKind.Files,group.Name+" · 共享文件",Group:group.Id));
+
+    internal IEnumerable<FileSearchArea> GroupSearchAreas =>
+        workbenchCards.Select(pair=>new FileSearchArea(pair.Key.Name,pair.Key.Files,pair.Value.Files));
 
     internal bool ShowQuickGroupFiles(Guid id)
     {
@@ -84,6 +87,10 @@ internal sealed partial class BrowserWorkspace
             var online=group.Members.Count(Ready);
             var offline=SavedOffline(group).ToArray();
             card.Title.Text=group.Name;
+            card.Select.Visibility=rooms.Count>1 && group!=room ? Visibility.Visible : Visibility.Collapsed;
+            AutomationProperties.SetName(card.Select, "设为当前组："+group.Name);
+            card.Select.ToolTip="将小组件和本机文件的发送目标切换为「"+group.Name+"」";
+            card.Surface.SetResourceReference(Border.BorderBrushProperty,rooms.Count>1 && group==room ? "HeroLine" : "Line");
             card.Status.Text=(group==room ? "当前组 · " : "")+(online>0 ? $"{online} 台已连接" :
                 group.Starting ? "正在准备邀请" : group.Pending.Length>0 ? $"{group.Pending.Length} 个加入请求" :
                 offline.Any(row=>row.Progress is not null) ? "正在重连" : "暂无在线设备");
@@ -100,7 +107,8 @@ internal sealed partial class BrowserWorkspace
             {
                 var hint=Text("添加设备，或将其他组的设备拖到这里。",13,"Soft");
                 hint.TextWrapping=TextWrapping.Wrap;
-                card.Devices.Children.Add(new Border { Padding=new(9,12,9,12),Child=hint });
+                hint.VerticalAlignment=VerticalAlignment.Center;
+                card.Devices.Children.Add(new Border { Padding=new(4,8,6,8),Child=hint });
             }
             foreach (var (peer,_,_,_,_) in rows) card.Devices.Children.Add(WorkbenchDevice(group,peer));
             foreach (var entry in offline) card.Devices.Children.Add(OfflineDevice(group,entry));
@@ -119,7 +127,18 @@ internal sealed partial class BrowserWorkspace
         body.Children.Add(header);
         var actions=new StackPanel { Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Center };
         DockPanel.SetDock(actions,Dock.Right);
-        actions.Children.Add(WorkbenchButton(null,"plus",()=>OpenAddDevice(group),"添加设备"));
+        var select=WorkbenchButton("设为当前","check",()=>
+        {
+            if (!rooms.Contains(group) || group==room) return;
+            room=group;
+            Refresh();
+            main.ToastMessage("已切换到「"+group.Name+"」，小组件和本机文件将使用这个组。");
+        });
+        actions.Children.Add(select);
+        var invite=WorkbenchButton("添加设备","plus",()=>OpenAddDevice(group));
+        invite.SetResourceReference(FrameworkElement.StyleProperty,"AccentAction");
+        invite.Margin=new(5,0,6,0);
+        actions.Children.Add(invite);
         actions.Children.Add(WorkbenchButton(null,"lock",()=>OpenGroupTrust(group),"设备组信任"));
         actions.Children.Add(WorkbenchButton(null,"settings",()=>OpenGroupSettings(group),"设备组设置"));
         header.Children.Add(actions);
@@ -129,15 +148,16 @@ internal sealed partial class BrowserWorkspace
         header.Children.Add(tile);
         var heading=new StackPanel { VerticalAlignment=VerticalAlignment.Center };
         header.Children.Add(heading);
-        var title=Text("",20,"Ink",strong:true);
+        var title=Text("",18,"Ink",strong:true);
         title.TextTrimming=TextTrimming.CharacterEllipsis;
-        var status=Text("",12,"Soft");
+        var status=Text("",13,"Soft");
+        status.Margin=new(0,2,0,0);
         heading.Children.Add(title);
         heading.Children.Add(status);
 
         var grid=new Grid();
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width=new(4,GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width=new(12) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width=new(16) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width=new(5,GridUnitType.Star) });
         body.Children.Add(grid);
 
@@ -164,7 +184,8 @@ internal sealed partial class BrowserWorkspace
         fileTitle.VerticalAlignment=VerticalAlignment.Center;
         workspaceHeader.Children.Add(fileTitle);
         workspace.Children.Add(workspaceHeader);
-        var files=new WorkspaceBrowser(main,group.Files,()=>CaptureGroupSender(group,main),pageSize:5,compact:true);
+        var files=new WorkspaceBrowser(main,group.Files,()=>CaptureGroupSender(group,main),pageSize:5,compact:true,
+            pickFiles:()=>main.PickForGroupAsync(false,main,group));
         workspace.Children.Add(files);
 
         var side=new StackPanel();
@@ -175,7 +196,7 @@ internal sealed partial class BrowserWorkspace
         side.Children.Add(deviceTitle);
         var devices=new StackPanel();
         side.Children.Add(devices);
-        return new(card,title,status,devices,files);
+        return new(card,title,status,devices,files,select);
     }
 
     private FrameworkElement OfflineDevice(Room group,SavedRow saved)
@@ -288,7 +309,7 @@ internal sealed partial class BrowserWorkspace
         surface.AllowDrop=true;
         void Reset()
         {
-            if (highlight) surface.SetResourceReference(Border.BorderBrushProperty,"Line");
+            if (highlight) surface.SetResourceReference(Border.BorderBrushProperty,rooms.Count>1 && target==room ? "HeroLine" : "Line");
             else
             {
                 surface.BorderBrush=Brushes.Transparent; surface.Background=Brushes.Transparent;

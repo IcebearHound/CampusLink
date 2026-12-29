@@ -1,0 +1,54 @@
+<UserControl x:Class="CampusLink.App.QuickFinder" x:ClassModifier="internal"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ xmlns:ui="clr-namespace:CampusLink.UI" Margin="18,9,18,14" PreviewKeyDown="Keys">
+ <Grid>
+  <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+  <ContentControl x:Name="SearchHost" HorizontalContentAlignment="Stretch" Margin="0,0,0,9"/>
+  <ListBox x:Name="Results" Grid.Row="1" Background="Transparent" BorderThickness="0" Padding="0"
+   AutomationProperties.Name="搜索结果" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+   ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.CanContentScroll="True"
+   HorizontalContentAlignment="Stretch" IsTextSearchEnabled="False">
+   <ListBox.ItemContainerStyle>
+    <Style TargetType="ListBoxItem">
+     <Setter Property="Cursor" Value="Hand"/>
+     <Setter Property="AutomationProperties.Name" Value="{Binding Title}"/>
+     <Setter Property="AutomationProperties.HelpText" Value="{Binding Section}"/>
+     <Setter Property="ToolTip" Value="{Binding Section}"/>
+     <Setter Property="AutomationProperties.AcceleratorKey" Value="{Binding Shortcut}"/>
+     <EventSetter Event="MouseLeftButtonUp" Handler="ResultClicked"/>
+     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
+      <Border x:Name="Surface" CornerRadius="9" Padding="11,9" Margin="0,1" BorderThickness="1" BorderBrush="Transparent" Background="Transparent">
+       <DockPanel>
+        <ui:Glyph Kind="{Binding Icon}" Foreground="{DynamicResource Accent}" Margin="0,0,13,0"/>
+        <Border x:Name="Key" DockPanel.Dock="Right" Style="{StaticResource KeyCap}" Margin="10,0,2,0">
+         <TextBlock Text="{Binding Shortcut}" FontSize="12"/>
+        </Border>
+        <StackPanel>
+         <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis" FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource Ink}"/>
+         <TextBlock Text="{Binding Section}" TextTrimming="CharacterEllipsis" Style="{StaticResource Low}" FontSize="12" Margin="0,2,0,0"/>
+        </StackPanel>
+       </DockPanel>
+      </Border>
+      <ControlTemplate.Triggers>
+       <DataTrigger Binding="{Binding Shortcut}" Value=""><Setter TargetName="Key" Property="Visibility" Value="Collapsed"/></DataTrigger>
+       <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Background" Value="{DynamicResource Hover}"/></Trigger>
+       <Trigger Property="IsSelected" Value="True"><Setter TargetName="Surface" Property="Background" Value="{DynamicResource Tint}"/></Trigger>
+       <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Surface" Property="BorderBrush" Value="{DynamicResource Accent}"/></Trigger>
+      </ControlTemplate.Triggers>
+     </ControlTemplate></Setter.Value></Setter>
+    </Style>
+   </ListBox.ItemContainerStyle>
+  </ListBox>
+  <StackPanel Grid.Row="1" x:Name="Empty" HorizontalAlignment="Center" VerticalAlignment="Center">
+   <ui:Glyph Kind="search" Height="26" Width="26" Foreground="{DynamicResource Soft}"/>
+   <TextBlock x:Name="EmptyTitle" Text="没有找到匹配项" FontWeight="SemiBold" FontSize="16" Margin="0,12,0,5" HorizontalAlignment="Center"/>
+   <TextBlock x:Name="EmptyDetail" Text="试试更短的关键词，如「缓存」或「启动」。" Style="{StaticResource Low}"/>
+  </StackPanel>
+  <Border Grid.Row="2" BorderThickness="0,1,0,0" BorderBrush="{DynamicResource Line}" Margin="0,8,0,0" Padding="4,11,4,0">
+   <DockPanel>
+    <TextBlock x:Name="KeyHints" DockPanel.Dock="Right" Text="↑ ↓ 选择     Enter 打开     Esc 关闭" Style="{StaticResource Low}" FontSize="12"/>
+    <TextBlock x:Name="Count" AutomationProperties.LiveSetting="Polite" Style="{StaticResource Low}" FontSize="12"/>
+   </DockPanel>
+  </Border>
+ </Grid>
+</UserControl>

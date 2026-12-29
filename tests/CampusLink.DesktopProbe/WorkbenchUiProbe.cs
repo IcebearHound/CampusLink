@@ -40,6 +40,9 @@ internal static partial class Program
         Require(Shown().Length==24 && Shown()[0]==request.View && Shown()[1]==active.View && Shown()[2]==paused.View &&
             ((RadioButton)main.FindName("ActivityTab")).Content.ToString()!.Contains("待确认"),
             "Long queues should create just the first page and prioritize consent and active jobs.");
+        Require(TransferActivity.Item.Duration(.1)=="1 秒" && TransferActivity.Item.Duration(60)=="1 分钟" &&
+            TransferActivity.Item.Duration(3600)=="1 小时" && TransferActivity.Item.Duration(86401)=="1 天" && paused.Rate=="",
+            "ETA should use readable units and disappear on pause.");
         if (output is not null) await SaveWindow(main,Path.Combine(output,"activity.png"));
         Press(main,"显示更多传输");
         await Flush();
@@ -52,6 +55,15 @@ internal static partial class Program
         filter.SelectedItem="已完成";
         await Flush();
         Require(Shown().Length==0,"The status filter should intersect the search query.");
+        Require(FindButton(main,"查看传输 · 1 项待确认")==null,"Do not duplicate the activity action on its own page.");
+        main.ShowDevicePage();
+        await Flush();
+        Press(main,"查看传输 · 1 项待确认");
+        await Flush();
+        Require(Shown().Length==1 && Shown()[0]==request.View && input.Text=="","The global status must reveal pending approvals past filters.");
+        filter.SelectedItem="已完成";
+        input.Text="实验室";
+        await Flush();
         Press(main,"查看待确认");
         await Flush();
         Require(Shown().Length==1 && Shown()[0]==request.View && input.Text=="","Waiting items must remain discoverable past filters.");
@@ -137,9 +149,15 @@ internal static partial class Program
         main.UpdateLayout();
         Require(Rows(local,"定位 ").Take(3).SequenceEqual(new[] { "定位 报告 1.pdf","定位 报告 2.pdf","定位 报告 3.pdf" }),
             "A file query should be local to the current folder and sort names naturally.");
+        input.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(main),0,Key.Enter)
+            { RoutedEvent=Keyboard.KeyDownEvent });
+        Require(FocusManager.GetFocusedElement(main)==FindButton(main,"定位 报告 1.pdf"),"Enter should focus the first filename, not Send.");
         Press(main,"按大小排序");
         main.UpdateLayout();
         Require(Rows(local,"定位 ").First()=="定位 报告 15.pdf","Largest-file-first order was not applied.");
+        Require(FindButton(main,"定位 报告 15.pdf")?.ContextMenu?.Items.OfType<MenuItem>()
+            .Any(item=>Equals(item.Header,"复制文件") && item.InputGestureText=="Ctrl+C")==true,
+            "The filename context menu must expose a local file copy gesture.");
         Press(main,"多选文件");
         main.UpdateLayout();
         Press(main,"全选匹配的文件");
@@ -150,6 +168,19 @@ internal static partial class Program
             "Selecting matches should include later pages but should not enable offline sending.");
         Press(main,"勾选 报告 4.pdf");
         Require(Elements<CheckBox>(local).Count(c=>c.IsChecked==true)==14,"Clicking a selected name should uncheck it.");
+        // Exercise the real shell payload without replacing the user's clipboard.
+        var batch=files.Browse("").Where(item=>item.Name.StartsWith("报告 ") && item.Name!="报告 4.pdf").Reverse().ToArray();
+        var payload=await local.PrepareLocalCopy(batch);
+        Require(FindButton(main,"复制所选文件") is { IsEnabled:true } &&
+            ClipboardBridge.ReadFileCopy(payload)?.SequenceEqual(batch.Select(item=>Path.Combine(files.Root,item.Name)))==true &&
+            payload.GetDataPresent("ExcludeClipboardContentFromMonitorProcessing",false),
+            "Copy files in view order, including later pages, without publishing through clipboard binding.");
+        try
+        {
+            await local.PrepareLocalCopy([batch[0],batch[1] with { Size=1 }]);
+            throw new InvalidOperationException("A changed file must cancel the entire local copy.");
+        }
+        catch (IOException) { }
         var pending=main.Dispatcher.InvokeAsync(()=>Press(main,"移除所选文件"));
         var confirm=await WaitWindow("移出本机工作区？",limit.Token);
         confirm.UpdateLayout();

@@ -109,12 +109,25 @@ test("Check for updates without losing a session, then switch when the last tab 
   await expect(status).toBeInViewport();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
   await page.screenshot({path:info.outputPath("update-ready.png")});
+  const scope = new URL("./",page.url()).href;
+  const next = new URL("sw.js?next",scope).href;
   await page.close();
   await expect(other.locator("#pair-dialog")).toBeVisible();
   await expect(other.locator("#code")).toHaveValue("ABC23456");
   expect(await other.evaluate(() => new URL(navigator.serviceWorker.controller.scriptURL).search)).toBe("");
   await other.close();
   const reopened = await context.newPage();
+  // page.close() resolves before Chromium has necessarily detached the final
+  // service worker client. A new in-scope navigation here can keep the old
+  // worker alive. Observe activation from the same origin, outside its scope.
+  const outside = new URL("../observer.html",scope).href;
+  await reopened.route(outside,route=>route.fulfill({contentType:"text/html",body:"<!doctype html>"}));
+  await reopened.goto(outside);
+  await expect.poll(()=>reopened.evaluate(async scope=>{
+    const registration = await navigator.serviceWorker.getRegistration(scope);
+    const active = registration?.active;
+    return active?.state==="activated" ? active.scriptURL : null;
+  },scope),{timeout:15000}).toBe(next);
   await reopened.goto("./theme.js");
-  await expect.poll(() => reopened.evaluate(() => new URL(navigator.serviceWorker.controller.scriptURL).search)).toBe("?next");
+  await expect.poll(()=>reopened.evaluate(()=>navigator.serviceWorker.controller?.scriptURL)).toBe(next);
 });

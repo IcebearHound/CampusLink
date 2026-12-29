@@ -27,7 +27,9 @@ export function clipboardPanel(link, peerName, sendLarge, peerCount) {
   let active, last, pending, largeReady = false, initialized = false, canRead = false, reading = false, writing = false;
   let warning = "", generation = 0, writeVersion = 0, offer;
   const consentDialog = $("clip-consent");
-  const rows = [], urls = [];
+  const rows = [], urls = new Set();
+  const masking = () => $("hide-previews").checked;
+  const recording = () => $("keep-clipboard").checked;
   const focused = () => document.visibilityState === "visible" && document.hasFocus();
 
   const update = () => {
@@ -72,26 +74,53 @@ export function clipboardPanel(link, peerName, sendLarge, peerCount) {
     let visible = 0;
     for (const entry of $("clip-records").children) {
       entry.hidden = !!term && !entry.querySelector(".clip-meta").textContent.toLowerCase().includes(term) &&
-        !entry.querySelector("details").textContent.toLowerCase().includes(term);
+        (masking() || !entry.querySelector("details").textContent.toLowerCase().includes(term));
       if (!entry.hidden) visible++;
     }
-    $("clip-empty").hidden = visible > 0;
+    $("clip-empty").hidden = visible > 0 || (!rows.length && !recording());
     $("clip-empty").textContent = rows.length ? "没有匹配的剪贴板记录。" : "还没有记录。";
   }
   $("clip-search").addEventListener("input",filterRecords);
+  function preview(row,details) {
+    const masked = masking();
+    const summary = element("summary",masked ? "预览已隐藏 · 点击查看" :
+      row.kind === "text" ? decoder.decode(row.bytes).slice(0,160) : "PNG 图片");
+    details.append(summary);
+    let url;
+    function show() {
+      if (row.kind === "text") details.append(element("pre",decoder.decode(row.bytes)));
+      else {
+        const img = document.createElement("img");
+        img.src = url = URL.createObjectURL(clipboardImage(row.bytes));
+        urls.add(url);
+        img.alt = "剪贴板图片";
+        img.loading = "lazy";
+        details.append(img);
+      }
+    }
+    if (!masked) { show(); return; }
+    // A closed masked item has neither searchable content nor an image URL.
+    details.ontoggle = ()=>{
+      if (!details.isConnected) return;
+      details.replaceChildren(summary);
+      if (url) { URL.revokeObjectURL(url); urls.delete(url); url = null; }
+      summary.textContent = details.open ? "收起预览" : "预览已隐藏 · 点击查看";
+      if (details.open) show();
+    };
+  }
   const paint = () => {
     const list = $("clip-records");
     list.replaceChildren();
-    urls.splice(0).forEach(url => URL.revokeObjectURL(url));
+    for (const url of urls) URL.revokeObjectURL(url);
+    urls.clear();
     $("clip-clear").disabled = rows.length === 0;
     $("clip-search-field").hidden = !rows.length;
     if (!rows.length) $("clip-search").value = "";
     for (const row of rows) {
       const entry = document.createElement("li"), details = document.createElement("details");
-      const summary = element("summary",row.kind === "text" ? decoder.decode(row.bytes).slice(0,160) : "PNG 图片");
       const time = element("time",date.format(row.at));
       time.dateTime = new Date(row.at).toISOString();
-      const meta = element("p",row.source + " · ");
+      const meta = element("p",(row.kind === "text" ? "文本" : "图片") + " · " + row.source + " · ");
       meta.append(time);
       meta.className = "clip-meta";
       const copy = element("button","复制"), remove = element("button","删除");
@@ -103,22 +132,27 @@ export function clipboardPanel(link, peerName, sendLarge, peerCount) {
       const actions = document.createElement("div");
       actions.className = "actions";
       actions.append(copy,remove);
-      details.append(summary);
-      if (row.kind === "text") details.append(element("pre",decoder.decode(row.bytes)));
-      else {
-        const img = document.createElement("img");
-        img.src = URL.createObjectURL(clipboardImage(row.bytes));
-        urls.push(img.src);
-        img.alt = "剪贴板图片";
-        img.loading = "lazy";
-        details.append(img);
-      }
+      preview(row,details);
       entry.append(meta,details,actions);
       list.append(entry);
     }
     filterRecords();
   };
+  function privacy() {
+    const action = (id,active,title,glyph)=>{
+      $(id).dataset.active = String(active);
+      $(id).querySelector("span").textContent = title;
+      $(id).querySelector("use").setAttribute("href","#i-"+glyph);
+    };
+    action("clip-privacy",masking(),masking() ? "显示预览" : "隐藏预览",masking() ? "eye" : "eye-off");
+    action("clip-pause",!recording(),recording() ? "暂停记录" : "恢复记录",recording() ? "pause" : "play");
+    $("clip-privacy-note").textContent = recording() ? "记录只在本页保留，刷新或关闭后清空。" : "已暂停记录，不影响同步。恢复后只记录新内容。";
+    $("clip-search").placeholder = masking() ? "搜索类型、时间或来源" : "搜索文本或来源";
+    $("clip-search").value = "";
+    paint();
+  }
   function record(row, source) {
+    if (!recording()) return;
     if (rows[0]?.source === source && same(rows[0],row)) rows.shift();
     rows.unshift({...row,at:Date.now(),source});
     let bytes = rows.reduce((sum,r) => sum+r.bytes.length,0);
@@ -279,16 +313,21 @@ export function clipboardPanel(link, peerName, sendLarge, peerCount) {
   });
   $("clip-apply").onclick = () => { if (pending) void apply(pending,true); };
   $("clip-clear").onclick = async e => {
+    const confirmed = new Set(rows);
     if (!await confirmAction("清空剪贴板记录？", "清空当前页面的剪贴板记录。系统剪贴板不受影响。", "清空记录",e.currentTarget)) return;
-    rows.length = 0;
+    for (let i=rows.length-1;i>=0;i--) if (confirmed.has(rows[i])) rows.splice(i,1);
     paint();
   };
   window.addEventListener("focus",() => { warning = ""; void poll(); });
-  document.addEventListener("visibilitychange",() => void poll());
+  document.addEventListener("visibilitychange",() => {
+    if (document.hidden && masking()) paint();
+    void poll();
+  });
   setInterval(() => void poll(),700);
-  paint();
+  privacy();
   update();
   return {
+    privacy,
     changed() { update(); void poll(); },
     receive(live,row) {
       if (live !== active || !live.canApply(row.rev) || !validate(row)) return;

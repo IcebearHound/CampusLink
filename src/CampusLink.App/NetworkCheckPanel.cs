@@ -88,11 +88,34 @@ internal sealed class NetworkCheckPanel : StackPanel
         return (mark, detail);
     }
 
+    // Show the title-bar probes until the user asks for an adapter-level diagnosis.
+    // Opening the settings page never starts another network request.
+    internal void Preview(ReachabilityProbe ipv6, ReachabilityProbe cloud)
+    {
+        if (scan is not null || repairing || Result is not null) return;
+        static void Status(TextBlock mark, ReachabilityProbe probe)
+        {
+            if (probe.Available==true) Mark(mark,"可用","Success");
+            else if (probe.Checking) Mark(mark,probe.Available==false ? "重连中" : "检测中","Soft");
+            else if (probe.Available==false) Mark(mark,"不可用","Warn");
+            else Mark(mark,"待检测","Soft");
+        }
+        Status(v6Mark,ipv6);
+        Status(cloudMark,cloud);
+        v6Detail.Text = ipv6.Available==false ? "当前未能直连公网 IPv6。开始检测可检查网卡和地址状态。" :
+            "不经过代理。开始检测可查看网卡和地址状态。";
+        cloudDetail.Text = cloud.Available==true ? "可通过二维码、配对码或链接邀请其他设备。" :
+            "无法使用在线邀请时，仍可交换离线邀请与应答。";
+        proxy.Visibility=cloud.Available==false ? Visibility.Visible : Visibility.Collapsed;
+    }
+
     internal async Task RunAsync(string? afterRepair = null)
     {
         if (scan is not null || repairing) return;
         using var current = scan = new();
         Result = null;
+        repair.Visibility = details.Visibility = proxy.Visibility = Visibility.Collapsed;
+        adapter.ItemsSource = null;
         Busy(true);
         Mark(v6Mark, "检测中", "Accent");
         Mark(cloudMark, "检测中", "Accent");
@@ -120,8 +143,9 @@ internal sealed class NetworkCheckPanel : StackPanel
 
     private void Render(NetworkCheckResult result)
     {
-        Mark(v6Mark, result.Ipv6Reachable ? "已通过" : "不可达", result.Ipv6Reachable ? "Success" : "Warn");
-        Mark(cloudMark, result.CloudReachable ? "可达" : "不可达", result.CloudReachable ? "Success" : "Warn");
+        var time=DateTime.Now.ToString("HH:mm")+" · ";
+        Mark(v6Mark, time + (result.Ipv6Reachable ? "已通过" : "不可达"), result.Ipv6Reachable ? "Success" : "Warn");
+        Mark(cloudMark, time + (result.CloudReachable ? "可达" : "不可达"), result.CloudReachable ? "Success" : "Warn");
         v6Detail.Text = result.Issue switch
         {
             Ipv6Issue.None => "已直连公网 IPv6。两台设备能否互连，以实际配对为准。",

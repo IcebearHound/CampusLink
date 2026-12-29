@@ -22,6 +22,8 @@ public sealed class Preferences
     public bool WidgetShown { get; set; }
     public bool WidgetOnDrag { get; set; } = true;
     public bool WidgetOnReceive { get; set; } = true;
+    public WidgetCorner WidgetPosition { get; set; } = WidgetCorner.BottomRight;
+    public bool ConfirmRecipient { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? FirstRunGuideCompleted { get; set; }
     public string? FileCacheFolder { get; set; }
@@ -35,6 +37,11 @@ public sealed class Preferences
     public bool? LightTheme { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public AppearanceMode? Appearance { get; set; }
+    public AccentScheme Accent { get; set; }
+    public bool CompactNavigation { get; set; }
+    public string StartPage { get; set; } = "Workspace";
+    public bool KeepClipboardHistory { get; set; } = true;
+    public bool HideClipboardPreviews { get; set; }
     public List<SavedWorkbenchGroup> WorkbenchGroups { get; set; } = [];
     public List<QuickAccessItem> QuickAccess { get; set; } = [];
     public bool AutoCheckUpdates { get; set; } = true;
@@ -121,6 +128,15 @@ public sealed class Profile
     {
         File.Delete(Path.Combine(Root, "received.json"));
         History.Clear();
+    }
+
+    public void ForgetReceipts(IReadOnlySet<HistoryEntry> entries)
+    {
+        var kept = History.Where(item => !entries.Contains(item)).ToList();
+        if (kept.Count == History.Count) return;
+        if (kept.Count == 0) { ClearHistory(); return; }
+        Atomic("received.json", JsonSerializer.SerializeToUtf8Bytes(kept));
+        History.RemoveAll(entries.Contains);
     }
 
     public void ForgetCacheFiles(IReadOnlySet<string> deleted)

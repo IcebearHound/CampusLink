@@ -5,6 +5,16 @@ import { ClipboardLink, clipFrameSize } from "./clipboard-link.js";
 const bytes = n => n < 1024 ? Math.round(n) + " B" : n < 1048576 ? (n/1024).toFixed(1)+" KiB"
   : n < 1073741824 ? (n/1048576).toFixed(1)+" MiB" : (n/1073741824).toFixed(2)+" GiB";
 export { bytes };
+
+export function duration(seconds) {
+  if (!Number.isFinite(seconds) || seconds <= 0) return "";
+  const value = Math.ceil(seconds);
+  if (value < 60) return value + " 秒";
+  if (value < 3600) return Math.ceil(value/60) + " 分钟";
+  if (value < 86400) return Math.round(seconds/360)/10 + " 小时";
+  return Math.round(seconds/8640)/10 + " 天";
+}
+
 let sequence = 0;
 
 export class Transfers {
@@ -380,6 +390,8 @@ export class Transfers {
     if (row?.id !== m.id) return;
     if (m.type === "checkpoint" && row.status === "receiving") {
       if (m.count !== row.count || m.count <= row.checkpoint) { await this.failReceive(link,row,"接收进度不一致。"); return; }
+      try { await row.store.flush?.(); }
+      catch { await this.failReceive(link,row,"浏览器无法写入接收文件。"); return; }
       row.checkpoint = row.count;
       this.send(link,{type:"ack",id:row.id,count:row.count});
       this.update(row);

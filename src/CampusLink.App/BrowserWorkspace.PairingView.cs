@@ -19,6 +19,14 @@ internal sealed partial class BrowserWorkspace
     internal void GuideJoin() => OpenJoinFor(null);
     internal void GuideOffline() => _=ManualOffer();
 
+    internal void FocusName()
+    {
+        if (!device.IsVisible) return;
+        device.BringIntoView();
+        device.Focus();
+        device.SelectAll();
+    }
+
     private readonly TextBlock pairScope=new() { TextTrimming=TextTrimming.CharacterEllipsis, Margin=new(1,0,0,9) };
     private Button inviteShortcut=null!;
     private TextBlock inviteHint=null!;
@@ -39,8 +47,10 @@ internal sealed partial class BrowserWorkspace
         AutomationProperties.SetName(device,"本机名称");
         void SaveName()
         {
+            var previous = state.Machine;
             state.RenameDevice(device.Text);
             device.Text=state.Machine;
+            if (previous != state.Machine) main.ToastMessage("本机名称已改为「" + state.Machine + "」。");
         }
         device.LostKeyboardFocus+=(_,_)=>SaveName();
         device.KeyDown+=(_,e)=>{
@@ -71,8 +81,8 @@ internal sealed partial class BrowserWorkspace
         parent.Children.Add(choices);
         var (invite,hint)=PairChoice(choices,"qr","创建在线邀请","",guide ? GuideCreate : CreatePair,featured:true);
         PairChoice(choices,"enter","加入配对","输入配对码或链接",guide ? GuideJoin : JoinPair);
-        PairChoice(choices,"radar","附近配对","用局域网或蓝牙查找",()=>{ if (CanPair()) _=OpenNearby(guide ? null : room); });
-        PairChoice(choices,"link","离线配对","手动交换邀请和应答",guide ? GuideOffline : ()=>{ if (CanPair()) _=ManualOffer(room); });
+        PairChoice(choices,"radar","附近配对","局域网或蓝牙",()=>{ if (CanPair()) _=OpenNearby(guide ? null : room); });
+        PairChoice(choices,"link","离线配对","交换邀请和应答",guide ? GuideOffline : ()=>{ if (CanPair()) _=ManualOffer(room); });
         foreach (Button button in choices.Children) button.Margin=new(4,0,4,8);
         PaintInviteShortcut(invite,hint);
         return (invite,hint);

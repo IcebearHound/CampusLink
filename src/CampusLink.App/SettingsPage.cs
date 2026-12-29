@@ -8,16 +8,19 @@ namespace CampusLink.App;
 
 public partial class MainWindow
 {
-    private FrameworkElement OptionsPage()
+    private ScrollViewer? SettingsScroll => settingsTabs.Template?.FindName("SettingsScroll",settingsTabs) as ScrollViewer;
+
+    private void ConfigureSettings()
     {
-        var tabs = new TabControl();
+        var tabs = settingsTabs;
         tabs.SetResourceReference(StyleProperty, "SettingsCategories");
         AutomationProperties.SetName(tabs, "设置分类");
 
-        StackPanel Category(string name, string icon)
+        SettingsPanel Category(string name, string icon)
         {
-            var content = new StackPanel { Margin = new(0, 18, 0, 0) };
-            var tab = new TabItem { Header = name, Content = content };
+            var tab = new TabItem { Header = name };
+            var content = new SettingsPanel(this, tab) { Margin = new(0, 9, 24, 22) };
+            tab.Content = content;
             Glyph.SetIcon(tab, icon);
             tab.SetResourceReference(StyleProperty, "SettingsTab");
             tabs.Items.Add(tab);
@@ -29,35 +32,111 @@ public partial class MainWindow
         StorageSettings(Category("文件与数据", "folder"));
         var connection = Category("网络", "link");
         var network = SettingsSection(connection, "网络自检与修复");
-        network.Children.Add(new NetworkCheckPanel(diagnostics, () => MaintenanceBusy, primaryCheck: true)
+        var panel = new NetworkCheckPanel(diagnostics, () => MaintenanceBusy, primaryCheck: true)
         {
             Margin = new(16, 14, 16, 12)
-        });
+        };
+        void Preview() => panel.Preview(ipv6Status, browser.CloudStatus);
+        panel.Loaded += (_, _) =>
+        {
+            ipv6Status.Changed += Preview;
+            browser.CloudStatus.Changed += Preview;
+            Preview();
+        };
+        panel.Unloaded += (_, _) =>
+        {
+            ipv6Status.Changed -= Preview;
+            browser.CloudStatus.Changed -= Preview;
+        };
+        network.Children.Add(panel);
+        connection.Register(network, "连接诊断", "radar", "网络自检与修复", null);
+        var access = SettingsSection(connection, "远程访问");
+        var remote = SettingsRow(access, "monitor", "远程桌面与信任", "管理免确认共享、键鼠授权、系统快捷键和局域网唤醒。");
+        SettingsAction(remote.Controls, "管理远程访问", "external", browser.OpenRemoteAccessSettings);
         UpdateSettings(Category("软件更新", "download"));
-        tabs.SelectionChanged += (_, e) => { if (e.Source == tabs) PageScroll.ScrollToTop(); };
-        return tabs;
+        tabs.SelectionChanged += (_, e) => { if (e.Source == tabs) SettingsScroll?.ScrollToTop(); };
     }
 
-    private void GeneralSettings(Panel page)
+    private void GeneralSettings(SettingsPanel page)
     {
         var theme = SettingsSection(page, "外观");
-        var appearance = SettingsRow(theme, "sun", "外观主题", "主窗口和小组件同步切换，也可跟随 Windows。");
+        var appearance = SettingsRow(theme, "sun", "外观主题", "主窗口、弹窗和小组件一起切换。");
         var picker = new AppearancePicker { Width = 146 };
         Bind(picker, Selector.SelectedValueProperty, nameof(state.Appearance), true);
         appearance.Controls.Children.Add(picker);
+        var colors = SettingsRow(theme, "palette", "强调色", null);
+        var options = new UniformGrid { Columns = WindowsAppearance.Schemes.Length, Margin = new(-4, 9, -4, 4) };
+        AutomationProperties.SetName(options, "强调色");
+        foreach (var scheme in WindowsAppearance.Schemes)
+        {
+            var samples = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
+            foreach (var swatch in new[] { scheme.Light.Tint, scheme.Dark.Accent, scheme.Light.Accent })
+                samples.Children.Add(new System.Windows.Shapes.Ellipse { Width = 15, Height = 15, Margin = new(2,0,2,0),
+                    Fill = WindowsAppearance.Paint(swatch), Stroke = WindowsAppearance.Paint("#1A344256"), StrokeThickness = 1 });
+            var label = new TextBlock { Text = scheme.Name, Margin = new(0,4,0,0), HorizontalAlignment = HorizontalAlignment.Center };
+            var option = new RadioButton { GroupName = "AccentChoice", Margin = new(4,0,4,0),
+                Content = new StackPanel { Children = { samples, label } }, IsChecked = state.Accent == scheme.Id };
+            option.SetResourceReference(StyleProperty, "ChoiceTile");
+            AutomationProperties.SetName(option, scheme.Name);
+            option.Checked += (_, _) => state.Accent = scheme.Id;
+            state.PropertyChanged += (_, change) =>
+            {
+                if (change.PropertyName == nameof(state.Accent)) option.IsChecked = state.Accent == scheme.Id;
+            };
+            options.Children.Add(option);
+        }
+        colors.Copy.Children.Add(options);
+        SettingsToggle(theme, "workspace", "紧凑侧栏", "只显示导航图标，为文件留出更多空间。窗口较窄时自动收起。", nameof(state.CompactNavigation));
 
         var desktop = SettingsSection(page, "启动与托盘");
-        SettingsToggle(desktop, "enter", "登录 Windows 时启动", "登录当前 Windows 账户后自动运行 CampusLink。", nameof(state.Startup));
-        SettingsToggle(desktop, "minimize", "关闭窗口时保留托盘", "关闭主窗口后继续运行，可从系统托盘重新打开。", nameof(state.TrayOnClose));
+        var landing = SettingsRow(desktop, "workspace", "启动时打开", "每次启动应用时显示的页面。从托盘返回时保留当前页。");
+        var start = new ComboBox { Width = 146, SelectedValuePath = "Key", DisplayMemberPath = "Value",
+            ItemsSource = new Dictionary<string,string>
+            {
+                ["Workspace"]="工作台", ["Activity"]="传输活动", ["Connect"]="设备", ["Clipboard"]="剪贴板",
+                ["Inbox"]="最近接收", ["Usage"]="统计"
+            } };
+        AutomationProperties.SetName(start, "启动时打开");
+        Bind(start, Selector.SelectedValueProperty, nameof(state.StartPage), true);
+        landing.Controls.Children.Add(start);
+        SettingsToggle(desktop, "enter", "登录 Windows 时启动", "登录当前账户后，自动运行到系统托盘。", nameof(state.Startup));
+        SettingsToggle(desktop, "minimize", "关闭窗口时保留托盘", "关闭主窗口后继续传输，双击托盘图标即可返回。", nameof(state.TrayOnClose));
 
         var help = SettingsSection(page, "帮助");
         var guide = SettingsRow(help, "help", "使用导览", "回顾配对、共享工作区和小组件的用法。");
         SettingsAction(guide.Controls, "重看使用导览", "arrow", ShowGuide);
+        var search = SettingsRow(help, "keyboard", "操作与快捷键", "按 Ctrl+K 查找页面、设备组和设置。");
+        SettingsAction(search.Controls, "查看常用操作", "search", () => FindDestination());
     }
 
-    private void WidgetSettings(Panel page)
+    private void WidgetSettings(SettingsPanel page)
     {
         var placement = SettingsSection(page, "窗口位置");
+        var position = SettingsRow(placement, "window", "默认弹出位置", "首次打开和自动弹出时使用。远程传输小窗仍分居对角。");
+        var corners = new UniformGrid { Columns=4, Margin=new(-4,9,-4,4) };
+        foreach (var (corner,label) in new[] { (WidgetCorner.TopLeft,"左上角"), (WidgetCorner.TopRight,"右上角"),
+                     (WidgetCorner.BottomLeft,"左下角"), (WidgetCorner.BottomRight,"右下角") })
+        {
+            var indicator = new Border { CornerRadius = new(2), Width=10, Height=7,
+                HorizontalAlignment = corner is WidgetCorner.TopLeft or WidgetCorner.BottomLeft ? HorizontalAlignment.Left : HorizontalAlignment.Right,
+                VerticalAlignment = corner is WidgetCorner.TopLeft or WidgetCorner.TopRight ? VerticalAlignment.Top : VerticalAlignment.Bottom };
+            indicator.SetResourceReference(Border.BackgroundProperty, "Accent");
+            var screen = new Border { Child=indicator, Width=32, Height=21, CornerRadius=new(4), Padding=new(2),
+                BorderThickness=new(1), Margin=new(0,0,0,4) };
+            screen.SetResourceReference(Border.BorderBrushProperty, "Soft");
+            screen.SetResourceReference(Border.BackgroundProperty, "Panel");
+            var option = new RadioButton { GroupName="WidgetCorner", Margin=new(4,0,4,0), IsChecked=state.WidgetPosition==corner,
+                Content = new StackPanel { Children = { screen, new TextBlock { Text=label } } } };
+            option.SetResourceReference(StyleProperty, "ChoiceTile");
+            AutomationProperties.SetName(option, label);
+            option.Checked += (_, _) => state.WidgetPosition = corner;
+            state.PropertyChanged += (_, change) =>
+            {
+                if (change.PropertyName == nameof(state.WidgetPosition)) option.IsChecked = state.WidgetPosition == corner;
+            };
+            corners.Children.Add(option);
+        }
+        position.Copy.Children.Add(corners);
         SettingsToggle(placement, "pin", "小组件保持置顶", "让小组件显示在普通窗口上方。", nameof(state.WidgetPinned));
 
         var triggers = SettingsSection(page, "自动弹出");
@@ -66,7 +145,7 @@ public partial class MainWindow
         AddWidgetShortcutRows(SettingsSection(page, "全局快捷键"), inSettings: true);
     }
 
-    private void StorageSettings(Panel page)
+    private void StorageSettings(SettingsPanel page)
     {
         var workspace = SettingsSection(page, "共享工作区");
         var files = SettingsRow(workspace, "folder", "共享文件夹", "本机文件的资源管理器入口。各设备组的收件保存在自己的组文件夹。");
@@ -76,11 +155,15 @@ public partial class MainWindow
             state.Options.ShowWorkspaceInThisPc, value => { state.Options.ShowWorkspaceInThisPc = value; state.Save(); ConfigureWorkspace(); });
         SettingsToggle(workspace, "transfer", "连接时自动共享写入的文件", "当前组为单设备直连时，从资源管理器或其他应用写入本机共享文件夹即可发送。",
             state.Options.ShareFolderWrites, value => { state.Options.ShareFolderWrites = value; state.Save(); RefreshConnectionView(); });
+        SettingsToggle(workspace, "send", "发送前确认接收设备", "从工作台、设备页或普通小组件发送时，即使只有一台设备在线也先确认。不影响上方的自动共享。", nameof(state.ConfirmRecipient));
         var groupFiles = SettingsRow(workspace,"devices","设备组文件位置","每组使用独立文件夹。删除设备组后，已保存的文件仍可在这里找回。");
         SettingsAction(groupFiles.Controls,"打开设备组文件位置","external",()=>OpenDir(GroupWorkspaceRoot));
         var removed = SettingsRow(workspace, "history", "已移除文件", "从共享工作区移出的文件可在这里查看。");
         SettingsAction(removed.Controls, "打开已移除文件", "external", OpenRemovedWorkspaceFolder);
 
+        var privacy = SettingsSection(page, "剪贴板隐私");
+        SettingsToggle(privacy, "history", "保留剪贴板记录", "关闭后不再保存新记录，不影响双向同步、已有记录或 Windows 自带的剪贴板历史。", nameof(state.KeepClipboardHistory));
+        SettingsToggle(privacy, "eye-off", "隐藏剪贴板预览", "列表中隐藏文本、文件名和图片。查看单条记录时再显示。", nameof(state.HideClipboardPreviews));
         var locations = SettingsSection(page, "另存为");
         var receive = SettingsRow(locations, "file", "默认位置", "选择「另存为」时，文件选择器从此目录打开。");
         var path = SettingsPath(receive.Copy, state.ReceiveDirectory);
@@ -100,20 +183,16 @@ public partial class MainWindow
         var profile = SettingsRow(local, "settings", "配置目录", "CampusLink 在此保存本机设置。");
         SettingsAction(profile.Controls, "打开配置目录", "external", () => OpenDir(state.DataDirectory));
         var received = SettingsRow(local, "history", "接收记录", "清除路径、大小和接收时间记录，不删除文件。");
-        SettingsAction(received.Controls, "清除接收记录", "trash", () =>
-        {
-            if (Prompt("清除接收记录？", "保留已经收到的文件。", [("取消", 0), ("清除记录", 1)], confirmIcon: "trash") == 1)
-                state.ClearReceived();
-        }, warning: true);
+        SettingsAction(received.Controls, "清除接收记录", "trash", ClearInbox, warning: true);
     }
 
-    private static StackPanel SettingsSection(Panel parent, string title)
+    private static StackPanel SettingsSection(SettingsPanel parent, string title)
     {
         var heading = SettingsText(title, 14, "Ink", true);
         heading.Margin = new(2, 0, 0, 7);
         AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level2);
         parent.Children.Add(heading);
-        var group = new StackPanel();
+        var group = new SettingsBlock(parent, title);
         var border = new Border { Child = group, Margin = new(0, 0, 0, 19) };
         border.SetResourceReference(StyleProperty, "SettingsGroup");
         parent.Children.Add(border);
@@ -144,6 +223,7 @@ public partial class MainWindow
         if (detail is not null) SettingsNote(copy, detail);
         row.Children.Add(copy);
         group.Children.Add(row);
+        if (group is SettingsBlock section) section.Index(row, icon, title, detail);
         return (copy, controls);
     }
 
@@ -165,7 +245,7 @@ public partial class MainWindow
 
     private static TextBlock SettingsNote(Panel parent, string text, bool live = false)
     {
-        var label = SettingsText(text, 12.5, "Soft");
+        var label = SettingsText(text, 13, "Soft");
         label.Margin = new(0, 3, 0, 0);
         if (live) AutomationProperties.SetLiveSetting(label, AutomationLiveSetting.Polite);
         parent.Children.Add(label);
@@ -233,6 +313,7 @@ public partial class MainWindow
             group.Children.Add(divider);
         }
         group.Children.Add(toggle);
+        if (group is SettingsBlock section) section.Index(toggle, icon, title, detail);
         return toggle;
     }
 }

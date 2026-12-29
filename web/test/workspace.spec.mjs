@@ -30,6 +30,74 @@ async function connect(a,b,info) {
   await expect(b.locator("#connection")).toHaveText(/直连$/,{timeout:35000});
 }
 
+test("private clipboard and explicit single-recipient review across a live connection",async ({browser,baseURL},info)=>{
+  const a = await browser.newPage({baseURL}), b = await browser.newPage({baseURL});
+  try {
+    await a.goto("./");
+    await a.locator("#settings-open").click();
+    await a.getByRole("switch",{name:"发送前确认接收设备"}).check();
+    await a.getByRole("button",{name:"关闭设置"}).click();
+    await connect(a,b,info);
+    await expect(a.locator("#import-hint")).toContainText("核对文件");
+    await a.locator("#files").setInputFiles({name:"需要确认.txt",mimeType:"text/plain",buffer:Buffer.from("review")});
+    const review=a.getByRole("dialog",{name:"确认接收设备"});
+    await expect(review.getByRole("checkbox",{name:"接收设备"})).toBeChecked();
+    await expect(review.locator("#room-send-files")).toContainText("需要确认.txt");
+    await expect(review.locator("#room-send-count")).toContainText("6 B");
+    await expect(review.locator("#room-send-all")).toBeHidden();
+    await review.screenshot({path:info.outputPath("confirm-recipient.png"),animations:"disabled"});
+    await review.getByRole("button",{name:"取消"}).click();
+    await expect(a.locator("#workspace-files")).toContainText("需要确认.txt");
+    await expect(a.locator("#transfers li")).toHaveCount(0);
+    await a.locator("#room-import-send").click();
+    await review.getByRole("button",{name:"发送",exact:true}).click();
+    await expect(b.locator("#workspace-files")).toContainText("需要确认.txt",{timeout:15000});
+    await expect(a.locator("#room-import-send")).toBeHidden();
+    await a.locator("#workspace-title").evaluate(node=>{
+      const data = new DataTransfer();
+      data.items.add(new File(["not shared"],"粘贴.txt"));
+      node.dispatchEvent(new ClipboardEvent("paste",{clipboardData:data,bubbles:true,cancelable:true}));
+    });
+    await expect(a.locator("#workspace-files")).toContainText("粘贴.txt");
+    await expect(review).toBeHidden();
+    await expect(a.locator("#transfers li")).toHaveCount(1);
+    for (const p of [a,b]) await p.evaluate(()=>{
+      Object.defineProperty(navigator.permissions,"query",{value:async()=>({state:"denied"})});
+    });
+    await a.locator("#clip-privacy").click();
+    await a.evaluate(()=>{ navigator.clipboard.writeText = async value=>{ window.receivedClip=value; }; });
+    await a.locator("#clip-toggle").click();
+    await b.locator("#clip-accept").click();
+    await expect(b.locator("#clip-input")).toBeVisible();
+    const paste = value=>b.locator("#clip-input").evaluate((input,value)=>{
+      const data = new DataTransfer();
+      data.setData("text/plain",value);
+      input.dispatchEvent(new ClipboardEvent("paste",{clipboardData:data,bubbles:true,cancelable:true}));
+    },value);
+    await paste("仅主动查看时可见");
+    const list = a.locator("#clip-records");
+    await expect(list).toContainText("预览已隐藏");
+    await expect(list).not.toContainText("仅主动查看时可见");
+    await a.locator("#clip-search").fill("仅主动查看");
+    await expect(list.locator("li:visible")).toHaveCount(0);
+    await a.locator("#clip-search").clear();
+    await list.locator("summary").click();
+    await expect(list.locator("pre")).toHaveText("仅主动查看时可见");
+    await list.locator("summary").click();
+    await expect(list.locator("pre")).toHaveCount(0);
+    await a.locator("#clip-pause").click();
+    await paste("暂停期间仍保持同步");
+    await expect(b.locator("#clip-records")).toContainText("暂停期间仍保持同步");
+    await a.bringToFront();
+    await expect.poll(()=>a.evaluate(()=>window.receivedClip)).toBe("暂停期间仍保持同步");
+    await expect(a.locator("#clip-toggle")).toContainText("解除绑定");
+    await a.locator("#clip-privacy").click();
+    await expect(list).toContainText("仅主动查看时可见");
+    await expect(list.locator("li")).toHaveCount(1);
+    await expect(b.locator("#workspace-files")).not.toContainText("粘贴.txt");
+  } finally { await a.close(); await b.close(); }
+});
+
 test("send a real file across the former GiB boundary",async ({browser,baseURL},info)=>{
   test.skip(!process.env.CAMPUSLINK_LARGE_FILE,"Opt-in: uses over 3 GiB of temporary disk space.");
   test.setTimeout(900000);
@@ -73,10 +141,19 @@ test("Cloud pair, two-way verified transfers, clipboard, folder, mobile layout",
     await b.screenshot({path:info.outputPath("mobile.png"),fullPage:true});
     await a.locator("#name").fill("发送设备");
     await connect(a,b,info);
+    await b.evaluate(()=>{
+      const writes = [], write = FileSystemWritableFileStream.prototype.write;
+      window.finishWriteTrace = ()=>{ FileSystemWritableFileStream.prototype.write = write; return writes; };
+      FileSystemWritableFileStream.prototype.write = function(data) {
+        if (data?.byteLength) writes.push(data.byteLength);
+        return write.call(this,data);
+      };
+    });
     const payload = Buffer.alloc(701000, 37);
     await a.locator("#files").setInputFiles({name:"跨设备.bin",mimeType:"application/octet-stream",buffer:payload});
     const received = b.locator("#workspace-files li").filter({hasText:"跨设备.bin"});
     await expect(received).toBeVisible({timeout:25000});
+    expect(await b.evaluate(()=>window.finishWriteTrace())).toEqual([256*1024,256*1024,payload.length-512*1024]);
     await expect(b.locator("#transfers").getByRole("button",{name:"接收",exact:true})).toHaveCount(0);
     await b.screenshot({path:info.outputPath("received.png"),fullPage:true});
     const saved = b.waitForEvent("download");

@@ -9,7 +9,7 @@ namespace CampusLink.App;
 public partial class FirstRunGuide : UserControl
 {
     private static readonly (string Title,string Icon)[] Sections =
-        [("检查网络","radar"), ("配对设备","devices"), ("练习拖放","upload"), ("启动与小组件","widget")];
+        [("配对设备","devices"), ("检查网络","radar"), ("练习拖放","upload"), ("启动与小组件","widget")];
     private readonly MainWindow main;
     private readonly BrowserWorkspace browser;
     private readonly NetworkCheckPanel network;
@@ -53,7 +53,6 @@ public partial class FirstRunGuide : UserControl
         main.ConnectionViewChanged += RefreshPair;
         Unloaded += (_, _) => main.ConnectionViewChanged -= RefreshPair;
         IsVisibleChanged+=(_,_)=>CheckPairingService();
-        Loaded += async (_, _) => await network.RunAsync();
         ShowStep();
     }
 
@@ -69,25 +68,26 @@ public partial class FirstRunGuide : UserControl
         ArtHost.Visibility=welcome ? Visibility.Collapsed : Visibility.Visible;
         ArtTitle.Text=step switch { 0=>"欢迎使用 CampusLink", 1=>"手机和电脑直接互传", 2=>"拖动下方的练习文件", _=>"随手打开小组件" };
         StepCounter.Text=$"第 {step+1} 步 / 共 {Sections.Length} 步";
+        StepProgress.Value=step+1;
         StepTitle.Text=Sections[step].Title;
         StepIntro.Text=step switch
         {
-            0=>"无需等待检测结果。Windows 电脑也能用蓝牙或局域网配对。",
-            1=>"创建邀请后，用手机相机扫码，或在另一端输入 8 位配对码。核对设备名称后再允许连接。",
+            0=>"创建在线邀请，用手机相机扫码，或在另一端输入 8 位配对码。核对设备名称后再允许连接。",
+            1=>"检测在线配对和公网连接。即使检测未通过，两台 Windows 电脑也可以尝试附近配对。",
             2=>"把文件拖进设备组或小组件，文件会先保存到本机。组内有多台设备在线时，可选择接收方。",
             _=>"按自己的习惯设置。之后可以在「设置 → 常规」和「小组件」中修改。"
         };
         UIElement? art=null;
         switch (step)
         {
-            case 0:
-                StepBody.Children.Add(network);
-                break;
             case 1:
+                StepBody.Children.Add(network);
+                art = GuideArt.Scene(1);
+                break;
+            case 0:
                 StepBody.Children.Add(pairActions);
                 StepBody.Children.Add(pairStatus);
                 RefreshPair();
-                art = GuideArt.Scene(1);
                 break;
             case 2:
                 StepBody.Children.Add(practice.Controls);
@@ -115,12 +115,12 @@ public partial class FirstRunGuide : UserControl
 
     private void CheckPairingService()
     {
-        if (step==1 && IsVisible) _=browser.CloudStatus.CheckAsync();
+        if (step==0 && IsVisible) _=browser.CloudStatus.CheckAsync();
     }
 
     private void RefreshPair()
     {
-        if (step!=1) return;
+        if (step!=0) return;
         bool offline=browser.CloudStatus.Available==false;
         browser.PaintInviteShortcut(createPair,inviteHint);
         pairActions.Visibility=browser.SessionBusy ? Visibility.Collapsed : Visibility.Visible;
@@ -140,8 +140,9 @@ public partial class FirstRunGuide : UserControl
         Previous.Visibility=step==0 ? Visibility.Collapsed : Visibility.Visible;
         Next.Content=step switch
         {
-            0 => "选择配对方式",
-            1 when !browser.Connected => "稍后配对，继续",
+            0 when browser.Connected => "进入工作台",
+            0 => "稍后配对，继续",
+            1 => "练习拖放",
             3 => "进入工作台",
             _ => "下一步"
         };
@@ -152,12 +153,12 @@ public partial class FirstRunGuide : UserControl
         if (index==step || index<0 || index>=Sections.Length) return;
         step=index;
         ShowStep();
-        if (step==0 && network.Result is null) _=network.RunAsync();
+        if (step==1 && network.Result is null) _=network.RunAsync();
     }
 
     private void Advance(object sender,RoutedEventArgs e)
     {
-        if (step==Sections.Length-1) main.EndGuide(true);
+        if (step==Sections.Length-1 || step==0 && browser.Connected) main.EndGuide(true);
         else GoTo(step+1);
     }
 

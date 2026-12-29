@@ -17,7 +17,7 @@ public partial class App : Application
     private Mutex? instance;
     private DesktopActivation? activation;
     private bool ownsInstance;
-    private bool light = true;
+    private (bool Light, AccentScheme Accent) currentTheme = (true, AccentScheme.Blue);
     internal bool Quitting { get; private set; }
 
     protected override void OnStartup(StartupEventArgs e)
@@ -218,8 +218,9 @@ public partial class App : Application
     private void ThemeChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (state is null) return;
-        if (e.PropertyName == nameof(RelayState.Appearance)) ApplyAppearance();
+        if (e.PropertyName is nameof(RelayState.Appearance) or nameof(RelayState.Accent)) ApplyAppearance();
         if (e.PropertyName == nameof(RelayState.WidgetOnDrag)) dragMonitor?.Enable(state.WidgetOnDrag);
+        if (e.PropertyName == nameof(RelayState.WidgetPosition)) widget?.MoveToCorner();
     }
 
     private void SystemAppearanceChanged(object sender, UserPreferenceChangedEventArgs e)
@@ -233,12 +234,9 @@ public partial class App : Application
     private void ApplyAppearance()
     {
         bool useLight = WindowsAppearance.IsLight(state!.Appearance);
-        if (light == useLight) return;
-        Resources.MergedDictionaries[0] = new ResourceDictionary
-        {
-            Source = new Uri(useLight ? "Palettes/Light.xaml" : "Palettes/Dark.xaml", UriKind.Relative)
-        };
-        light = useLight;
+        if (currentTheme == (useLight, state.Accent)) return;
+        Resources.MergedDictionaries[0] = WindowsAppearance.Palette(useLight, state.Accent);
+        currentTheme = (useLight, state.Accent);
     }
 
     private void CreateTray()

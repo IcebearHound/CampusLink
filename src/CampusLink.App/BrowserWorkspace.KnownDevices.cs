@@ -11,7 +11,9 @@ internal sealed partial class BrowserWorkspace
     private readonly StackPanel knownList=new();
     private readonly TextBlock knownNotice=new() {TextWrapping=TextWrapping.Wrap,Margin=new(0,4,0,5)};
     private readonly Button stopRecovery=new();
-    private readonly List<(Button Connect,TextBlock State,string Mailbox,bool Paused)> knownRows=[];
+    private sealed record KnownRow(Button Connect,TextBlock State,string Mailbox,bool Paused,
+        string Name, Room? Group, FrameworkElement View);
+    private readonly List<KnownRow> knownRows=[];
     private readonly Dictionary<(string Mailbox,Guid Id),long> seenKnown=[];
     private KnownDeviceRelay? knownRelay;
     private (KnownDevice Peer,object Link,RoomPeer Row)? rememberedLink;
@@ -94,6 +96,19 @@ internal sealed partial class BrowserWorkspace
         }
     }
 
+    // Unlike a pinned Connect action, a search result only reveals the saved device.
+    internal IEnumerable<Destination> DeviceDestinations()
+    {
+        foreach (var row in knownRows)
+            yield return new(row.Name, "设备  /  "+(row.Group?.Name ?? "未分组设备")+"  ·  "+row.State.Text,"monitor",()=>
+            {
+                main.ShowDevicePage();
+                var current=knownRows.FirstOrDefault(r=>r.Mailbox==row.Mailbox && r.Group==row.Group);
+                if (current is not null) main.RevealRow(current.View);
+                else main.ToastMessage("配对记录已更改。");
+            });
+    }
+
     internal async Task OpenQuickDevice(string mailbox)
     {
         try
@@ -126,7 +141,7 @@ internal sealed partial class BrowserWorkspace
         state.VerticalAlignment=VerticalAlignment.Center;
         DockPanel.SetDock(state,Dock.Right);
         identity.Children.Add(state);
-        knownRows.Add((connect,state,item.Device.Mailbox,entry?.Paused==true));
+        knownRows.Add(new(connect,state,item.Device.Mailbox,entry?.Paused==true,entry?.Name ?? item.Device.Name,group,line));
         row.Children.Add(connect);
         row.Children.Add(WorkbenchButton(null,"external",()=>ShowRemoteShortcut(main,item.Device.Mailbox),
             $"「{item.Device.Name}」的远程桌面快捷入口"));
@@ -220,8 +235,9 @@ internal sealed partial class BrowserWorkspace
         Show(stopRecovery,recoveries.Count>0 || attempt is { SavedDevice:not null,KnownIncoming:false } ||
             groupDials.Values.Any(d=>!d.Incoming && !d.Offer.Automatic));
         Show(knownNotice,knownNotice.Text.Length>0);
-        foreach (var (connect,state,id,paused) in knownRows)
+        foreach (var row in knownRows)
         {
+            var (connect,state,id,paused)=(row.Connect,row.State,row.Mailbox,row.Paused);
             bool live=LiveSaved(id) is not null;
             var stage=ReconnectStage(id);
             connect.IsEnabled=!live && !KnownBusy && CanReconnect(id);

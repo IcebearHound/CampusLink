@@ -8,7 +8,7 @@ public partial class MainWindow
     private Button? clearCache;
     private TextBlock? cacheFeedback;
 
-    private void CacheSettings(Panel outer)
+    private void CacheSettings(SettingsPanel outer)
     {
         var card = SettingsSection(outer, "传输缓存");
         foreach (bool clipboard in new[] { false, true })

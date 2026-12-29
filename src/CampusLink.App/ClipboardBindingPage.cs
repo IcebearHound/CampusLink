@@ -56,11 +56,44 @@ public partial class MainWindow
         actions.Children.Add(clipSummary);
         clearClips=SettingsAction(actions,"清空记录","trash",()=>
         {
+            // Clipboard sync can add records while this modal dialog is open.
+            var before=DateTime.UtcNow;
             if (Prompt("清空剪贴板记录？",$"将清空这台电脑上的全部 {History.Items.Count} 条记录，包括筛选外的记录。系统剪贴板、文件和对方记录不受影响。",
                 [("取消",0),("清空记录",1)], confirmIcon:"trash")==1)
-                CleanClipboardHistory(null,showFailures:true);
+                CleanClipboardHistory(before,showFailures:true);
         },warning:true);
-        Label(history,"仅在这台电脑保留最近 30 条记录。",5);
+        var privacy = new DockPanel { Margin = new(0,4,0,4) };
+        history.Children.Add(privacy);
+        var options = new StackPanel { Orientation = Orientation.Horizontal };
+        DockPanel.SetDock(options,Dock.Right);
+        privacy.Children.Add(options);
+        var preview = QuickButton(null, "eye-off", () => state.HideClipboardPreviews = !state.HideClipboardPreviews);
+        var record = QuickButton(null, "pause", () => state.KeepClipboardHistory = !state.KeepClipboardHistory);
+        options.Children.Add(preview);
+        options.Children.Add(record);
+        var caption = Label(privacy, "", 0);
+        caption.VerticalAlignment = VerticalAlignment.Center;
+        caption.Margin = new(0,0,8,0);
+        AutomationProperties.SetLiveSetting(caption, AutomationLiveSetting.Polite);
+        void Privacy()
+        {
+            clipSearch.SetPrompt(state.HideClipboardPreviews ? "搜索类型、时间或设备 · Ctrl+F" : "搜索文本、文件名或设备 · Ctrl+F");
+            preview.Content = state.HideClipboardPreviews ? "显示预览" : "隐藏预览";
+            Glyph.SetIcon(preview, state.HideClipboardPreviews ? "eye" : "eye-off");
+            preview.ToolTip = "切换文字、图片和文件名预览";
+            record.Content = state.KeepClipboardHistory ? "暂停记录" : "恢复记录";
+            Glyph.SetIcon(record, state.KeepClipboardHistory ? "pause" : "play");
+            record.ToolTip = "只影响本机新记录，不改变剪贴板同步";
+            caption.Text = state.KeepClipboardHistory ? "仅在本机保留最近 30 条记录。" : "已暂停记录，不影响剪贴板同步。";
+        }
+        Privacy();
+        state.PropertyChanged += (_, change) =>
+        {
+            if (change.PropertyName is not (nameof(state.KeepClipboardHistory) or nameof(state.HideClipboardPreviews))) return;
+            if (change.PropertyName==nameof(state.HideClipboardPreviews)) clipSearch.Clear();
+            Privacy();
+            ChangeHistory();
+        };
         AutomationProperties.SetName(clipType,"剪贴板类型");
         clipType.ItemsSource=new[] { "全部类型","文本","图片","文件" };
         clipType.SelectedIndex=0;
@@ -189,11 +222,13 @@ public partial class MainWindow
     {
         clipboardProblem = null;
         RefreshClipboardBinding();
-        ChangeHistory(() => History.Add(kind,bytes,source));
+        if (state.KeepClipboardHistory) ChangeHistory(() => History.Add(kind,bytes,source));
     }
 
-    internal void RecordClipboardFiles(string[] paths, string source) =>
-        ChangeHistory(() => History.AddFiles(paths,source));
+    internal void RecordClipboardFiles(string[] paths, string source)
+    {
+        if (state.KeepClipboardHistory) ChangeHistory(() => History.AddFiles(paths,source));
+    }
 
     private void ChangeHistory(Action? change=null)
     {
@@ -229,7 +264,8 @@ public partial class MainWindow
             DockPanel.SetDock(actions,Dock.Right); layout.Children.Add(actions);
             bool files = item.Kind == BrowserTransfers.ClipboardFilesKind;
             SettingsAction(actions,files ? "复制文件" : "复制","copy",() => RestoreClipboard(item));
-            var inspect=item.Kind=="image" ? SettingsAction(actions,"保存 PNG","download",()=>SaveClipboardImage(item))
+            var inspect=item.Kind=="image" && !state.HideClipboardPreviews ? SettingsAction(actions,"保存 PNG","download",()=>SaveClipboardImage(item))
+                : item.Kind=="image" ? SettingsAction(actions,"查看","eye",()=>ShowClipboardImage(item))
                 : SettingsAction(actions,"查看","scan",()=>ShowClipboardText(item));
             inspect.Margin=new(6,0,4,0);
             var delete=SettingsAction(actions,"删除","trash",()=>ChangeHistory(()=>History.Remove(item)),warning:true);
@@ -244,8 +280,10 @@ public partial class MainWindow
             var label=Label(info,meta,0);
             label.FontSize=12;
             label.ToolTip=meta;
-            string content=files ? FileSummary(item.FilePaths) : item.Kind=="text" ? Encoding.UTF8.GetString(item.Bytes) : "";
-            if (item.Kind == "text" || files)
+            string content=state.HideClipboardPreviews ? "" : files ? FileSummary(item.FilePaths) : item.Kind=="text" ? Encoding.UTF8.GetString(item.Bytes) : "";
+            if (state.HideClipboardPreviews)
+                Label(info,"预览已隐藏",0);
+            else if (item.Kind == "text" || files)
             {
                 int limit=content.Length>240 && char.IsHighSurrogate(content[239]) ? 239 : 240;
                 info.Children.Add(new TextBlock { Text = content.Length > limit ? content[..limit] + "…" : content, FontSize = 14,
@@ -283,7 +321,8 @@ public partial class MainWindow
         }
         clipSummary.Text=visible==clipViews.Count ? $"{visible} 条" : $"{visible} / {clipViews.Count} 条";
         clipEmpty.Visibility=visible==0 ? Visibility.Visible : Visibility.Collapsed;
-        clipEmpty.Text=clipViews.Count==0 ? "绑定后，新复制或同步的内容会出现在这里。" : "没有匹配记录，可以更换关键词或类型。";
+        clipEmpty.Text=clipViews.Count==0 ? state.KeepClipboardHistory ? "绑定后，新复制或同步的内容会出现在这里。" : "恢复记录后，将从下一次复制或同步开始保留。"
+            : state.HideClipboardPreviews ? "预览已隐藏，只能搜索类型、时间或来源。" : "没有匹配记录，可以更换关键词或类型。";
     }
 
     private static string FileSummary(string[] paths) =>
@@ -309,6 +348,25 @@ public partial class MainWindow
         catch (FileNotFoundException) { ToastMessage("文件已移动、删除或缓存已清理，无法复制这条记录。"); }
         catch (Exception ex) when (ex is ExternalException or IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or FormatException)
         { state.Say("无法复制这条记录，请重试。"); }
+    }
+
+    private void ShowClipboardImage(ClipboardRecord item)
+    {
+        var body = new StackPanel { Margin = new(20,8,20,16) };
+        var dialog = new PopupWindow("剪贴板图片", 580, this) { Content = body };
+        try
+        {
+            var image = new Image { Source = ClipboardBridge.DecodePng(item.Bytes, 1080), MaxHeight = Math.Min(400, ActualHeight - 170) };
+            AutomationProperties.SetName(image,"剪贴板图片");
+            body.Children.Add(image);
+        }
+        catch (Exception ex) when (ex is IOException or ArgumentException or NotSupportedException or FormatException)
+        { ToastMessage("无法预览图片。"); return; }
+        var actions = Actions(body);
+        actions.HorizontalAlignment = HorizontalAlignment.Right;
+        SettingsAction(actions, "保存 PNG", "download", () => { dialog.Close(); SaveClipboardImage(item); });
+        SettingsAction(actions, "复制图片", "copy", () => { dialog.Close(); RestoreClipboard(item); }, primary:true);
+        dialog.ShowDialog();
     }
 
     private void SaveClipboardImage(ClipboardRecord item)

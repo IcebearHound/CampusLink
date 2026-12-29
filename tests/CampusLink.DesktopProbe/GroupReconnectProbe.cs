@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Threading;
 using CampusLink.App;
 using CampusLink.Core;
 
@@ -114,6 +115,7 @@ internal static partial class Program
             await engine.DisconnectByChoiceAsync();
             await Until(()=>!host.HasMultipleRecipients && !windows[2].HasMultipleRecipients &&
                 Saved(0,2).Paused && Saved(2,0).Paused,"intentional disconnect survives the auto-reconnect loop");
+            await VerifyConfirmation(browser);
             var previous=windows[2];
             Dispose(previous);
             windows[2]=Create(new Profile(profiles[2].Root));
@@ -123,6 +125,42 @@ internal static partial class Program
             Console.WriteLine("PASS local saved-device startup, three-peer encrypted group bridge without Cloudflare, group vs device trust, and intentional disconnect after restart");
         }
         finally { foreach (var window in windows) if (window is not null) Dispose(window); }
+
+        async Task VerifyConfirmation(BrowserWorkspace browser)
+        {
+            var host=windows[0];
+            var result=browser.DeviceDestinations().Single(d=>d.Title=="桥接电脑");
+            result.Open();
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            Require(((RelayState)host.DataContext).Page=="Connect" && host.DeviceConnected && !host.HasMultipleRecipients,
+                "A saved-device result must show the record without altering any connections.");
+            var local=Path.Combine(root.FullName,"仅在本机.txt");
+            File.WriteAllText(local,"只粘贴、不发送");
+            await host.PasteLocalFiles(ClipboardBridge.FileCopy([local]));
+            Require(File.Exists(Path.Combine(host.SharedFiles.Root,"仅在本机.txt")) && File.Exists(local) &&
+                !File.Exists(Path.Combine(host.WidgetWorkspace.Root,"仅在本机.txt")),
+                "Pasting a file must only copy to local files, even with a connected group.");
+            ((RelayState)host.DataContext).ConfirmRecipient=true;
+            const string name="需要确认的文件.txt";
+            var source=new Source(Path.Combine(root.FullName,name),name);
+            File.WriteAllText(source.Local,"确认后再分享");
+            string received=Path.Combine(windows[1].WidgetWorkspace.Root,name);
+            foreach (var action in new[]{"取消","发送"})
+            {
+                var pending=host.Dispatcher.InvokeAsync(()=>browser.SendToRoom([source])).Task.Unwrap();
+                var picker=await WaitWindow("发送文件",token);
+                var review=Elements<ScrollViewer>(picker).Single(s=>AutomationProperties.GetName(s)=="待发送文件");
+                Require(Elements<ListBox>(picker).Single().SelectedItems.Count==1 && ((TextBlock)review.Content).Text==name &&
+                    !File.Exists(received),"A single device should be preselected, not sent to before confirmation.");
+                if (action=="发送" && preview is not null) await SaveWindow(picker,Path.ChangeExtension(preview,".confirmation.png"));
+                Press(picker,action);
+                await pending.WaitAsync(token);
+            }
+            await Until(()=>File.Exists(received) && File.ReadAllText(received)=="确认后再分享","confirmed file delivered");
+            Require(!File.Exists(Path.Combine(windows[1].WidgetWorkspace.Root,"仅在本机.txt")),
+                "Pasted files must not be sent to the connected device.");
+            Console.WriteLine("PASS single-device recipient confirmation, review, cancellation and delivery");
+        }
 
         async Task VerifyDelivery(BrowserWorkspace browser)
         {

@@ -671,8 +671,10 @@ internal sealed partial class BrowserWorkspace
     {
         if (!RoomConnected) { main.ToastMessage("还没有可发送的直连设备。"); return; }
         var current=room;
-        var dialog=new OpenFileDialog { Title="选择要发送到房间的文件",Multiselect=true };
-        if (dialog.ShowDialog(main)==true && current==room) await SendToRoom(dialog.FileNames.Select(p=>new Source(p,Path.GetFileName(p))).ToArray());
+        var peers=ReadyRoomPeers.ToArray();
+        var dialog=new OpenFileDialog { Title="选择发送给组内设备的文件",Multiselect=true };
+        if (dialog.ShowDialog(main)==true && current is not null && current==room)
+            await SendToGroup(current,dialog.FileNames.Select(p=>new Source(p,Path.GetFileName(p))).ToArray(),main,peers);
     }
 
     internal async Task SendToRoom(IReadOnlyList<Source> sources,Window? owner=null)
@@ -682,35 +684,49 @@ internal sealed partial class BrowserWorkspace
 
     private async Task SendToGroup(Room current,IReadOnlyList<Source> sources,Window? owner=null,RoomPeer[]? recipientsSnapshot=null)
     {
-        if (!rooms.Contains(current)) return;
+        if (!rooms.Contains(current) || sources.Count==0) return;
         // Snapshot device identities before the modal is shown. Never broaden a
         // chosen recipient if a new device joins while the dialog is open.
         var peers=(recipientsSnapshot ?? current.Members.ToArray()).Where(p=>p.Group==current && Ready(p)).ToArray();
-        if (peers.Length==0) return;
-        if (peers is [var only]) { await SendToPeer(sources,only); return; }
+        if (peers.Length==0) { main.ToastMessage("接收设备已断开，文件未发送。"); return; }
+        bool single=peers.Length==1;
+        if (single && !main.ConfirmRecipient && recipientsSnapshot is not { Length: > 1 })
+        { await SendToPeer(sources,peers[0]); return; }
         var recipients=DeviceChoices("发送给");
         recipients.SelectionMode=SelectionMode.Multiple;
         foreach (var peer in peers)
         {
-            var item=new DeviceChoiceItem(peer.Name,"已直连","monitor");
-            item.Tag=new RoomPeer[] { peer };
+            var item=new DeviceChoiceItem(peer.Name,"已直连",peer.Desktop is null ? "devices" : "monitor");
+            item.Tag=peer;
             recipients.Items.Add(item);
         }
         var body=new StackPanel { Margin=new(20,8,20,20) };
-        body.Children.Add(MainWindow.CardHeading("选择接收设备","transfer"));
-        Caption(body,$"{current.Name} · {(sources.Count==1 ? sources[0].Relative : $"{sources.Count} 个文件")}");
+        body.Children.Add(MainWindow.CardHeading(single ? "确认接收设备" : "选择接收设备","transfer"));
+        Caption(body,$"{current.Name} · {sources.Count} 个文件");
+        var names=new TextBlock { Text=string.Join(Environment.NewLine,sources.Select(s=>s.Relative)),TextWrapping=TextWrapping.Wrap,
+            FontSize=13,LineHeight=20,Margin=new(10,7,10,7) };
+        var review=new ScrollViewer { Content=names,MaxHeight=95 };
+        review.SetResourceReference(FrameworkElement.StyleProperty,"PageScroller");
+        AutomationProperties.SetName(review,"待发送文件");
+        var fileList=new Border { Child=review,Margin=new(0,4,0,5),CornerRadius=new(8) };
+        fileList.SetResourceReference(Border.BackgroundProperty,"Inset");
+        body.Children.Add(fileList);
         body.Children.Add(recipients);
-        var picker=new PopupWindow("发送文件",420,owner ?? main) { Content=body };
+        var picker=new PopupWindow("发送文件",460,owner ?? main) { Content=body };
         var actions=Actions(body);
         actions.HorizontalAlignment=HorizontalAlignment.Right;
         Button(actions,"取消",()=>picker.DialogResult=false,"close").IsCancel=true;
-        DialogButton(actions,"全选","check",recipients.SelectAll);
+        if (!single) DialogButton(actions,"全选","check",recipients.SelectAll);
         var send=DialogButton(actions,"发送","transfer",()=>picker.DialogResult=true,true);
         send.IsDefault=true;
         send.IsEnabled=false;
         recipients.SelectionChanged+=(_,_)=>send.IsEnabled=recipients.SelectedItems.Count>0;
-        if (picker.ShowDialog()!=true || !rooms.Contains(current)) return;
-        await SendToRoomPeers(sources,recipients.SelectedItems.Cast<ListBoxItem>().SelectMany(i=>(RoomPeer[])i.Tag).Where(p=>p.Group==current && Ready(p)).ToArray());
+        if (single) recipients.SelectedIndex=0;
+        if (picker.ShowDialog()!=true) { main.ToastMessage("已取消发送，本机文件不受影响。"); return; }
+        var targets=recipients.SelectedItems.Cast<ListBoxItem>().Select(i=>(RoomPeer)i.Tag).ToArray();
+        if (!rooms.Contains(current) || targets.Length==0 || targets.Any(p=>p.Group!=current || !Ready(p)))
+        { main.ToastMessage("所选设备已断开或移动，文件未发送。请重新选择。"); return; }
+        await SendToRoomPeers(sources,targets);
     }
 
     private async Task SendToRoomPeers(IReadOnlyList<Source> sources,RoomPeer[] targets)

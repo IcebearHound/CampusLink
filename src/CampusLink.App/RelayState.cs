@@ -11,6 +11,8 @@ public sealed class RelayState(Profile profile) : INotifyPropertyChanged
     public event Action<string>? Notice;
     public event Action<HistoryEntry>? FileReceived;
     public ObservableCollection<HistoryEntry> Received { get; } = new(profile.History.Where(x => File.Exists(x.Local)));
+    // The inbox is a receipt log. Unlike drag sources it also includes moved or unavailable files.
+    internal IReadOnlyList<HistoryEntry> RecentReceipts => profile.History;
     public Preferences Options => profile.Settings;
     public string Machine => BrowserInvitation.NameFor(Options.DeviceName ?? Environment.MachineName);
     public string DataDirectory => profile.Root;
@@ -21,14 +23,15 @@ public sealed class RelayState(Profile profile) : INotifyPropertyChanged
     public bool HasReceived => Received.Count > 0;
     public string ReceivedCount => HasReceived ? $"{Received.Count} 项可拖出" : "等待文件";
     public string Page { get => page; set { page = value; Change(nameof(Page), nameof(PageTitle), nameof(PageDescription)); } }
-    public string PageTitle => page switch { "Connect" => "设备", "Clipboard" => "剪贴板", "Usage" => "统计", "Settings" => "设置", _ => "工作台" };
+    public string PageTitle => page switch { "Connect" => "设备", "Clipboard" => "剪贴板", "Inbox" => "最近接收", "Usage" => "统计", "Settings" => "设置", _ => "工作台" };
     public string PageDescription => page switch
     {
         "Connect" => "邀请新设备，或重新连接信任的电脑。",
         "Clipboard" => "在已连接的设备之间共享剪贴板。",
         "Usage" => "查看本机的文件传输与远程会话用量。",
-        "Settings" => "管理这台电脑的外观、文件、连接和软件更新。",
-        _ => "拖到设备组发送，或先存入本机文件。"
+        "Settings" => "偏好保存在这台电脑上。",
+        "Inbox" => "查找这台电脑最近收到的文件，最多保留 100 条记录。",
+        _ => "拖到设备组直接发送，或先存到本机。"
     };
     internal void RenameDevice(string value)
     {
@@ -50,6 +53,55 @@ public sealed class RelayState(Profile profile) : INotifyPropertyChanged
     public bool WidgetPinned { get => Options.WidgetPinned; set { Options.WidgetPinned = value; Save(); Change(nameof(WidgetPinned)); } }
     public bool WidgetOnDrag { get => Options.WidgetOnDrag; set { Options.WidgetOnDrag = value; Save(); Change(nameof(WidgetOnDrag)); } }
     public bool WidgetOnReceive { get => Options.WidgetOnReceive; set { Options.WidgetOnReceive = value; Save(); } }
+    public WidgetCorner WidgetPosition
+    {
+        get => Enum.IsDefined(Options.WidgetPosition) ? Options.WidgetPosition : WidgetCorner.BottomRight;
+        set => SetPreference(WidgetPosition, value, v => Options.WidgetPosition = v);
+    }
+    public bool ConfirmRecipient
+    {
+        get => Options.ConfirmRecipient;
+        set => SetPreference(ConfirmRecipient, value, v => Options.ConfirmRecipient = v);
+    }
+    public AccentScheme Accent
+    {
+        get => Enum.IsDefined(Options.Accent) ? Options.Accent : AccentScheme.Blue;
+        set => SetPreference(Accent, value, v => Options.Accent = v);
+    }
+    public bool CompactNavigation
+    {
+        get => Options.CompactNavigation;
+        set => SetPreference(CompactNavigation, value, v => Options.CompactNavigation = v);
+    }
+    public string StartPage
+    {
+        get => Options.StartPage is "Connect" or "Clipboard" or "Inbox" or "Usage" or "Activity" ? Options.StartPage : "Workspace";
+        set => SetPreference(StartPage, value, v => Options.StartPage = v);
+    }
+    public bool KeepClipboardHistory
+    {
+        get => Options.KeepClipboardHistory;
+        set => SetPreference(KeepClipboardHistory, value, v => Options.KeepClipboardHistory = v);
+    }
+    public bool HideClipboardPreviews
+    {
+        get => Options.HideClipboardPreviews;
+        set => SetPreference(HideClipboardPreviews, value, v => Options.HideClipboardPreviews = v);
+    }
+
+    private void SetPreference<T>(T previous, T value, Action<T> assign,
+        [System.Runtime.CompilerServices.CallerMemberName] string property = "")
+    {
+        if (EqualityComparer<T>.Default.Equals(previous, value)) return;
+        assign(value);
+        try { profile.Save(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            assign(previous);
+            Say("未能保存更改，已恢复原设置。请检查配置目录的写入权限。");
+        }
+        Change(property);
+    }
     public AppearanceMode Appearance
     {
         get => Options.Appearance is { } mode && Enum.IsDefined(mode) ? mode : Options.LightTheme switch
@@ -127,10 +179,15 @@ public sealed class RelayState(Profile profile) : INotifyPropertyChanged
 
     public void ClearReceived()
     {
-        try { profile.ClearHistory(); }
+        ForgetReceipts(RecentReceipts.ToHashSet());
+    }
+
+    internal void ForgetReceipts(IReadOnlySet<HistoryEntry> entries)
+    {
+        try { profile.ForgetReceipts(entries); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Say("无法清除接收记录。"); return; }
-        Received.Clear();
-        Change(nameof(HasReceived), nameof(ReceivedCount));
+        foreach (var item in Received.Where(entries.Contains).ToArray()) Received.Remove(item);
+        Change(nameof(HasReceived), nameof(ReceivedCount), nameof(RecentReceipts));
     }
 
     internal void ForgetCacheFiles(IReadOnlySet<string> deleted)
@@ -138,7 +195,7 @@ public sealed class RelayState(Profile profile) : INotifyPropertyChanged
         try { profile.ForgetCacheFiles(deleted); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Say("缓存已清理，但无法更新磁盘上的接收记录。"); }
         foreach (var entry in Received.Where(x => x.Temporary && deleted.Contains(x.Local)).ToArray()) Received.Remove(entry);
-        Change(nameof(HasReceived), nameof(ReceivedCount));
+        Change(nameof(HasReceived), nameof(ReceivedCount), nameof(RecentReceipts));
     }
 
     internal void RecordReceived(Guid id,string path,long size,bool temporary=false,bool notify=false)
@@ -149,7 +206,7 @@ public sealed class RelayState(Profile profile) : INotifyPropertyChanged
         foreach (var old in Received.Where(x => x.Id == entry.Id).ToArray()) Received.Remove(old);
         Received.Insert(0,entry);
         if (Received.Count > 100) Received.RemoveAt(100);
-        Change(nameof(HasReceived),nameof(ReceivedCount));
+        Change(nameof(HasReceived),nameof(ReceivedCount),nameof(RecentReceipts));
         if (notify) FileReceived?.Invoke(entry);
     }
 }

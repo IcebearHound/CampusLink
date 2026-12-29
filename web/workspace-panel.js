@@ -1,5 +1,5 @@
 import { confirmAction } from "./confirm.js";
-import { icon } from "./icons.js";
+import { fileIcon, icon } from "./icons.js";
 import { bytes } from "./transfers.js";
 import { $, addButton, hidden, text } from "./ui.js";
 import { listFiles, removeFiles } from "./workspace.js";
@@ -175,7 +175,7 @@ export function workspacePanel({send,inUse,onRemove}) {
     } else {
       const tile = document.createElement("span");
       tile.className = "tile";
-      tile.append(icon(file.blob ? "file" : "alert"));
+      tile.append(file.blob ? fileIcon(name) : icon("alert"));
       li.append(tile);
     }
     const title = document.createElement("strong"), size = document.createElement("span"), actions = document.createElement("div");
@@ -238,6 +238,7 @@ export function workspacePanel({send,inUse,onRemove}) {
     const total = bytes(library.reduce((n,f)=>n + (f.blob?.size ?? 0),0));
     text("workspace-total",count + (count < library.length ? " 个可用文件 · " : " 个文件 · ") + total);
     hidden("workspace-total",!count);
+    hidden("file-finder",!count);
     text("workspace-count",entries.length + " 项");
     hidden("workspace-toolbar",!files.size);
     hidden("file-empty",!!entries.length);
@@ -252,6 +253,8 @@ export function workspacePanel({send,inUse,onRemove}) {
       const row = list.children[target];
       row.querySelector("a")?.focus({preventScroll:true});
       row.scrollIntoView({block:"center"});
+      row.classList.add("revealed");
+      setTimeout(()=>row.classList.remove("revealed"),2000);
     }
     reveal = undefined;
   }
@@ -270,7 +273,6 @@ export function workspacePanel({send,inUse,onRemove}) {
   }
   search.oninput = filter;
   $("clear-search").onclick = () => { search.value = ""; filter(); search.focus(); };
-  $("file-sort").onchange = () => { shown = pageSize; schedule(); };
   $("file-select").onclick = () => {
     selecting = !selecting;
     selected.clear();
@@ -284,11 +286,38 @@ export function workspacePanel({send,inUse,onRemove}) {
   $("remove-selected").onclick = e => requestRemoval(available.filter(file=>selected.has(file)),e.currentTarget);
   $("send-selected").onclick = e => sendBatch([...selected],e.currentTarget);
   $("workspace-retry").onclick = load;
+  $("workspace").addEventListener("keydown",e=>{
+    if (e.isComposing || e.defaultPrevented || e.repeat || e.target.closest("input:not([type=checkbox]),select,textarea")) return;
+    if (e.key === "Escape" && selecting) {
+      $("file-select").click();
+      requestAnimationFrame(()=>(available.length ? $("file-select") : search).focus({preventScroll:true}));
+    }
+    else if (e.altKey && e.key === "ArrowUp" && folder.length) enter(folder.slice(0,-1));
+    else if ((e.ctrlKey || e.metaKey) && e.key === "a" && available.length) {
+      selecting = true;
+      for (const file of available) selected.add(file);
+      schedule();
+      requestAnimationFrame(()=>all.focus());
+    } else if (e.key === "Delete" && selecting && !$("remove-selected").disabled) $("remove-selected").click();
+    else if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && selecting && recipients && !$("send-selected").disabled)
+      $("send-selected").click();
+    else return;
+    e.preventDefault();
+  });
   void load();
   return {
+    usage() {
+      const available = [...files.values()].filter(f=>f.blob);
+      return {size:available.reduce((n,f)=>n+f.blob.size,0),count:available.length,
+        loading:phase==="loading",partial:phase!=="ready" || available.length<files.size};
+    },
+    resort() { shown = pageSize; schedule(); },
+    readableFiles() { return [...files.values()].filter(f=>f.blob); },
+    has(file) { return files.get(file.pathKey) === file; },
     add(file) { files.set(file.pathKey,file); schedule(); },
     remove(file,opener) { return requestRemoval([file],opener); },
     reveal(file) {
+      if (!files.has(file.pathKey)) return;
       reveal = file;
       enter(file.path.split("/").slice(0,-1));
     },

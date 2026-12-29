@@ -52,7 +52,12 @@ internal static partial class Program
             window.Show();
             Layout();
             Require(window.GuideVisible && HasButtonIcon("直接进入工作台"),"First use must not force a network check or all four guide steps.");
+            Require(Elements<RadioButton>(window).Any(b=>b.GroupName=="GuideStep" && b.IsChecked==true && Equals(b.Content,"配对设备"))
+                    && HasButtonIcon("加入配对"), "The first screen must offer pairing without waiting for diagnostics.");
             await CaptureGuide("welcome");
+            Resize(750,530);
+            await CaptureGuide("welcome-compact");
+            Resize(850,650);
             Press(window,"收起到托盘");
             Require(!window.IsVisible && new Profile(sandbox.FullName).Settings.FirstRunGuideCompleted==false,
                 "A temporary hide must leave the guide unfinished.");
@@ -70,6 +75,15 @@ internal static partial class Program
             Require(new[] { "创建配对", "加入配对", "更多方式", "添加快捷访问" }.All(HasButtonIcon),
                 "The default workspace should make pairing and pinning directly accessible.");
             await Capture("workspace");
+            Resize(750,530);
+            var finder=FindButton(window,"快捷搜索")!;
+            var settings=Elements<RadioButton>(window).Single(b=>Equals(b.Tag,"Settings"));
+            Require(finder.Content is null && finder.ActualWidth>=36 && settings.IsVisible &&
+                settings.TranslatePoint(new(0,settings.ActualHeight),window).Y<=window.ActualHeight &&
+                HasButtonIcon("配对设备"), "A snapped window must keep the navigation and pairing actions within reach.");
+            await Capture("workspace-snap");
+            Resize(850,650);
+            Require(finder.Content!=null,"Restore the full sidebar as soon as it fits.");
             using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(10));
             Press(window,"加入配对");
             var join=await WaitWindow("CampusLink · 配对设备",timeout.Token);
@@ -109,6 +123,10 @@ internal static partial class Program
             Require(new[] { "添加设备", "设备组设置", "添加到共享工作区", "打开组文件夹", "刷新文件" }.All(actions.Contains),
                 "A group card needs its own device management and workspace actions.");
             await Capture("workspace-group");
+            Resize(750,530);
+            await Capture("group-snap");
+            Resize(850,650);
+            await VerifyFileSearch(window,output);
             Navigate("Clipboard");
             await Capture("clipboard");
             var paths = new[] { Path.Combine(sandbox.FullName,"报告.txt"), Path.Combine(sandbox.FullName,"图像.png") };
@@ -120,8 +138,24 @@ internal static partial class Program
                 HasButtonIcon("复制文件") && HasButtonIcon("查看") && FindButton(window,"保存 PNG") is null,
                 "A file batch needs a single history row with names and file actions, not an image preview.");
             await Capture("clipboard-files");
+            Press(window,"隐藏预览");
+            Press(window,"暂停记录");
+            window.RecordClipboardFiles([paths[0]],"本机");
+            Layout();
+            var privacy = new Profile(sandbox.FullName).Settings;
+            Require(privacy.HideClipboardPreviews && !privacy.KeepClipboardHistory &&
+                !Elements<TextBlock>(window).Any(t=>t.Text.Contains("报告.txt")) &&
+                new ClipboardHistory(new CacheLocations(state)).Items.Count==1,
+                "Pausing must skip new entries, without deleting or revealing the existing one.");
+            await Capture("clipboard-private");
             var query=Elements<TextBox>(window).Single(t=>t.IsVisible && AutomationProperties.GetName(t)=="搜索剪贴板");
             var type=Elements<ComboBox>(window).Single(t=>t.IsVisible && AutomationProperties.GetName(t)=="剪贴板类型");
+            query.Text="图像.PNG";
+            Layout();
+            Require(FindButton(window,"复制文件") is null,"Hidden filenames must not be searchable.");
+            query.Text="";
+            Press(window,"恢复记录");
+            Press(window,"显示预览");
             query.Text="图像.PNG";
             Layout();
             Require(HasButtonIcon("复制文件"),"Clipboard search must match filenames without case sensitivity.");
@@ -156,6 +190,16 @@ internal static partial class Program
                 "Deleting a clipboard record must remove only its metadata.");
             Require(type.SelectedIndex==0 && !type.IsVisible && query.Text=="",
                 "After the last deletion, future records should not inherit an invisible filter.");
+            window.RecordClipboardFiles([paths[0]],"本机");
+            Layout();
+            var clear=window.Dispatcher.InvokeAsync(()=>Press(window,"清空记录"));
+            using var clearLimit=new CancellationTokenSource(TimeSpan.FromSeconds(12));
+            var confirm=await WaitWindow("清空剪贴板记录？",clearLimit.Token);
+            window.RecordClipboardFiles([paths[0]],"对方 · 书房电脑");
+            Press(confirm,"清空记录");
+            await clear;
+            Require(new ClipboardHistory(cache).Items.Single().Source=="对方 · 书房电脑",
+                "Only entries present when confirmation began may be cleared.");
             Press(window, "前往设备");
             Require(state.Page == "Connect", "Unconnected clipboard should take the user to Devices.");
 
@@ -254,6 +298,7 @@ internal static partial class Program
             await openNotes;
             Require(!notes.IsVisible && !new Profile(sandbox.FullName).Settings.UpdatePrompts, "Reading notes should not change update settings.");
             Console.WriteLine("PASS settings categories, responsive headers, dark appearance, persistent switches and icon-led actions across the desktop");
+            await VerifyExperience(window,state,tabs,sandbox.FullName,output);
             Application.Current.MainWindow = null;
         }
         finally
@@ -273,6 +318,12 @@ internal static partial class Program
             Layout();
         }
         void Layout() => window.UpdateLayout();
+        void Resize(double width,double height)
+        {
+            window.Width=width;
+            window.Height=height;
+            Layout();
+        }
         CheckBox Toggle(string label) => Elements<CheckBox>(window).Single(b => b.IsVisible && AutomationProperties.GetName(b) == label &&
             Glyph.GetIcon(b).Length > 0);
         bool HasButtonIcon(string label) => FindButton(window,label) is { } b &&

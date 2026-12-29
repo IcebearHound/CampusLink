@@ -131,6 +131,13 @@ internal sealed class TransferActivity : Border
         BringIntoView();
     }
 
+    internal void FocusCurrent()
+    {
+        search.Clear();
+        direction.SelectedIndex=0;
+        state.SelectedIndex=counts[1]>0 ? 1 : counts[2]>0 ? 2 : counts[3]>0 ? 3 : 0;
+    }
+
     private void FilterChanged()
     {
         limit=PageSize;
@@ -252,8 +259,25 @@ internal sealed class TransferActivity : Border
         internal void Delete() => owner.DeleteRecord(this);
         internal event Action? ProgressChanged;
         private long lastPaint,start,initial;
-        internal string Rate => Stage is "sending" or "receiving" && Bytes>initial && Environment.TickCount64-start>=400
-            ? "  ·  "+FileSize.Format((Bytes.Value-initial)*1000d/(Environment.TickCount64-start))+"/s" : "";
+        internal string Rate
+        {
+            get
+            {
+                long elapsed=Environment.TickCount64-start;
+                if (Stage is not ("sending" or "receiving") || elapsed<400 || Bytes is not long count || count<=initial) return "";
+                double speed=(count-initial)*1000d/elapsed;
+                var remaining=elapsed>=1500 && Size is long total && total>count
+                    ? "  ·  还需约 "+Duration((total-count)/speed) : "";
+                return "  ·  "+FileSize.Format(speed)+"/s"+remaining;
+            }
+        }
+        internal static string Duration(double seconds) => Math.Ceiling(seconds) switch
+        {
+            < 60 => $"{Math.Ceiling(seconds):0} 秒",
+            < 3600 => $"{Math.Ceiling(seconds/60):0} 分钟",
+            < 86400 => $"{seconds/3600:0.#} 小时",
+            _ => $"{seconds/86400:0.#} 天"
+        };
         internal string Percent => Bytes is long count && Size is >0 ? $" {Math.Floor(100d*count/Size.Value):0}%" : "";
         internal string Amount => Size is long total ?
             (Bytes is long count ? FileSize.Format(count)+" / " : "")+FileSize.Format(total) : "";

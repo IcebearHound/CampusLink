@@ -56,6 +56,12 @@ internal static partial class Program
                 if (output is not null) await SaveWindow(main,output);
                 Press(host,"管理");
                 await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                Press(host,"移到最前 传输活动");
+                await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+                var ordered=new Profile(profile.Root).Settings.QuickAccess;
+                if (ordered.Count!=5 || ordered[0].Kind!=QuickAccessKind.Activity || ordered[1].Name!="本机文件")
+                    throw new IOException("Move to front must persist without losing or duplicating existing shortcuts.");
+                if (output is not null) await SaveWindow(main,Path.ChangeExtension(output,".edit.png"));
                 Press(host,"移除 本机文件");
                 await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
                 if (new Profile(profile.Root).Settings.QuickAccess.Any(item=>item.Name=="本机文件") ||

@@ -23,28 +23,38 @@ public sealed class WorkspaceFiles(string root)
     public IReadOnlyList<WorkspaceEntry> Browse(string folder)
     {
         if (folder.Length == 0) Open();
+        return EnumerateFolder(folder,CancellationToken.None).OrderBy(e=>e.Size.HasValue).ThenBy(e=>e.Name,Names).ToArray();
+    }
+
+    // Search walks the same visible entries as Browse, without creating roots,
+    // sorting every folder or retaining a second index of the user's files.
+    public IEnumerable<WorkspaceEntry> EnumerateFolder(string folder, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (folder.Length == 0) ReceivePaths.CheckChain(Root);
         var directory = folder.Length == 0 ? Root : ReceivePaths.Resolve(Root, folder);
         var options = new EnumerationOptions
         {
             AttributesToSkip = FileAttributes.Hidden | FileAttributes.System | FileAttributes.ReparsePoint,
             IgnoreInaccessible = false
         };
-        var entries = new List<WorkspaceEntry>();
         foreach (var item in new DirectoryInfo(directory).EnumerateFileSystemInfos("*", options))
         {
+            token.ThrowIfCancellationRequested();
             var relative = folder.Length == 0 ? item.Name : folder + "/" + item.Name;
             try { ReceivePaths.Validate(relative); }
             catch (IOException) { continue; }
+            WorkspaceEntry entry;
             try
             {
-                entries.Add(item is FileInfo file
+                entry = item is FileInfo file
                     ? new(item.Name, relative, file.Length)
-                    : new(item.Name, relative, null));
+                    : new(item.Name, relative, null);
             }
-            catch (FileNotFoundException) { } // Renamed or deleted during enumeration.
-            catch (DirectoryNotFoundException) { }
+            catch (FileNotFoundException) { continue; } // Renamed or deleted during enumeration.
+            catch (DirectoryNotFoundException) { continue; }
+            yield return entry;
         }
-        return entries.OrderBy(e=>e.Size.HasValue).ThenBy(e=>e.Name,Names).ToArray();
     }
 
     public Source BrowseFile(string relative)

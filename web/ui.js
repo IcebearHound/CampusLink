@@ -39,14 +39,19 @@ export function trackNavigation() {
   function paint() {
     queued = false;
     let active;
+    const target = links.find(link=>link.hash === location.hash);
     if (mobile.matches) {
       const threshold = Math.min(innerHeight * .36,220);
       active = links.findLast(link=>$(link.hash.slice(1)).getBoundingClientRect().top <= threshold);
       // Short sections at the foot of the page cannot always scroll to the top.
-      const target = links.find(link=>link.hash === location.hash);
       const top = target && $(target.hash.slice(1)).getBoundingClientRect().top;
       if (top >= 55 && top < innerHeight - 90 && innerHeight + scrollY >= document.documentElement.scrollHeight - 2)
         active = target;
+    } else if (target) {
+      // On wide displays two columns share the same height. Highlight only
+      // the user's chosen anchor while it is visible, not the adjacent card.
+      const top = $(target.hash.slice(1)).getBoundingClientRect().top;
+      if (top >= 0 && top < innerHeight - 30) active = target;
     }
     for (const link of links) {
       if (link === active) link.setAttribute("aria-current","true");

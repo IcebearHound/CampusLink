@@ -10,7 +10,14 @@ public partial class MainWindow
     private void RenderQuickAccess()
     {
         var empty=state.Options.QuickAccess.Count==0;
-        DockPanel.SetDock(QuickAccessHost,empty ? Dock.Right : Dock.Top);
+        // Only the single Add action belongs beside the sticky tabs. Pinned
+        // shortcuts can span many rows and must scroll with the page instead.
+        Panel place=empty ? WorkbenchToolbar : WorkspacePage;
+        if (QuickAccessHost.Parent!=place)
+        {
+            ((Panel)QuickAccessHost.Parent).Children.Remove(QuickAccessHost);
+            place.Children.Insert(0,QuickAccessHost);
+        }
         if (empty)
         {
             var add=QuickButton("添加快捷访问","pin",ChooseQuickAccess);
@@ -37,18 +44,34 @@ public partial class MainWindow
         var rows=new WrapPanel { Margin=new(0,5,0,0) };
         foreach (var item in state.Options.QuickAccess)
         {
-            var button=QuickButton(item.Name,QuickIcon(item.Kind),()=>_=OpenQuickAccess(item));
-            button.MaxWidth=244;
-            button.Content=new TextBlock { Text=item.Name,TextTrimming=TextTrimming.CharacterEllipsis };
-            button.ToolTip=item.Name;
-            AutomationProperties.SetName(button,item.Name);
-            if (!editQuickAccess) rows.Children.Add(button);
+            if (!editQuickAccess)
+            {
+                var button=QuickButton(item.Name,QuickIcon(item.Kind),()=>_=OpenQuickAccess(item));
+                button.SetResourceReference(StyleProperty,"Control");
+                button.SetResourceReference(BackgroundProperty,"Inset");
+                button.Padding=new(10,6,10,6);
+                button.Margin=new(0,0,6,6);
+                button.MaxWidth=244;
+                button.Content=new TextBlock { Text=item.Name,TextTrimming=TextTrimming.CharacterEllipsis };
+                button.ToolTip=item.Name;
+                AutomationProperties.SetName(button,item.Name);
+                rows.Children.Add(button);
+            }
             else
             {
+                var first=QuickButton(null,"pin",()=>MoveShortcutFirst(item));
+                first.IsEnabled=item!=state.Options.QuickAccess[0];
+                first.ToolTip="移到最前";
+                AutomationProperties.SetName(first,"移到最前 "+item.Name);
                 var remove=QuickButton(null,"close",()=>RemoveQuickAccess(item));
                 AutomationProperties.SetName(remove,"移除 "+item.Name);
                 remove.ToolTip="移除 "+item.Name;
-                rows.Children.Add(new StackPanel { Orientation=Orientation.Horizontal,Children={button,remove} });
+                var label=new TextBlock { Text=item.Name,MaxWidth=222,TextTrimming=TextTrimming.CharacterEllipsis,
+                    VerticalAlignment=VerticalAlignment.Center,Margin=new(10,0,6,0),ToolTip=item.Name };
+                var edit=new Border { Margin=new(0,0,7,6),CornerRadius=new(8),Padding=new(0,2,0,0),
+                    Child=new StackPanel { Orientation=Orientation.Horizontal,Children={label,first,remove} } };
+                edit.SetResourceReference(Border.BackgroundProperty,"Inset");
+                rows.Children.Add(edit);
             }
         }
         layout.Children.Add(rows);
@@ -97,6 +120,15 @@ public partial class MainWindow
         return item;
     }
 
+    private void MoveShortcutFirst(QuickAccessItem item)
+    {
+        if (state.SaveQuickAccess([item,..state.Options.QuickAccess.Where(entry=>entry.Id!=item.Id)]))
+        {
+            RenderQuickAccess();
+            QuickAccessHost.BringIntoView();
+        }
+    }
+
     private void RemoveQuickAccess(QuickAccessItem item)
     {
         if (item.Kind==QuickAccessKind.RemoteApp &&
@@ -133,15 +165,10 @@ public partial class MainWindow
                 browser.OpenRemoteAccessSettings();
                 break;
             case QuickAccessKind.Activity:
-                Switch("Workspace");
-                ActivityTab.IsChecked=true;
-                SetWorkbenchActivity(true);
-                ShowGroupCard(BrowserActivity);
+                ShowActivity();
                 break;
             case QuickAccessKind.Files:
-                Switch("Workspace");
-                GroupsTab.IsChecked=true;
-                SetWorkbenchActivity(false);
+                ShowFiles();
                 if (item.Group is not { } group) ShowGroupCard(LocalCard);
                 else if (!browser.ShowQuickGroupFiles(group)) ToastMessage("此文件区所在的设备组已移除。");
                 break;

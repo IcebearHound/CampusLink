@@ -20,8 +20,11 @@ public partial class MainWindow : Window
 {
     private readonly RelayState state;
     private readonly DispatcherTimer toastClock;
+    private readonly DispatcherTimer importClock = new() { Interval = TimeSpan.FromSeconds(6) };
     private readonly Dictionary<string, FrameworkElement> pages;
     private readonly BrowserWorkspace browser;
+    private string? liveStatus;
+    private bool compactNavigation;
     private readonly ReachabilityProbe ipv6Status;
     private readonly CacheLocations cache;
     private readonly DispatcherTimer cacheClock;
@@ -49,6 +52,7 @@ public partial class MainWindow : Window
     internal UsageStatistics Usage => state.Usage;
     private object? FileConnection => browser.FileConnection;
     internal bool HasMultipleRecipients => browser.HasMultipleRecipients;
+    internal bool ConfirmRecipient => state.ConfirmRecipient;
     internal bool WebSessionBusy => browser.SessionBusy;
     internal bool MaintenanceBusy => WebSessionBusy || BundledStreamHost.Running;
     internal Window? RemoteViewer => browser.RemoteViewer;
@@ -70,12 +74,12 @@ public partial class MainWindow : Window
     {
         this.state = state;
         InitializeComponent();
-        SizeChanged+=(_,e)=>
+        Width = Math.Min(Width, SystemParameters.WorkArea.Width);
+        Height = Math.Min(Height, SystemParameters.WorkArea.Height);
+        SizeChanged+=(_,_)=>AdaptFrame();
+        state.PropertyChanged+=(_,e)=>
         {
-            WidgetButton.Content=e.NewSize.Width<950 ? null : "小组件";
-            bool compact=e.NewSize.Width<900;
-            ToolbarAppearance.Tag=compact ? "CompactAppearance" : null;
-            ToolbarAppearance.Width=compact ? 57 : 116;
+            if (e.PropertyName is nameof(state.CompactNavigation) or nameof(state.Machine)) AdaptFrame();
         };
         Requests = new(this);
         DataContext = state;
@@ -84,7 +88,8 @@ public partial class MainWindow : Window
         ipv6Status=new(this,ipv6Probe ?? NetworkDiagnostics.CanReachIpv6Async);
         workspaceFolder = new(SharedFiles.Root,state.DataDirectory,state.IsDefaultProfile,state.CacheKey);
         RetiredWorkspaceDrive.Remove(SharedFiles.Root);
-        localFiles=new(this,SharedFiles,()=>browser.CaptureGroupSender(browser.SelectedGroup,this));
+        localFiles=new(this,SharedFiles,()=>browser.CaptureGroupSender(browser.SelectedGroup,this),
+            pickFiles:()=>PickForGroupAsync(false,this,null));
         LocalFilesHost.Content=localFiles;
         EnableFileDrop(LocalCard,()=>null);
         ConfigureWorkspace();
@@ -99,8 +104,15 @@ public partial class MainWindow : Window
             ActivityTab.Content=waiting>0 ? $"传输活动 · {waiting} 项待确认" : active>0 ? $"传输活动 · {active} 项进行中" :
                 stopped>0 ? $"传输活动 · {stopped} 项需处理" : "传输活动";
             AutomationProperties.SetName(ActivityTab,ActivityTab.Content.ToString());
+            liveStatus=waiting>0 ? $"{waiting} 项待确认" : active>0 ? $"{active} 项进行中" : stopped>0 ? $"{stopped} 项需处理" : null;
+            AutomationProperties.SetName(LiveActivity,"查看传输 · "+liveStatus);
+            LiveActivity.ToolTip="查看传输 · "+liveStatus;
+            Glyph.SetIcon(LiveActivity,waiting>0 ? "bell" : active>0 ? "transfer" : "pause");
+            RefreshLiveAction();
         };
-        pages = new() { ["Connect"] = browser.PairingPanel, ["Clipboard"] = ClipboardPage(), ["Usage"] = new UsagePage(Usage), ["Settings"] = OptionsPage() };
+        pages = new() { ["Connect"] = browser.PairingPanel, ["Clipboard"] = ClipboardPage(), ["Inbox"] = InboxPage(),
+            ["Usage"] = new UsagePage(Usage) };
+        ConfigureSettings();
         IsVisibleChanged += (_, _) =>
         {
             if (IsVisible && state.Options.FirstRunGuideCompleted == false && !initialGuidePresented)
@@ -116,10 +128,21 @@ public partial class MainWindow : Window
         RefreshConnectionView();
         toastClock = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
         toastClock.Tick += (_, _) => DismissToast();
+        importClock.Tick += (_, _) =>
+        {
+            if (ImportFeedback.IsMouseOver || ImportFeedback.IsKeyboardFocusWithin) return;
+            importClock.Stop();
+            ImportFeedback.Visibility=Visibility.Collapsed;
+        };
         RenderQuickAccess();
         cacheClock = new DispatcherTimer(DispatcherPriority.ApplicationIdle) { Interval = TimeSpan.FromHours(1) };
         cacheClock.Tick += async (_, _) => await CleanCacheAsync(manual:false);
         state.Notice += ToastMessage;
+        if (state.Options.FirstRunGuideCompleted != false && state.StartPage != "Workspace")
+        {
+            if (state.StartPage == "Activity") SetWorkbenchActivity(true);
+            else Switch(state.StartPage);
+        }
         SourceInitialized += (_, _) =>
         {
             var hwnd=new WindowInteropHelper(this).Handle;
@@ -138,6 +161,40 @@ public partial class MainWindow : Window
             MaximizeButton.ToolTip = label;
             if (IsVisible && WindowState!=WindowState.Minimized) CheckNetworkStatus();
         };
+    }
+
+    private void AdaptFrame()
+    {
+        bool narrow=ActualWidth<850, small=ActualHeight<600;
+        PairButton.Content=ActualWidth<820 ? null : "配对设备";
+        WidgetButton.Content=ActualWidth<950 ? null : "小组件";
+        ToolbarAppearance.Tag=ActualWidth<900 ? "CompactAppearance" : null;
+        ToolbarAppearance.Width=ActualWidth<900 ? 57 : 116;
+        compactNavigation=narrow || state.CompactNavigation;
+        RailColumn.Width=new GridLength(compactNavigation ? 70 : 170);
+        RailPanel.Padding=small ? new(11,12,11,9) : new(12,20,12,14);
+        foreach (var nav in new[] { WorkNav, ConnectNav, ClipNav, InboxNav, UsageNav, SettingsNav })
+            nav.HorizontalContentAlignment=compactNavigation ? HorizontalAlignment.Center : HorizontalAlignment.Left;
+        AccountLabel.Visibility=compactNavigation ? Visibility.Collapsed : Visibility.Visible;
+        AccountIcon.Margin=compactNavigation ? new(0) : new(0,0,9,0);
+        Account.Padding=compactNavigation ? new(2,4,2,4) : new(6,7,6,7);
+        Account.ToolTip=state.Machine+" · 修改本机名称";
+        WorkHeading.Visibility=compactNavigation || small ? Visibility.Collapsed : Visibility.Visible;
+        PageIntro.Visibility=small ? Visibility.Collapsed : Visibility.Visible;
+        WelcomeArt.Height=small ? 100 : 125;
+        NoGroups.Padding=small ? new(18,8,16,8) : new(23,17,18,17);
+        localFiles?.CompactDropZone(small);
+        FinderButton.Margin=new(0,0,0,small ? 9 : 22);
+        FinderButton.HorizontalContentAlignment=compactNavigation ? HorizontalAlignment.Center : HorizontalAlignment.Stretch;
+        FinderButton.Content=compactNavigation ? null : FinderLabel;
+        RefreshLiveAction();
+    }
+
+    private void RefreshLiveAction()
+    {
+        LiveActivity.Visibility=liveStatus is not null && !(state.Page=="Workspace" && ActivityTab.IsChecked==true)
+            ? Visibility.Visible : Visibility.Collapsed;
+        LiveActivity.Content=compactNavigation ? null : liveStatus;
     }
 
     internal void ToastMessage(string message)
@@ -159,7 +216,11 @@ public partial class MainWindow : Window
         Toast.Visibility=Visibility.Collapsed;
     }
     private void HideToast(object sender,RoutedEventArgs e) => DismissToast();
-    private void HideImport(object sender,RoutedEventArgs e) => ImportFeedback.Visibility=Visibility.Collapsed;
+    private void HideImport(object sender,RoutedEventArgs e)
+    {
+        importClock.Stop();
+        ImportFeedback.Visibility=Visibility.Collapsed;
+    }
 
     private void Switch(string page)
     {
@@ -167,10 +228,17 @@ public partial class MainWindow : Window
         state.Page = page;
         WorkNav.IsChecked = page == "Workspace"; ConnectNav.IsChecked = page == "Connect";
         ClipNav.IsChecked = page == "Clipboard"; UsageNav.IsChecked = page == "Usage"; SettingsNav.IsChecked = page == "Settings";
+        InboxNav.IsChecked = page == "Inbox";
+        bool settings = page == "Settings";
+        SearchSettings.Visibility = SettingsHost.Visibility = settings ? Visibility.Visible : Visibility.Collapsed;
+        SettingsHost.Content = settings ? settingsTabs : null;
+        PageScroll.Visibility = settings ? Visibility.Collapsed : Visibility.Visible;
         WorkspacePage.Visibility = page == "Workspace" ? Visibility.Visible : Visibility.Collapsed;
-        OtherPage.Content = pages.GetValueOrDefault(page);
-        OtherPage.Visibility = page == "Workspace" ? Visibility.Collapsed : Visibility.Visible;
+        OtherPage.Content = settings ? null : pages.GetValueOrDefault(page);
+        OtherPage.Visibility = OtherPage.Content is null ? Visibility.Collapsed : Visibility.Visible;
         PageScroll.ScrollToTop();
+        if (settings) SettingsScroll?.ScrollToTop();
+        RefreshLiveAction();
         UpdateConnectionBadge();
     }
 
@@ -270,7 +338,7 @@ public partial class MainWindow : Window
         state.RecordReceived(id,path,size,temporary,notify);
     internal void ShowWorkspaceAfterPairing()
     {
-        if (state.Page == "Connect") Switch("Workspace");
+        if (state.Page == "Connect") ShowFiles();
     }
 
     internal void SetRemoteViewFocus(bool active) => Program.SetRemoteViewFocus(active);
@@ -290,11 +358,28 @@ public partial class MainWindow : Window
     {
         if (GuideHost.Visibility == Visibility.Visible) return;
         if (e.Key == Key.W && Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift)) { Program.ShowWidget(); e.Handled = true; }
+        if (e.Key == Key.F && Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift))
+        {
+            if (!e.IsRepeat) FindFiles();
+            e.Handled=true;
+            return;
+        }
         if (Keyboard.Modifiers != ModifierKeys.Control) return;
         switch (e.Key)
         {
             case Key.O: _=PickForGroupAsync(false,this,browser.SelectedGroup,reveal:true); break;
+            case Key.V when state.Page=="Workspace" && GroupsTab.IsChecked==true &&
+                Keyboard.FocusedElement is not (TextBoxBase or PasswordBox):
+                if (!e.IsRepeat) PasteFromExplorer();
+                break;
             case Key.N: browser.AddDevice(); break;
+            case Key.K: if (!e.IsRepeat) FindDestination(); break;
+            case Key.J: Switch("Inbox"); break;
+            case Key.T: ShowActivity(); break;
+            case Key.OemComma: Switch("Settings"); break;
+            case Key.F when state.Page == "Settings": if (!e.IsRepeat) FindDestination(settings:true); break;
+            case Key.F when state.Page == "Inbox": inboxSearch.FocusSearch(); break;
+            case Key.F when state.Page == "Connect": if (!e.IsRepeat) FindDestination(); break;
             case Key.F when state.Page=="Workspace" && ActivityTab.IsChecked==true:
                 browser.ActivityPanel.FocusSearch();
                 break;
@@ -325,6 +410,8 @@ public partial class MainWindow : Window
     protected override void OnClosed(EventArgs e)
     {
         cacheClock.Stop();
+        importClock.Stop();
+        toastClock.Stop();
         groupDiskWatch?.Dispose();
         clipboardBridge?.Dispose();
         diskWatch?.Dispose();
@@ -343,14 +430,55 @@ public partial class MainWindow : Window
     }
     private void ShowWorkspaceGroups(object sender,RoutedEventArgs e) => SetWorkbenchActivity(false);
     private void ShowWorkspaceActivity(object sender,RoutedEventArgs e) => SetWorkbenchActivity(true);
+    private void OpenLiveActivity(object sender, RoutedEventArgs e) => ShowActivity(currentOnly:true);
+    private void ShowActivity(bool currentOnly=false)
+    {
+        Switch("Workspace");
+        SetWorkbenchActivity(true);
+        if (currentOnly) Activity.FocusCurrent();
+        ShowGroupCard(BrowserActivity);
+    }
+    internal void ShowFiles(FrameworkElement? target=null)
+    {
+        Switch("Workspace");
+        SetWorkbenchActivity(false);
+        if (target is not null) ShowGroupCard(target);
+    }
     private void SetWorkbenchActivity(bool active)
     {
+        GroupsTab.IsChecked=!active;
+        ActivityTab.IsChecked=active;
         WorkbenchGroups.Visibility=active ? Visibility.Collapsed : Visibility.Visible;
         BrowserActivity.Visibility=active ? Visibility.Visible : Visibility.Collapsed;
+        if (active && importClock.IsEnabled) { importClock.Stop(); ImportFeedback.Visibility=Visibility.Collapsed; }
+        RefreshLiveAction();
+        PageScroll.ScrollToTop();
     }
 
     private async void PickLocalFiles(object sender,RoutedEventArgs e) => await PickForGroupAsync(false,this,null);
     private async void PickLocalFolder(object sender,RoutedEventArgs e) => await PickForGroupAsync(true,this,null);
+    private void PasteLocal(object sender,RoutedEventArgs e) => PasteFromExplorer();
+
+    private async void PasteFromExplorer()
+    {
+        try { await PasteLocalFiles(Clipboard.GetDataObject()); }
+        catch (Exception ex) when (ex is ExternalException or IOException or InvalidOperationException or NotSupportedException)
+        { ToastMessage("暂时无法读取剪贴板，请重新复制文件后再试。"); }
+    }
+
+    internal Task PasteLocalFiles(IDataObject? data)
+    {
+        if (data is null || !data.GetDataPresent(DataFormats.FileDrop,false) || ClipboardBridge.ReadFileCopy(data) is not { } paths)
+        {
+            ToastMessage("请在资源管理器中复制文件或文件夹。为保留原件，这里不接受剪切。");
+            return Task.CompletedTask;
+        }
+        // Paste has a fixed local destination. Never infer consent to send from the active group.
+        ShowFiles(LocalCard);
+        localFiles.ShowRoot();
+        return ImportIntoAsync(paths,null,this);
+    }
+
     internal static string[]? PickWorkspacePaths(bool folder,Window owner,WorkspaceFiles files,string? peer=null)
     {
         string kind=folder ? "文件夹" : "文件";
@@ -367,9 +495,12 @@ public partial class MainWindow : Window
     internal async Task PickForGroupAsync(bool folder,Window owner,object? group,bool reveal=false)
     {
         if (ChangingWorkspace) { state.Say("共享工作区正在处理文件，请稍候。"); return; }
-        if (browser.WorkspaceFor(group) is not { } files || PickWorkspacePaths(folder,owner,files) is not { } paths) return;
-        if (reveal) Switch("Workspace");
-        await ImportIntoAsync(paths,group,owner);
+        if (browser.WorkspaceFor(group) is not { } files) return;
+        var send=browser.CaptureGroupSender(group,owner);
+        if (PickWorkspacePaths(folder,owner,files) is not { } paths) return;
+        if (!ReferenceEquals(browser.WorkspaceFor(group),files)) { ToastMessage("目标工作区已更改，请重新选择。"); return; }
+        if (reveal) ShowFiles();
+        await ImportIntoAsync(paths,files,browser.WorkspaceName(group),send,notice:owner is WidgetWindow widget ? widget.Notice : null);
     }
 
     internal Task SendSelectedPathsAsync(string[] paths,Window? sendOwner = null) =>
@@ -435,7 +566,7 @@ public partial class MainWindow : Window
         if (items.Count == 0) { Report("folder","没有可添加的文件","空文件夹和符号链接会跳过。"); return; }
         bool ready=send is not null && canSend?.Invoke()!=false;
         Report("check","已存入"+workspaceName,
-            $"{items.Count} 项 · " + (ready ? "传输进度见传输活动" : "已保存在本机"));
+            $"{items.Count} 项 · " + (ready ? "发送进度可在「传输活动」查看" : "已保存在本机"));
         if (ready) await send!(items);
 
         void Report(string icon,string title,string detail)
@@ -448,6 +579,9 @@ public partial class MainWindow : Window
     private void ShowImport(string icon,string title,string detail,bool announce=true)
     {
         var key = icon switch { "check" => "Success", "alert" => "Warn", _ => "Accent" };
+        importClock.Stop();
+        if (icon=="check") importClock.Start();
+        ImportFeedback.SetResourceReference(Border.BackgroundProperty,icon switch { "check"=>"SuccessFill", "alert"=>"WarnFill", _=>"Tint" });
         ImportIcon.Kind = icon;
         ImportIcon.SetResourceReference(ForegroundProperty,key);
         ImportTitle.Text = title;
@@ -597,11 +731,16 @@ public partial class MainWindow : Window
     internal bool CopyPrivate(string value, string notification)
     {
         if (value.Length == 0) return false;
+        var data = new DataObject();
+        data.SetText(value);
+        return WritePrivateClipboard(ClipboardBridge.MarkLocalCopy(data,includeInHistory:false),notification);
+    }
+
+    internal bool WritePrivateClipboard(DataObject data,string notification)
+    {
         try
         {
-            var data = new DataObject();
-            data.SetText(value);
-            Clipboard.SetDataObject(ClipboardBridge.MarkLocalCopy(data,includeInHistory:false),true);
+            Clipboard.SetDataObject(data,true);
             state.Say(notification);
             return true;
         }

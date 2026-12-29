@@ -2,7 +2,7 @@ import { icon } from "./icons.js";
 import { confirmAction } from "./confirm.js";
 import { $, addButton, hidden, text, toast } from "./ui.js";
 import { largeClipboard } from "./protocol.js";
-import { bytes } from "./transfers.js";
+import { bytes, duration } from "./transfers.js";
 
 const names = {
   queued:"排队中",hashing:"正在校验源文件",offered:"等待对方接收",waiting:"等待你接收",opening:"准备接收",
@@ -40,7 +40,7 @@ function progressOf(row) {
   const time = row.started ? (performance.now()-row.started)/1000 : 0;
   const speed = ["sending","receiving"].includes(row.status) && time > .3 ? (row.count-row.startCount)/time : 0;
   return {stage,percent,size,count,speed:speed > 0 ? bytes(speed) + "/s" : "",
-    remaining:speed > 0 ? Math.ceil((row.size-row.count)/speed) : null};
+    remaining:speed > 0 && time >= 1.5 ? duration((row.size-row.count)/speed) : ""};
 }
 
 function meter(node,row,count) {
@@ -187,10 +187,11 @@ export function activityPanel(engines,{copy,copyImage,reveal,remove,afterClear})
         strip.append(li);
         live.set(row,ui={li,detail,progress,label,cancel});
       }
-      const {stage,percent,count,size,speed} = progressOf(row);
+      const {stage,percent,count,size,speed,remaining} = progressOf(row);
       const offered = row.status === "offered";
       ui.label.textContent = stage + (offered ? "" : " " + percent);
-      ui.detail.textContent = [row.recipient,offered ? bytes(row.group?.size ?? row.size) : size,speed].filter(Boolean).join(" · ");
+      ui.detail.textContent = [row.recipient,offered ? bytes(row.group?.size ?? row.size) : size,speed,
+        remaining && "还需约 " + remaining].filter(Boolean).join(" · ");
       ui.cancel.hidden = row.status === "checking";
       ui.progress.hidden = offered;
       meter(ui.progress,row,count);
@@ -219,7 +220,7 @@ export function activityPanel(engines,{copy,copyImage,reveal,remove,afterClear})
     if (ui.title.textContent !== title) ui.title.textContent = title;
     const active = ["hashing","sending","receiving","checking","paused","interrupted"].includes(row.status);
     const progress = progressOf(row);
-    const info = progress.speed ? " · " + progress.speed + " · 约 " + progress.remaining + " 秒" : "";
+    const info = (progress.speed ? " · " + progress.speed : "") + (progress.remaining ? " · 还需约 " + progress.remaining : "");
     const details = (row.dir === "in" ? "接收" : "发送") + " · " + (row.recipient ? row.recipient + " · " : "") +
       (row.status === "checking" ? progress.stage : names[row.status]) + (active && progress.percent ? " " + progress.percent : "") + " · " +
       (folderOffer ? "整个文件夹 · " + bytes(row.group.size) : active ? progress.size : bytes(row.size))
