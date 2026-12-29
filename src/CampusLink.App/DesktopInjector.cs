@@ -93,13 +93,14 @@ internal class DesktopInjector(Drawing.Rectangle monitor)
         buttons.Clear();
     }
 
-    private bool ForegroundOnSharedMonitor()
+    private bool ForegroundOnSharedMonitor() => OnMonitor(GetForegroundWindow(),monitor);
+
+    protected static bool OnMonitor(nint hwnd,Drawing.Rectangle area)
     {
-        IntPtr hwnd = GetForegroundWindow();
         var info = new MonitorInfo { Size = (uint)Marshal.SizeOf<MonitorInfo>() };
         var hMonitor = MonitorFromWindow(hwnd,0);
         return hMonitor != IntPtr.Zero && GetMonitorInfo(hMonitor,ref info) &&
-            monitor == Drawing.Rectangle.FromLTRB(info.Left,info.Top,info.Right,info.Bottom);
+            area == Drawing.Rectangle.FromLTRB(info.Left,info.Top,info.Right,info.Bottom);
     }
 
     internal static bool IsInteractiveDesktop()

@@ -154,6 +154,7 @@ internal sealed class DesktopHud : Border
 
     private static void OpenMenu(FrameworkElement target,ContextMenu menu,PlacementMode placement)
     {
+        if (!menu.HasItems) return;
         menu.PlacementTarget=target;
         menu.Placement=placement;
         menu.VerticalOffset=placement==PlacementMode.Top ? -6 : 6;

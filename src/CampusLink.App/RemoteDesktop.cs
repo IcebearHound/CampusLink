@@ -108,6 +108,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         public bool StreamInputBlocked;
         public bool? StreamPointerLocked;
         public bool AdminInputAvailable;
+        public readonly AdminPromptGate AdminPrompt=new();
         public bool AutoInputStopped, SignedInputAvailable, PreferNormalInput, InputVideoInactive, RestartTrustedInput;
         public System.Security.Cryptography.ECDsa? InputSigner;
         public Action<DesktopInput?>? SignInput;
@@ -135,7 +136,8 @@ internal sealed partial class RemoteDesktop : IDisposable
     internal event Action<Peer,bool>? ClipboardSessionChanged;
     private volatile Session? session;
     private readonly ConcurrentDictionary<Guid,Session> appWindows=new();
-    private (Peer Peer,long At,Mode Mode,RemoteStreamPreset? Preset,QuickAccessItem? AppShortcut)? pendingRepair;
+    private sealed record PendingRepair(Peer Peer,long At,Mode Mode,RemoteStreamPreset? Preset,QuickAccessItem? AppShortcut,bool AdminMode);
+    private PendingRepair? pendingRepair;
     internal DesktopViewer? Viewer => session?.Viewer ?? appWindows.Values.FirstOrDefault(s=>s.Viewer is not null)?.Viewer;
     internal bool SessionActive => session is not null;
 
@@ -195,19 +197,19 @@ internal sealed partial class RemoteDesktop : IDisposable
     }
 
     internal void Request(Peer peer,bool streaming=false) => Request(peer,streaming ? Mode.Streaming : Mode.Screen);
-    internal void Request(Peer peer,Mode mode,RemoteStreamPreset? preset=null,DesktopLinkQuality? preflight=null) =>
-        Request(peer,mode,retried:false,preset,preflight:preflight);
+    internal void Request(Peer peer,Mode mode,RemoteStreamPreset? preset=null,DesktopLinkQuality? preflight=null,bool adminMode=true) =>
+        Request(peer,mode,retried:false,preset,preflight:preflight,adminMode:adminMode);
 
     internal void ResumeAfterRepair(Peer? previous,Peer? repaired)
     {
         if (pendingRepair is not { } pending || pending.Peer!=previous) return;
         pendingRepair=null;
         if (!disposed && repaired is not null && session is null && clock.GetElapsedTime(pending.At)<RepairTime)
-            Request(repaired,pending.Mode,retried:true,pending.Preset,pending.AppShortcut);
+            Request(repaired,pending.Mode,retried:true,pending.Preset,pending.AppShortcut,adminMode:pending.AdminMode);
     }
 
     private void Request(Peer peer,Mode mode,bool retried,RemoteStreamPreset? preset,QuickAccessItem? appShortcut=null,
-        DesktopLinkQuality? preflight=null)
+        DesktopLinkQuality? preflight=null,bool adminMode=true)
     {
         bool app=mode==Mode.App, streaming=mode==Mode.Streaming;
         if (app && !peer.Wire.SupportsRemoteApp) { notify("对方的 Windows 版 CampusLink 不支持远程应用。"); return; }
@@ -232,16 +234,16 @@ internal sealed partial class RemoteDesktop : IDisposable
         { notify(blocker); return; }
         if (peer.Wire.Closed.IsCancellationRequested || peer.NeedsFreshChannel)
         {
-            if (retried || !TryRepair(peer,mode,preset,appShortcut)) notify("远程桌面通道未恢复。请重新连接设备后再试，无需重新配对。");
+            if (retried || !TryRepair(peer,mode,preset,appShortcut,adminMode)) notify("远程桌面通道未恢复。请重新连接设备后再试，无需重新配对。");
             return;
         }
         // Two unanswered probes on this very lane: don't queue a request behind
         // them and wait another delivery timeout. Only repair on an explicit
         // connect, and still try the open lane if replacement is unavailable.
-        if (preflight is { LatencyMs:null,TimeoutCount:>=2 } && TryRepair(peer,mode,preset,appShortcut)) return;
+        if (preflight is { LatencyMs:null,TimeoutCount:>=2 } && TryRepair(peer,mode,preset,appShortcut,adminMode)) return;
         if (!app) peer.WakeOffered=null;
         var s=session=new(peer,Guid.NewGuid(),Phase.Requesting,clock.GetTimestamp(),mode)
-        { Retried=retried,AppInitiator=app,StreamPreset=streaming ? preset : null };
+        { Retried=retried,AppInitiator=app,StreamPreset=streaming ? preset : null,PreferNormalInput=streaming && !adminMode };
         if (streaming)
         {
             // Let the host start while WPF builds the first viewer. Replies
@@ -411,14 +413,14 @@ internal sealed partial class RemoteDesktop : IDisposable
     private void RequestFailed(Session s,string reason)
     {
         End(s);
-        if (!s.Retried && TryRepair(s.Peer,s.SessionMode,s.StreamPreset,s.AppShortcut)) return;
+        if (!s.Retried && TryRepair(s.Peer,s.SessionMode,s.StreamPreset,s.AppShortcut,!s.PreferNormalInput)) return;
         notify(reason+"请重新连接设备后再试。");
     }
 
-    private bool TryRepair(Peer peer,Mode mode,RemoteStreamPreset? preset,QuickAccessItem? appShortcut)
+    private bool TryRepair(Peer peer,Mode mode,RemoteStreamPreset? preset,QuickAccessItem? appShortcut,bool adminMode)
     {
         if (!peer.CanRepair) return false;
-        var pending=(peer,clock.GetTimestamp(),mode,preset,appShortcut);
+        var pending=new PendingRepair(peer,clock.GetTimestamp(),mode,preset,appShortcut,adminMode);
         pendingRepair=pending;
         if (peer.Repair!(peer.Wire))
         {
@@ -430,7 +432,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         return false;
     }
 
-    private async Task WatchRepair((Peer Peer,long At,Mode Mode,RemoteStreamPreset? Preset,QuickAccessItem? AppShortcut) pending)
+    private async Task WatchRepair(PendingRepair pending)
     {
         await Task.Delay(RepairTime);
         if (disposed || pendingRepair!=pending) return;
@@ -950,7 +952,6 @@ internal sealed partial class RemoteDesktop : IDisposable
         {
             var menu=new ContextMenu();
             if (openTransfer is not null) DesktopHud.AddAction(menu,"文件传输","transfer",()=>openTransfer(window));
-            if (s.Streaming) AddAdminInputAction(s,menu,info,icon);
             var more=StatusButton("共享快捷菜单");
             more.Content="⋯";
             more.FontSize=18;
@@ -958,6 +959,7 @@ internal sealed partial class RemoteDesktop : IDisposable
             DesktopHud.AttachMenu(panel,more,menu,"共享快捷菜单",PlacementMode.Bottom);
             DesktopHud.AttachRightClick(icon,menu,PlacementMode.Bottom);
             icon.ToolTip=status+" · 点击展开，右键打开快捷菜单";
+            if (s.Streaming) AddAdminStopAction(s,menu,info,icon,more);
         }
         Point? dragOrigin=null;
         icon.PreviewMouseLeftButtonDown+=(_,e)=>dragOrigin=e.GetPosition(icon);

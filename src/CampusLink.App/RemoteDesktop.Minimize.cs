@@ -46,6 +46,7 @@ internal sealed partial class RemoteDesktop
             if (s.HostVideoGate is { Paused:true } gate) gate.SetPaused(false);
             else s.MediaResumed=clock.GetTimestamp();
             s.RefreshInputMenu?.Invoke();
+            StartTrustedInput(s);
         }
     }
 

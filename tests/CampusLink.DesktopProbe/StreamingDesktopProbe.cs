@@ -200,9 +200,9 @@ internal static class StreamingDesktopProbe
                 "A remote stop must report native picture statistics without disconnecting paired devices.");
             Console.WriteLine("PASS streaming availability guidance, scoped trust, request/receipt, cancel and decline without disconnecting files");
 
-            async Task<Guid> StartStream(string phase,bool previewStartup=false)
+            async Task<Guid> StartStream(string phase,bool previewStartup=false,bool adminMode=true)
             {
-                remote.Request(tracked,streaming:true);
+                remote.Request(tracked,RemoteDesktop.Mode.Streaming,adminMode:adminMode);
                 Guid requestId=await Read(DesktopMessage.StreamRequest);
                 if (previewStartup) await ExercisePreview(requestId);
                 // Stand in only for the handoff to the external media programs. Exercise
@@ -255,6 +255,23 @@ internal static class StreamingDesktopProbe
             Check(hostSession.GetType().GetField("AdminInputAvailable")!.GetValue(hostSession) is true &&
                 hostSession.GetType().GetField("InputHelper")!.GetValue(hostSession) is null,
                 "A viewer capability or spoofed grant must never start an elevated helper.");
+            var hostMenu=new ContextMenu();
+            var more=new Button();
+            typeof(RemoteDesktop).GetMethod("AddAdminStopAction",BindingFlags.NonPublic|BindingFlags.Instance)!
+                .Invoke(remote,[hostSession,hostMenu,new TextBlock(),new Button(),more]);
+            var refresh=(Action)hostSession.GetType().GetField("RefreshInputMenu")!.GetValue(hostSession)!;
+            var helperField=hostSession.GetType().GetField("InputHelper")!;
+            Check(!hostMenu.HasItems && more.Visibility==Visibility.Collapsed,"An idle sharing bar still offered elevation.");
+            var pending=new StreamInputHelper();
+            helperField.SetValue(hostSession,pending);
+            refresh();
+            var cancelAdmin=hostMenu.Items.OfType<MenuItem>().Single();
+            Check(Equals(cancelAdmin.Header,"取消管理员授权") && more.Visibility==Visibility.Visible,
+                "The sharing bar must retain a local cancel action.");
+            cancelAdmin.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Check(pending.Stopped,"Cancel did not stop the pending permission.");
+            helperField.SetValue(hostSession,null);
+            refresh();
             DesktopProtocol.Send(wire,DesktopMessage.ViewerDisplay,hosting,[0]);
             await Read(DesktopMessage.ViewerDisplay,hosting);
             var pausedField=hostSession.GetType().GetField("MediaPaused")!;
@@ -607,7 +624,7 @@ internal static class StreamingDesktopProbe
                 "An intentional native close must stop once, without reconnecting.");
             Console.WriteLine("PASS relative mouse, native toggle, video loss and crash, same-session reconnect, paused/active clipboard and caption close during video loss");
 
-            recovering=await StartStream("Requesting");
+            recovering=await StartStream("Requesting",adminMode:false);
             active=typeof(RemoteDesktop).GetField("session",flags)!.GetValue(remote)!;
             life=(CancellationTokenSource)sessionType.GetField("Life")!.GetValue(active)!;
             DesktopProtocol.Send(wire,DesktopMessage.RequestReceived,recovering,[1]);
@@ -617,6 +634,15 @@ internal static class StreamingDesktopProbe
             phase.SetValue(active,Enum.Parse(phase.FieldType,"Viewing"));
             loop=RunMedia();
             var beforePause=await NextViewer(null);
+            await Read(DesktopMessage.StreamAdminInput,recovering);
+            Check(inbox.Current.AsSpan(DesktopProtocol.HeaderSize) is [0],"Opt-out advertised administrator input.");
+            DesktopProtocol.Send(wire,DesktopMessage.StreamAdminInput,recovering,
+                [..Guid.NewGuid().ToByteArray(),..new StreamSourceSize(1920,1080).Encode(),2]);
+            await Barrier();
+            Check(sessionType.GetField("InputSigner")!.GetValue(active) is null,
+                "An unsolicited grant overrode the pre-connection choice.");
+            Elements<DesktopHud>(beforePause).Single().Menu.Items.OfType<MenuItem>()
+                .Single(item=>Equals(item.Header,"恢复管理员控制")).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
             await Read(DesktopMessage.StreamAdminInput,recovering);
             await Read(DesktopMessage.StreamAdminInput,recovering);
             DesktopProtocol.Send(wire,DesktopMessage.StreamAdminInput,recovering,
@@ -843,6 +869,18 @@ internal static class StreamingDesktopProbe
 
     private static async Task CheckAdminInputAsync(string? preview,CancellationToken token)
     {
+        var clock=new Program.DesktopTestClock();
+        var gate=new AdminPromptGate();
+        Check(!gate.ShouldAsk(clock,0,true) && gate.ShouldAsk(clock,42,true),"Only a foreground administrator window should prompt.");
+        clock.Advance(60);
+        Check(!gate.ShouldAsk(clock,42,true),"Leaving the same window open should not loop consent.");
+        Check(!gate.ShouldAsk(clock,0,true) && gate.ShouldAsk(clock,42,true),"Switching back should allow a retry.");
+        Check(!gate.ShouldAsk(clock,43,true),"Rapid focus changes should not spam prompts.");
+        clock.Advance(10);
+        Check(gate.ShouldAsk(clock,43,true),"A new administrator window did not prompt.");
+        var requested=new AdminPromptGate { AskOnConnect=true };
+        Check(!requested.ShouldAsk(clock,0,false) && requested.ShouldAsk(clock,0,true) &&
+            !requested.ShouldAsk(clock,0,true),"New trust must wait for a signed-capable viewer and prompt once.");
         // Inspect a definition only; never register a task or ask for UAC in CI.
         var panel=new StackPanel();
         var remember=new CheckBox();

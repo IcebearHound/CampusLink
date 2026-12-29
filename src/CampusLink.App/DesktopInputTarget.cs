@@ -39,10 +39,13 @@ internal sealed class DesktopInputTarget(Drawing.Rectangle monitor) : DesktopInj
         return screen.DeviceName+"|"+display.Id+"|"+screen.Bounds.ToString();
     }
 
-    internal static bool ForegroundIsElevated()
+    internal static bool ForegroundIsElevated() => ElevatedForeground(null)!=0;
+
+    internal static nint ElevatedForeground(Drawing.Rectangle? shared)
     {
         var window=GetForegroundWindow();
-        return GetWindowThreadProcessId(window,out uint process)!=0 && IsProcessElevated(process);
+        if (window==0 || shared is { } area && !OnMonitor(window,area)) return 0;
+        return GetWindowThreadProcessId(window,out uint process)!=0 && IsProcessElevated(process) ? window : 0;
     }
 
     // Query only. In particular, do not infer elevation from a failed input event or a window title.

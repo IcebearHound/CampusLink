@@ -17,7 +17,6 @@ internal sealed class RemoteAccessSettings
     private readonly ComboBox saved=new() { MinWidth=190,Margin=new(0,6,0,7),DisplayMemberPath=nameof(RemoteComputer.Name) };
     private readonly TextBox name=new() { MaxLength=48 }, host=new() { MaxLength=253 }, mac=new() { MaxLength=23 };
     private readonly StackPanel trusted=new();
-    private CheckBox? inputToggle;
     private readonly TextBlock trustStatus=new() {TextWrapping=TextWrapping.Wrap,Visibility=Visibility.Collapsed};
     private readonly TextBlock status=new() { TextWrapping=TextWrapping.Wrap,Margin=new(0,4,0,0) };
     private List<RemoteComputer> computers=[];
@@ -50,8 +49,7 @@ internal sealed class RemoteAccessSettings
         var permissions=new StackPanel {Margin=new(0,19,0,0)};
         body.Children.Add(permissions);
         permissions.Children.Add(MainWindow.CardHeading("远程桌面信任","check"));
-        Note(permissions,"可撤销设备授权或更改剪贴板同步。主屏幕免确认观看在「设备」页设置。");
-        AddTrustedInputSetting(permissions);
+        Note(permissions,"在远程桌面中打开管理员应用时，本机会自动询问。可在这里撤销已保存的授权。");
         permissions.Children.Add(trusted);
         permissions.Children.Add(trustStatus);
         AddAdvanced(body,window);
@@ -141,33 +139,31 @@ internal sealed class RemoteAccessSettings
         { loaded=false; status.Text="无法读取常用电脑记录，未覆盖原文件。"; saved.Visibility=Visibility.Collapsed; }
     }
 
-    private void AddTrustedInputSetting(Panel root)
+    private void AddInputRemoval()
     {
-        var toggle=inputToggle=MainWindow.SettingsToggle(root,"keyboard","允许可信设备控制管理员应用",
-            "新设备首次信任时默认勾选。已信任设备可在下方单独开启，重连时自动生效。直接开启总开关会核对全部设备。");
-        if (profileRoot!=Profile.DefaultRoot || desktop.Trusted is null) { toggle.IsEnabled=false; return; }
-        toggle.IsChecked=TrustedInputSetup.Enabled;
-        toggle.Click+=async (_,_) =>
+        if (profileRoot!=Profile.DefaultRoot || !TrustedInputSetup.Enabled) return;
+        var remove=RevokeButton("撤销全部管理员授权并移除助手");
+        remove.Margin=new(0,8,0,0);
+        remove.HorizontalAlignment=HorizontalAlignment.Left;
+        trusted.Children.Add(remove);
+        remove.Click+=async (_,_) =>
         {
-            toggle.IsEnabled=trusted.IsEnabled=false;
+            trusted.IsEnabled=false;
             try
             {
-                bool enable=toggle.IsChecked==true;
-                if (!enable) await desktop.StopTrustedInputAsync();
-                await TrustedInputSetup.SetAsync(enable);
+                await desktop.StopTrustedInputAsync();
+                await TrustedInputSetup.SetAsync(false);
                 ShowTrust();
             }
             catch (Exception ex) when (TrustedInputSetup.Expected(ex))
             {
                 ShowTrust();
-                ShowTrustError(TrustedInputSetup.Enabled ? "管理员控制配置未完成。请检查 Windows 任务计划程序，关闭此开关后重新开启。"
-                    : "未能更改管理员控制。请用当前 Windows 管理员账户授权，并检查任务计划程序。");
+                ShowTrustError("未能移除管理员键鼠助手，请检查 Windows 任务计划程序并重试。");
             }
             finally
             {
-                toggle.IsChecked=TrustedInputSetup.Enabled;
-                if (toggle.IsChecked==true) desktop.ResumeTrustedInput();
-                toggle.IsEnabled=trusted.IsEnabled=true;
+                if (TrustedInputSetup.Enabled) desktop.ResumeTrustedInput();
+                trusted.IsEnabled=true;
             }
         };
     }
@@ -176,6 +172,7 @@ internal sealed class RemoteAccessSettings
     {
         trustStatus.Visibility=Visibility.Collapsed;
         trusted.Children.Clear();
+        AddInputRemoval();
         try
         {
             var list=desktop.Trusted?.Grants ?? [];
@@ -220,7 +217,7 @@ internal sealed class RemoteAccessSettings
                     catch (Exception ex) when (TrustedInputSetup.Expected(ex))
                     {
                         ShowTrust();
-                        ShowTrustError("未能完全撤销信任。请关闭管理员自动控制以清除授权，并检查设备列表。");
+                        ShowTrustError("未能完全撤销信任。请移除管理员键鼠助手以清除授权，并检查设备列表。");
                     }
                     finally { trusted.IsEnabled=true; }
                 };
@@ -232,28 +229,26 @@ internal sealed class RemoteAccessSettings
                 };
                 Note(row,grant.Name+" · 远程桌面（可操作）");
                 trusted.Children.Add(row);
-                if (profileRoot==Profile.DefaultRoot && inputToggle is { } toggle)
+                if (profileRoot==Profile.DefaultRoot && desktop.CanAutoControl(grant.Key))
                 {
-                    var admin=new CheckBox { Content="允许控制管理员应用",Margin=new(0,4,0,6),
-                        IsChecked=desktop.CanAutoControl(grant.Key) };
-                    AutomationProperties.SetName(admin,"允许控制管理员应用 "+grant.Name);
-                    trusted.Children.Add(admin);
+                    var admin=RevokeButton("撤销管理员权限");
+                    AutomationProperties.SetName(admin,"撤销管理员权限 "+grant.Name);
+                    var permission=new DockPanel { Margin=new(0,4,0,6) };
+                    DockPanel.SetDock(admin,Dock.Right);
+                    permission.Children.Add(admin);
+                    Note(permission,"管理员模式 · 连接时自动开启");
+                    trusted.Children.Add(permission);
                     admin.Click+=async (_,_) =>
                     {
-                        toggle.IsEnabled=trusted.IsEnabled=false;
+                        trusted.IsEnabled=false;
                         try
                         {
-                            await desktop.ChangeTrustedInputAsync(grant,admin.IsChecked==true);
-                            trustStatus.Visibility=Visibility.Collapsed;
+                            await desktop.RevokeTrustedInputAsync(grant);
+                            ShowTrust();
                         }
                         catch (Exception ex) when (TrustedInputSetup.Expected(ex))
-                        { ShowTrustError("未能更改管理员权限，请结束共享后重试。"); }
-                        finally
-                        {
-                            toggle.IsChecked=TrustedInputSetup.Enabled;
-                            toggle.IsEnabled=trusted.IsEnabled=true;
-                            admin.IsChecked=desktop.CanAutoControl(grant.Key);
-                        }
+                        { ShowTrustError("未能撤销管理员权限，请结束共享后重试。"); }
+                        finally { trusted.IsEnabled=true; }
                     };
                 }
             }
@@ -261,9 +256,9 @@ internal sealed class RemoteAccessSettings
         catch (IOException ex) { ShowTrustError(ex.Message); }
     }
 
-    private static Button RevokeButton()
+    private static Button RevokeButton(string label="取消信任")
     {
-        var button=new Button {Content="取消信任",Margin=new(8,0,0,0)};
+        var button=new Button {Content=label,Margin=new(8,0,0,0)};
         Glyph.SetIcon(button,"lock");
         button.SetResourceReference(FrameworkElement.StyleProperty,"Caution");
         return button;

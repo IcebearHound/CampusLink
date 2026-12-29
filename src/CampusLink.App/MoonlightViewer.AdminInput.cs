@@ -46,13 +46,13 @@ internal sealed partial class MoonlightViewer
         {
             AdminInputStatus.Waiting=>"等待被控电脑确认 · 请在那台电脑的主屏幕上选择授权方式。",
             AdminInputStatus.Saving=>"正在为这台设备启用管理员控制…",
-            AdminInputStatus.NotSaved=>"未能保存管理员授权。可在被控电脑的共享条上重试，选择「仅本次允许」。",
+            AdminInputStatus.NotSaved=>"未能保存管理员授权。切回普通窗口再打开管理员应用，可选「仅本次允许」。",
             AdminInputStatus.DisplayMismatch=>"串流画面与被控电脑的主屏幕尺寸不符，未开启管理员控制。",
             AdminInputStatus.NotApproved=>"本次未授权，仍使用普通键鼠。",
-            AdminInputStatus.TimedOut=>"管理员授权超时。请在被控电脑的共享条上重试。",
+            AdminInputStatus.TimedOut=>"管理员授权超时。切回普通窗口后，再打开管理员应用即可重试。",
             AdminInputStatus.Failed=>"管理员控制未启用。请在被控电脑上检查「远程访问」中的设备权限。",
-            AdminInputStatus.Interrupted=>"管理员键鼠已中断。请在被控电脑的共享条上重新授权。",
-            _=>"Windows 已限制远程键鼠。可在被控电脑的共享条上允许控制管理员应用，或切回普通窗口。"
+            AdminInputStatus.Interrupted=>"管理员键鼠已中断。请重新连接远程桌面。",
+            _=>"Windows 已限制远程键鼠。管理员窗口需要被控电脑授权，请先切回普通窗口。"
         };
     }
 

@@ -139,6 +139,12 @@ internal static partial class Program
                     t.Text.Contains('/',StringComparison.Ordinal)))
                 throw new IOException("Network check completion must retain latency and timeout information.");
             if (guest.Requests.Count!=0) throw new IOException("Network preflight started remote sharing consent.");
+            var adminMode=Elements<CheckBox>(remote).Single(b=>Equals(b.Content,"管理员模式"));
+            if (adminMode.IsChecked!=true || adminMode.IsVisible!=Elements<TextBlock>(desktopOption)
+                .Any(t=>t.Text.StartsWith("观看和控制整个桌面",StringComparison.Ordinal)))
+                throw new IOException("Administrator mode should default on and be shown only for managed desktop streaming.");
+            if (output is not null) await SaveWindow(remote,Path.ChangeExtension(output,"connect.png"));
+            adminMode.IsChecked=false;
             advanced.IsExpanded=true;
             remote.UpdateLayout();
             if (!Elements<ComboBox>(remote).Any(t=>t.IsVisible && AutomationProperties.GetName(t)=="串流画质预设"))
@@ -153,6 +159,9 @@ internal static partial class Program
             await Until(()=>Progress(immediate).IsVisible,"第二次网络检测开始");
             var option=FindButton(immediate,"远程桌面")!;
             bool streaming=Elements<TextBlock>(option).Any(t=>t.Text.StartsWith("观看和控制整个桌面",StringComparison.Ordinal));
+            var newMode=Elements<CheckBox>(immediate).Single(b=>Equals(b.Content,"管理员模式"));
+            if (newMode.IsChecked!=true) throw new IOException("A canceled dialog changed the next desktop session.");
+            newMode.IsChecked=false;
             Press(immediate,"远程桌面");
             await chooseNow;
             var request=await WaitWindow(streaming ? "远程桌面请求" : "远程协助请求",ct);

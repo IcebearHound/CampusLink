@@ -53,6 +53,16 @@ internal sealed partial class BrowserWorkspace
         recommendation.Margin=new(0,4,0,0);
         network.Children.Add(recommendation);
 
+        var adminMode=new CheckBox { Content="管理员模式",IsChecked=true,VerticalAlignment=VerticalAlignment.Center };
+        const string automatic="已授权时自动开启，否则遇到管理员窗口再询问对方。";
+        var adminHint=Text(automatic,12,"Soft");
+        adminMode.Unchecked+=(_,_)=>adminHint.Text="本次只用普通键鼠，不请求管理员权限。";
+        adminMode.Checked+=(_,_)=>adminHint.Text=automatic;
+        adminHint.Margin=new(10,0,0,0);
+        adminHint.TextWrapping=TextWrapping.Wrap;
+        adminHint.VerticalAlignment=VerticalAlignment.Center;
+        var adminRow=new DockPanel { Margin=new(0,0,0,12),Children={adminMode,adminHint} };
+        body.Children.Add(adminRow);
         var choices=new UniformGrid { Columns=2 };
         body.Children.Add(choices);
         var desktopDetail=Text("",12,"Soft");
@@ -112,7 +122,8 @@ internal sealed partial class BrowserWorkspace
         };
         RefreshDialog();
         if (popup.ShowDialog()==true && chosen is { } mode && Current() is { } remote)
-            desktop.Request(remote,mode,chosenPreset,!measuring && remote==sampledPeer ? sample : null);
+            desktop.Request(remote,mode,chosenPreset,!measuring && remote==sampledPeer ? sample : null,
+                adminMode:adminMode.IsChecked==true);
 
         RemoteDesktop.Peer? Current() => Listed(peer) && Ready(peer) && peer.Desktop is { } remote && CanRequestDesktop(remote)
             ? remote : null;
@@ -153,6 +164,7 @@ internal sealed partial class BrowserWorkspace
             var remote=Current();
             var blocker=StreamingBlocker(peer.Engine,remote);
             bool streaming=blocker is null;
+            adminRow.Visibility=streaming ? Visibility.Visible : Visibility.Collapsed;
             bool canApp=remote?.Wire.SupportsRemoteApp==true;
             desktopAction.IsEnabled=remote is not null;
             appAction.IsEnabled=canApp;

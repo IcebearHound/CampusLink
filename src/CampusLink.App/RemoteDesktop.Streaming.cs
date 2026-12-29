@@ -98,8 +98,15 @@ internal sealed partial class RemoteDesktop
         var admin=AddAdminTrustOption(panel,remember,WorkspaceOwner.LocalProfilePath);
         var actions=Buttons(panel);
         ActionButton(actions,"拒绝",()=>End(s,decline:true));
-        ActionButton(actions,"允许控制",()=>_ = StartStreamHost(s,grant is not null || remember.IsChecked==true,
-            clipboard.IsChecked==true,remember.IsChecked==true && admin?.IsChecked==true),primary:true);
+        ActionButton(actions,"允许控制",()=>
+        {
+            if (remember.IsChecked==true && admin is not null)
+            {
+                s.AdminPrompt.AskOnConnect=admin.IsChecked==true;
+                s.AutoInputStopped=admin.IsChecked!=true;
+            }
+            _=StartStreamHost(s,grant is not null || remember.IsChecked==true,clipboard.IsChecked==true);
+        },primary:true);
         panel.Children.Add(new StreamFirewallPanel(WorkspaceOwner.LocalProfilePath,hideWhenReady:true));
         prompt.Closed+=(_,_)=> { if (session==s && s.Window==prompt) End(s,decline:true,close:false); };
         requests.Show(prompt);
@@ -107,7 +114,7 @@ internal sealed partial class RemoteDesktop
 
     private static bool CanShareStreamingClipboard(Peer peer) => peer.Wire.SupportsStreamingClipboard && peer.Clipboard is not null;
 
-    private async Task StartStreamHost(Session s,bool remember,bool clipboard,bool trustAdmin=false,bool trustedReconnect=false)
+    private async Task StartStreamHost(Session s,bool remember,bool clipboard,bool trustedReconnect=false)
     {
         if (session!=s || s.LaunchingStream || WorkspaceOwner is not { } workspace || s.VerifiedKey is not { } key) return;
         if (!DesktopInputTarget.IsInteractiveDesktop() || !DesktopInputTarget.CanControl)
@@ -141,9 +148,7 @@ internal sealed partial class RemoteDesktop
             if (remember)
                 try
                 {
-                    var saved=new StreamGrant(key,s.Peer.Name,supportsClipboard ? clipboard : null);
-                    Trusted?.TrustStream(saved);
-                    if (trustAdmin) _=TrustInputForNewDeviceAsync(saved);
+                    Trusted?.TrustStream(new(key,s.Peer.Name,supportsClipboard ? clipboard : null));
                 }
                 catch (IOException ex) { notify(ex.Message); }
             s.AwaitingPin=count==0;
@@ -437,6 +442,7 @@ internal sealed partial class RemoteDesktop
             s.DesktopPaused=paused;
             if (paused) s.ActiveApp?.Input?.Release();
             if (!Send(s,DesktopMessage.DesktopPaused,[(byte)(paused ? 1 : 0)])) return;
+            if (!paused) StartTrustedInput(s);
         }
         if (s.AwaitingPin) return;
         if (s.InputHelper is { Active:true } helper)
@@ -444,7 +450,9 @@ internal sealed partial class RemoteDesktop
             if (PeerSilence(s)>SilenceTime) helper.Stop();
             else helper.Post(paused ? new DesktopInput(DesktopInputKind.ReleaseAll) : null);
         }
-        bool blocked=!paused && s.InputHelper?.Active!=true && DesktopInputTarget.ForegroundIsElevated();
+        nint elevated=!paused && s.InputHelper?.Active!=true ? DesktopInputTarget.ElevatedForeground(s.SharedArea) : 0;
+        if (!paused) CheckAdminPrompt(s,elevated);
+        bool blocked=elevated!=0;
         if (blocked==s.StreamInputBlocked) return;
         s.StreamInputBlocked=blocked;
         // On the same authenticated control lane as the pause state. Older viewers ignore this message.
@@ -791,7 +799,7 @@ internal sealed partial class RemoteDesktop
         Trusted?.RevokeStream(grant.Key);
         if (WorkspaceOwner?.LocalProfilePath!=Profile.DefaultRoot || !TrustedInputSetup.Allows(grant.Key)) return;
         await stopped.WaitAsync(TimeSpan.FromSeconds(6));
-        await UpdateInputPolicyAsync(grant,false);
+        await RevokeTrustedInputAsync(grant);
     }
 
     private static bool StreamFailure(Exception ex) => ex is IOException or InvalidDataException or
