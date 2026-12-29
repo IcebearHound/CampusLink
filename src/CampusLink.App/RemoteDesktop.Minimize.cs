@@ -2,9 +2,9 @@ namespace CampusLink.App;
 
 internal sealed partial class RemoteDesktop
 {
-    // 2.0.4 closes the media process after an acknowledgement. New peers
-    // gate the existing encoder instead; never send this mode to an old host.
-    internal const byte StreamPauseFeature=1<<6;
+    // Bit 6 and ViewerDisplay [0] meant "close Moonlight" in 2.0.4.
+    // Neither advertise nor request that mode. Mixed versions without a
+    // video gate keep streaming, just as they did before pause negotiation.
     internal const byte LivePauseFeature=1<<7;
     internal const byte PauseVideo=2;
 
@@ -19,35 +19,19 @@ internal sealed partial class RemoteDesktop
 
     private void StreamDisplay(Session s,ReadOnlySpan<byte> body)
     {
-        if (s.AwaitingPin || body.Length!=1 || body[0]>PauseVideo) return;
-        if (s.Phase==Phase.Viewing)
+        if (s.AwaitingPin || s.Phase!=Phase.Hosting || body is not [1 or PauseVideo] ||
+            s.HostVideoGate is not { Ready:true } gate) return;
+        bool pause=body[0]==PauseVideo;
+        if (s.MediaPaused==pause) return;
+        gate.SetPaused(pause);
+        s.MediaPaused=pause;
+        if (pause)
         {
-            if (body[0]==0) s.PauseAck?.TrySetResult();
-            return;
-        }
-        if (s.Phase!=Phase.Hosting) return;
-        if (body[0]!=1)
-        {
-            if (body[0]==PauseVideo)
-            {
-                if (s.MediaPaused || s.HostVideoGate is not { Ready:true } gate) return;
-                gate.SetPaused(true);
-            }
-            else if (s.HostVideoGate?.Paused==true) return;
-            s.MediaPaused=true;
             s.PreviewHost?.Stop();
             if (s.InputHelper is { Active:false } pending) pending.Stop();
-            s.RefreshInputMenu?.Invoke();
-            if (body[0]==0) Send(s,DesktopMessage.ViewerDisplay,[0]);
         }
-        else if (s.MediaPaused)
-        {
-            s.MediaPaused=false;
-            if (s.HostVideoGate is { Paused:true } gate) gate.SetPaused(false);
-            else s.MediaResumed=clock.GetTimestamp();
-            s.RefreshInputMenu?.Invoke();
-            StartTrustedInput(s);
-        }
+        else StartTrustedInput(s);
+        s.RefreshInputMenu?.Invoke();
     }
 
     private void UpdateLiveVideo(Session s,MoonlightViewer viewer,MoonlightQualityPolicy quality,bool minimized)
@@ -64,31 +48,6 @@ internal sealed partial class RemoteDesktop
         // higher tier. Require fresh observations before changing the session.
         if (!pause) quality.ResumeObservations();
         Send(s,DesktopMessage.ViewerDisplay,[pause ? PauseVideo : (byte)1]);
-    }
-
-    private async Task<bool> PauseMediaAsync(Session s,MoonlightViewer viewer,CancellationToken token)
-    {
-        var ack=s.PauseAck=new(TaskCreationOptions.RunContinuationsAsynchronously);
-        try
-        {
-            if (!Send(s,DesktopMessage.ViewerDisplay,[0])) return false;
-            await ack.Task.WaitAsync(TimeSpan.FromSeconds(3),token);
-            if (session==s && !viewer.StreamClosed && viewer.Minimized)
-            {
-                viewer.SetAdminInput(null,null);
-                token.ThrowIfCancellationRequested();
-                s.MediaPaused=true;
-                s.StreamViewer=null;
-                ShowStreamRequest(s,"正在恢复串流…",minimized:true);
-                viewer.RequestStreamClose();
-                viewer.Dismiss();
-                return true;
-            }
-        }
-        catch (TimeoutException) { } // Keep the live stream if the host didn't confirm.
-        finally { s.PauseAck=null; }
-        if (session==s) Send(s,DesktopMessage.ViewerDisplay,[1]);
-        return false;
     }
 
     private static async Task WaitForRestoreAsync(DesktopViewer window,CancellationToken token)

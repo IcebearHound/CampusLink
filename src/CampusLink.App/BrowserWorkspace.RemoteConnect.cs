@@ -12,6 +12,7 @@ internal sealed partial class BrowserWorkspace
     private void ConnectRemote(RoomPeer peer)
     {
         if (!Listed(peer)) return;
+        if (peer.Desktop is { } existing && desktop.RestoreMinimizedDesktop(existing)) return;
         using var lifetime=new CancellationTokenSource();
         var token=lifetime.Token;
         var body=new StackPanel { Margin=new(20,8,20,18) };

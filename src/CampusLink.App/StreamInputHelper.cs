@@ -69,11 +69,17 @@ internal sealed class StreamInputHelper
     internal bool Automatic { get; private set; }
     internal bool Enrolling { get; private set; }
     internal bool Remembered { get; private set; }
-    internal bool Overloaded { get; private set; }
+    private bool interrupted;
+    internal bool UnexpectedExit=>!Stopped || interrupted;
     internal bool Stopped=>stop.IsCancellationRequested;
     internal readonly TaskCompletionSource Finished=new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal bool Active=>Grant!=Guid.Empty && !stop.IsCancellationRequested;
     internal void Stop() => stop.Cancel();
+    internal void Interrupt()
+    {
+        interrupted=true;
+        Stop();
+    }
 
     internal void Post(DesktopInput? input)
     {
@@ -94,15 +100,15 @@ internal sealed class StreamInputHelper
     private void Enqueue(byte[] frame)
     {
         if (queue.Writer.TryWrite(frame)) return;
-        Overloaded=true;
-        Stop(); // Never drop a key-up or skip a signed sequence.
+        Interrupt(); // Never drop a key-up or skip a signed sequence.
     }
 
-    internal async Task ConnectTrustedAsync(string key,Guid session,Action ready,CancellationToken token)
+    internal async Task ConnectTrustedAsync(string key,Guid session,Action ready,CancellationToken token,
+        Func<CancellationToken,Task<NamedPipeServerStream>> connect)
     {
         Automatic=true;
         using var life=CancellationTokenSource.CreateLinkedTokenSource(token,stop.Token);
-        using var pipe=await TrustedInputSetup.ConnectAsync(life.Token);
+        using var pipe=await connect(life.Token);
         byte[] request=[0,..Convert.FromBase64String(key),..session.ToByteArray()];
         await pipe.WriteAsync(request,life.Token);
         using var startup=CancellationTokenSource.CreateLinkedTokenSource(life.Token);

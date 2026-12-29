@@ -496,10 +496,12 @@ internal sealed partial class RemoteDesktop
             target.Activate();
     }
 
-    private static void ActivateDesktop(Session s)
+    private static bool ActivateDesktop(Session s)
     {
-        if (s.StreamViewer is { } stream) stream.ActivateStream();
+        if (s.StreamViewer is { StreamClosed:false } stream) stream.ActivateStream();
         else if (s.Viewer is { } desktop) DesktopActivation.Show(desktop);
+        else return false;
+        return true;
     }
 
     private void TileAppWindows(Session parent)

@@ -61,11 +61,8 @@ internal sealed partial class RemoteDesktop : IDisposable
         public StreamRecovery? Recovery;
         public StreamProfiles FirewallIssue;
         public MoonlightViewer? StreamViewer;
-        public bool SupportsStreamPause, SupportsLivePause, MediaPaused;
+        public bool SupportsLivePause, MediaPaused;
         public StreamVideoGate? HostVideoGate;
-        public TaskCompletionSource? PauseAck;
-        public long? MediaResumed;
-        public Action<MoonlightViewer>? RestoreAdminInput;
         public Task<bool>? StreamPairConfirmation;
         public string? StreamVideo;
         public StreamSourceSize? StreamSource;
@@ -109,6 +106,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         public bool? StreamPointerLocked;
         public bool AdminInputAvailable;
         public readonly AdminPromptGate AdminPrompt=new();
+        public readonly TrustedInputRecovery InputRecovery=new();
         public bool AutoInputStopped, SignedInputAvailable, PreferNormalInput, InputVideoInactive, RestartTrustedInput;
         public System.Security.Cryptography.ECDsa? InputSigner;
         public Action<DesktopInput?>? SignInput;
@@ -141,13 +139,18 @@ internal sealed partial class RemoteDesktop : IDisposable
     internal DesktopViewer? Viewer => session?.Viewer ?? appWindows.Values.FirstOrDefault(s=>s.Viewer is not null)?.Viewer;
     internal bool SessionActive => session is not null;
 
+    internal bool RestoreMinimizedDesktop(Peer peer)
+    {
+        if (session is not { App:false } current || current.Peer!=peer) return false;
+        bool minimized=current.StreamViewer is { StreamClosed:false, Minimized:true } ||
+            current.Viewer is { WindowState:WindowState.Minimized };
+        return minimized && !EndIfExpired(current) && ActivateDesktop(current);
+    }
+
     internal bool ActivateSavedDesktop(string mailbox)
     {
         if (session is not { App:false } current || current.Peer.ShortcutMailbox!=mailbox || EndIfExpired(current)) return false;
-        if (current.StreamViewer is { } stream) stream.ActivateStream();
-        else if (current.Viewer is { } viewer) DesktopActivation.Show(viewer);
-        else return false;
-        return true;
+        return ActivateDesktop(current);
     }
     internal bool ActivateSavedApp(QuickAccessItem entry)
     {
@@ -215,6 +218,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         if (app && !peer.Wire.SupportsRemoteApp) { notify("对方的 Windows 版 CampusLink 不支持远程应用。"); return; }
         if (session is { } current && !EndIfExpired(current))
         {
+            if (!app && current.Peer==peer && current.SessionMode==mode && ActivateDesktop(current)) return;
             if (app && current.Peer==peer && current.Peer.Wire.SupportsRemoteAppWindows &&
                 (!current.App || current.AppGroup && current.Peer.Wire.SupportsRemoteAppTaskbar) && current.Phase==Phase.Viewing)
             {

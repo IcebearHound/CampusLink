@@ -206,7 +206,7 @@ internal sealed partial class RemoteDesktop
 
     private void ReadyToStream(Session s)
     {
-        byte features=(byte)(DesktopLinkMonitor.QueueFeature | ClipboardPauseFeature | StreamPauseFeature | LivePauseFeature |
+        byte features=(byte)(DesktopLinkMonitor.QueueFeature | ClipboardPauseFeature | LivePauseFeature |
             (s.Clipboard ? ClipboardFeature : 0));
         if (!Send(s,DesktopMessage.Features,[features])) return;
         // Older viewers ignore this optional message and still accept the original one-byte StreamReady.
@@ -249,15 +249,10 @@ internal sealed partial class RemoteDesktop
             {
                 try
                 {
-                    // Only the legacy pause expects the native connection to vanish.
-                    if (s.MediaPaused && !host.VideoGate.Paused) continue;
-                    var resumed=s.MediaResumed;
                     var (sample,inactive)=await host.PerformanceAsync(token);
                     if (session!=s) return;
-                    if (resumed!=s.MediaResumed || s.MediaPaused && (!host.VideoGate.Paused || !inactive)) continue;
-                    // A disconnect from the old SDL window can outlive its replacement.
-                    if (inactive && resumed is { } since && clock.GetElapsedTime(since)<TimeSpan.FromSeconds(8)) continue;
-                    if (sample is not null || inactive) s.MediaResumed=null;
+                    // Pausing video does not disconnect the native control channel.
+                    if (s.MediaPaused && !inactive) continue;
                     if (inactive)
                     {
                         s.InputVideoInactive=true;
@@ -348,7 +343,6 @@ internal sealed partial class RemoteDesktop
             s.StreamPeerApproved && body.Length==1 && !s.FeaturesReceived)
         {
             s.FeaturesReceived=true;
-            s.SupportsStreamPause=(body.Span[0]&StreamPauseFeature)!=0;
             s.SupportsLivePause=(body.Span[0]&LivePauseFeature)!=0;
             s.PeerReportsQueue=(body.Span[0]&DesktopLinkMonitor.QueueFeature)!=0;
             s.PeerSupportsClipboardPause=(body.Span[0]&ClipboardPauseFeature)!=0;
@@ -376,8 +370,7 @@ internal sealed partial class RemoteDesktop
         else if (kind==DesktopMessage.StreamPaired && s.Phase==Phase.Hosting && s.AwaitingPin &&
             s.StreamPairConfirmation is not null && body.IsEmpty)
             _=CompleteStreamPairing(s);
-        else if (kind==DesktopMessage.StreamInactive && s.Phase==Phase.Viewing && (!s.MediaPaused || s.SupportsLivePause) &&
-            !s.AwaitingPin && body.IsEmpty)
+        else if (kind==DesktopMessage.StreamInactive && s.Phase==Phase.Viewing && !s.AwaitingPin && body.IsEmpty)
             s.Recovery?.Inactive();
         else if (kind==DesktopMessage.StreamMetrics && s.Phase==Phase.Viewing && !s.MediaPaused && !s.AwaitingPin &&
             StreamPerformance.Decode(body.Span) is { } sample)
@@ -445,9 +438,10 @@ internal sealed partial class RemoteDesktop
             if (!paused) StartTrustedInput(s);
         }
         if (s.AwaitingPin) return;
+        if (!paused && s.InputRecovery.Due(clock)) StartTrustedInput(s);
         if (s.InputHelper is { Active:true } helper)
         {
-            if (PeerSilence(s)>SilenceTime) helper.Stop();
+            if (PeerSilence(s)>SilenceTime) helper.Interrupt();
             else helper.Post(paused ? new DesktopInput(DesktopInputKind.ReleaseAll) : null);
         }
         nint elevated=!paused && s.InputHelper?.Active!=true ? DesktopInputTarget.ElevatedForeground(s.SharedArea) : 0;
@@ -678,14 +672,8 @@ internal sealed partial class RemoteDesktop
             s.StreamViewer=viewer;
             viewer.SetPointerLock(s.StreamPointerLocked);
             if (s.PreferNormalInput) ShowInputChoice(s,viewer);
-            viewer.Closed+=(_,_)=> { if (session==s && (!s.MediaPaused || s.SupportsLivePause)) AdvertiseInput(s,false); };
-            if (s.MediaPaused)
-            {
-                s.MediaPaused=false;
-                if (!Send(s,DesktopMessage.ViewerDisplay,[1])) return;
-            }
-            if (!gameMouse && s.RestoreAdminInput is { } restore) restore(viewer);
-            else if (!gameMouse) AdvertiseInput(s,true);
+            viewer.Closed+=(_,_)=> { if (session==s) AdvertiseInput(s,false); };
+            if (!gameMouse) AdvertiseInput(s,true);
             viewer.SetDesktopState(s.DesktopPaused,s.StreamInputBlocked);
             viewer.SetStreamHealth(streamPoor);
             viewer.SetPerformance(BeginMetrics(s).LiveStream);
@@ -715,19 +703,13 @@ internal sealed partial class RemoteDesktop
                 }
                 viewState=viewer.CaptureView();
                 if (s.SupportsLivePause) UpdateLiveVideo(s,viewer,quality,viewState.Value.Minimized);
-                else if (viewState.Value.Minimized && s.SupportsStreamPause)
-                {
-                    if (!await PauseMediaAsync(s,viewer,token)) continue;
-                    viewState=viewState.Value.Restored();
-                    break;
-                }
                 if (recovery.Disconnected && !s.DesktopPaused && PeerSilence(s)<=SilenceTime)
                 {
                     retry=recovery.NextRetry();
                     viewer.RequestStreamClose();
                     break;
                 }
-                if (s.MediaPaused) continue;
+                if (viewState.Value.Minimized) continue;
                 quality.ObserveLink(s.Link?.Snapshot() ?? default,s.Metrics?.LiveStream is { Kbps:>0 } media ? media.Fps : null);
                 bool shortcutsChanged=forwardSystemShortcuts!=ForwardStreamSystemShortcuts;
                 bool mouseChanged=gameMouse!=viewer.GameMouse;
@@ -750,7 +732,7 @@ internal sealed partial class RemoteDesktop
             token.ThrowIfCancellationRequested();
             gameMouse=viewer.GameMouse;
             viewState=viewState.Value with { AutoMouse=viewer.AutoMouse };
-            if ((!s.MediaPaused || s.SupportsLivePause) && restartFailure is null && !retry.HasValue)
+            if (restartFailure is null && !retry.HasValue)
             {
                 // A caption close can outlive the window or return a nonzero code.
                 // CampusLink-initiated closes already have a retry or restart above.

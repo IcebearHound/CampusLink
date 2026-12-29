@@ -51,7 +51,8 @@ internal sealed partial class MoonlightViewer
             AdminInputStatus.NotApproved=>"本次未授权，仍使用普通键鼠。",
             AdminInputStatus.TimedOut=>"管理员授权超时。切回普通窗口后，再打开管理员应用即可重试。",
             AdminInputStatus.Failed=>"管理员控制未启用。请在被控电脑上检查「远程访问」中的设备权限。",
-            AdminInputStatus.Interrupted=>"管理员键鼠已中断。请重新连接远程桌面。",
+            AdminInputStatus.Restoring=>"正在恢复管理员键鼠，暂时使用普通键鼠。",
+            AdminInputStatus.Interrupted=>"管理员键鼠已中断，当前使用普通键鼠。",
             _=>"Windows 已限制远程键鼠。管理员窗口需要被控电脑授权，请先切回普通窗口。"
         };
     }

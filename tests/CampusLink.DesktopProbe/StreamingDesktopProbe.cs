@@ -272,15 +272,14 @@ internal static class StreamingDesktopProbe
             Check(pending.Stopped,"Cancel did not stop the pending permission.");
             helperField.SetValue(hostSession,null);
             refresh();
-            DesktopProtocol.Send(wire,DesktopMessage.ViewerDisplay,hosting,[0]);
-            await Read(DesktopMessage.ViewerDisplay,hosting);
+            const byte legacyCloseOnPause=1<<6;
+            typeof(RemoteDesktop).GetMethod("ReadyToStream",BindingFlags.NonPublic|BindingFlags.Instance)!
+                .Invoke(remote,[hostSession]);
+            await Read(DesktopMessage.Features,hosting);
+            Check((inbox.Current[DesktopProtocol.HeaderSize]&(legacyCloseOnPause|RemoteDesktop.LivePauseFeature))==
+                RemoteDesktop.LivePauseFeature,"A 2.0.4 viewer must not be asked to close Moonlight.");
+            await Read(DesktopMessage.StreamReady,hosting);
             var pausedField=hostSession.GetType().GetField("MediaPaused")!;
-            Check(inbox.Current.AsSpan(DesktopProtocol.HeaderSize) is [0] && pausedField.GetValue(hostSession) is true,
-                "Host must acknowledge an intentional pause before SDL closes.");
-            DesktopProtocol.Send(wire,DesktopMessage.ViewerDisplay,hosting,[1]);
-            DesktopProtocol.Send(wire,DesktopMessage.Probe,hosting,new byte[8]);
-            await Read(DesktopMessage.ProbeReply,hosting);
-            Check(pausedField.GetValue(hostSession) is false,"Host did not resume stream monitoring.");
             var hostCommand=new ProcessStartInfo();
             using var hostGate=new StreamVideoGate(hostCommand);
             hostSession.GetType().GetField("HostVideoGate")!.SetValue(hostSession,hostGate);
@@ -296,12 +295,42 @@ internal static class StreamingDesktopProbe
             await DisplayState(RemoteDesktop.PauseVideo);
             Check(!hostSignal.WaitOne(0),"Cannot gate video before the host encoder is ready.");
             hostReady.Set();
+            await DisplayState(0);
+            Check(!hostSignal.WaitOne(0) && pausedField.GetValue(hostSession) is false,"Accepted a legacy shutdown request.");
             await DisplayState(RemoteDesktop.PauseVideo);
             await DisplayState(3);
             Check(hostSignal.WaitOne(0) && pausedField.GetValue(hostSession) is true,
                 "Host did not pause its own encoder or accepted an invalid transition.");
             await DisplayState(1);
             Check(!hostSignal.WaitOne(0) && pausedField.GetValue(hostSession) is false,"Host encoder stayed paused.");
+            var inputRecovery=(TrustedInputRecovery)hostSession.GetType().GetField("InputRecovery")!.GetValue(hostSession)!;
+            remote.ResumeTrustedInput();
+            DesktopProtocol.Send(wire,DesktopMessage.StreamAdminInput,hosting,[1,2]);
+            await DisplayState(1);
+            var lost=await DisconnectWorker(hosting,token);
+            var ended=typeof(RemoteDesktop).GetMethod("InputHelperEnded",BindingFlags.NonPublic|BindingFlags.Instance)!;
+            ended.Invoke(remote,[hostSession,lost,AdminInputStatus.Failed]);
+            await Read(DesktopMessage.StreamAdminInput,hosting);
+            Check(inbox.Current.Length==DesktopProtocol.HeaderSize,"The old grant was not withdrawn.");
+            await Read(DesktopMessage.StreamAdminInput,hosting);
+            Check(inbox.Current.AsSpan(DesktopProtocol.HeaderSize) is [(byte)AdminInputStatus.Restoring] &&
+                inputRecovery.Pending && remote.SessionActive,"A dead trusted pipe did not enter local recovery.");
+            clock.Advance(1);
+            await Read(DesktopMessage.Pulse,hosting);
+            Check(!inputRecovery.Pending && helperField.GetValue(hostSession) is null,
+                "Recovery did not require a current protected device grant.");
+            ended.Invoke(remote,[hostSession,lost,AdminInputStatus.Failed]);
+            var stopRecovery=hostMenu.Items.OfType<MenuItem>().Single();
+            Check(Equals(stopRecovery.Header,"停止控制管理员应用"),"The user cannot stop a pending input recovery.");
+            stopRecovery.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Check(!inputRecovery.Pending && !hostMenu.HasItems,"The local stop action left an input retry behind.");
+            remote.ResumeTrustedInput();
+            ended.Invoke(remote,[hostSession,lost,AdminInputStatus.Failed]);
+            Check(inputRecovery.Pending,"No input retry before viewer opt-out.");
+            DesktopProtocol.Send(wire,DesktopMessage.StreamAdminInput,hosting,[0]);
+            await DisplayState(1);
+            Check(!inputRecovery.Pending,"The viewer opted out but the host retained an input retry.");
+            Console.WriteLine("PASS signed worker disconnect, old grant withdrawal, trust recheck and cancellation on both ends");
             clock.Advance(10);
             await Read(DesktopMessage.Pulse,hosting);
             DesktopProtocol.Send(wire,DesktopMessage.End,hosting);
@@ -468,6 +497,23 @@ internal static class StreamingDesktopProbe
                       !TrustedInputProtocol.Verify(verifier,Guid.NewGuid(),automatic,1,pulse,out _) &&
                       !TrustedInputProtocol.Verify(verifier,recovering,automatic,2,pulse,out _),
                       "An automatic grant must bind the device, stream, challenge and packet order.");
+                DesktopProtocol.Send(wire,DesktopMessage.StreamAdminInput,recovering);
+                Status(AdminInputStatus.Restoring);
+                await Barrier();
+                Check(Notice("正在恢复管理员键鼠") && !Notice("管理员控制已开启") &&
+                    sessionType.GetField("InputSigner")!.GetValue(active) is null,
+                    "An interrupted helper retained a signing key or claimed active control.");
+                if (preview is not null) SavePreview(desktopViewer,Path.ChangeExtension(preview,"admin-restoring.png"));
+                var previousGrant=automatic;
+                automatic=Guid.NewGuid();
+                DesktopProtocol.Send(wire,DesktopMessage.StreamAdminInput,recovering,
+                    [..automatic.ToByteArray(),..new StreamSourceSize(1920,1080).Encode(),2]);
+                await Read(DesktopMessage.StreamAdminInput,recovering);
+                var renewed=inbox.Current[DesktopProtocol.HeaderSize..];
+                Check(TrustedInputProtocol.Verify(verifier,recovering,automatic,1,renewed,out idle) && idle is null &&
+                    !TrustedInputProtocol.Verify(verifier,recovering,previousGrant,1,renewed,out _) &&
+                    Notice("管理员控制已开启") && !Notice("正在恢复管理员键鼠") && commands.Count==1,
+                    "Recovery must use a fresh grant and restart only the signed input sequence.");
                 var choice=Elements<DesktopHud>(desktopViewer).Single().Menu.Items.OfType<MenuItem>()
                     .Single(item=>Equals(item.Header,"改用普通键鼠"));
                 choice.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
@@ -628,7 +674,7 @@ internal static class StreamingDesktopProbe
             active=typeof(RemoteDesktop).GetField("session",flags)!.GetValue(remote)!;
             life=(CancellationTokenSource)sessionType.GetField("Life")!.GetValue(active)!;
             DesktopProtocol.Send(wire,DesktopMessage.RequestReceived,recovering,[1]);
-            DesktopProtocol.Send(wire,DesktopMessage.Features,recovering,[RemoteDesktop.StreamPauseFeature]);
+            DesktopProtocol.Send(wire,DesktopMessage.Features,recovering,[legacyCloseOnPause]);
             while (sessionType.GetField("FeaturesReceived")!.GetValue(active) is not true) await Task.Delay(10,token);
             var phase=sessionType.GetField("Phase")!;
             phase.SetValue(active,Enum.Parse(phase.FieldType,"Viewing"));
@@ -652,47 +698,45 @@ internal static class StreamingDesktopProbe
             Check(signer is not null,"No test grant before minimize.");
             var pausedProcess=(ManagedDesktopProcess)sessionType.GetField("StreamProcess")!.GetValue(active)!;
             using var observed=Process.GetProcessById(pausedProcess.Process.Id);
-            Check(PostMessage(Find(observed.Id),0x0112,0xf020,0),"Minimize native viewer");
-            await Read(DesktopMessage.ViewerDisplay,recovering);
-            Check(inbox.Current.AsSpan(DesktopProtocol.HeaderSize) is [0] && !observed.HasExited,
-                "Media stopped without waiting for the host.");
-            DesktopProtocol.Send(wire,DesktopMessage.ViewerDisplay,recovering,[0]);
-            await observed.WaitForExitAsync(token);
-            await Read(DesktopMessage.Pulse,recovering);
-            Check(remote.Viewer is { WindowState:WindowState.Minimized } && remote.SessionActive && commands.Count==5,
-                "The paused taskbar window, session or control heartbeat was lost.");
-            var pausedRecovery=(StreamRecovery)sessionType.GetField("Recovery")!.GetValue(active)!;
-            DesktopProtocol.Send(wire,DesktopMessage.StreamInactive,recovering);
-            await Barrier();
-            remote.Viewer!.WindowState=WindowState.Normal;
-            var restored=await NextViewer(beforePause);
-            await Read(DesktopMessage.ViewerDisplay,recovering);
-            Check(inbox.Current.AsSpan(DesktopProtocol.HeaderSize) is [1] && !restored.Minimized && remote.Viewer is null &&
-                commands.Count==6 && commands[4].SequenceEqual(commands[5]) && pausedRecovery.Attempts==0 &&
+            var legacyWindow=Find(observed.Id);
+            Check(PostMessage(legacyWindow,0x0112,0xf020,0),"Minimize native viewer");
+            while (!beforePause.Minimized) await Task.Delay(10,token);
+            // Cross the old 1 s timer and reject even a request to shut down, not just a restart.
+            for (int beats=0;beats<2;)
+            {
+                Check(await inbox.MoveNextAsync(),"Control channel closed with a legacy host.");
+                if (!DesktopProtocol.TryRead(inbox.Current,out var message,out var found) || found!=recovering) continue;
+                Check(message is not (DesktopMessage.ViewerDisplay or DesktopMessage.End),"Sent a legacy cold-pause request.");
+                if (message==DesktopMessage.Pulse) beats++;
+            }
+            var unrelated=new RemoteDesktop.Peer(tracked.Wire,tracked.Name,null,null,null,null,null);
+            Check(!remote.RestoreMinimizedDesktop(unrelated) && beforePause.Minimized,
+                "A different peer restored this desktop.");
+            var resume=Stopwatch.StartNew();
+            Check(remote.RestoreMinimizedDesktop(tracked) && !beforePause.Minimized && remote.Viewer is null &&
+                !observed.HasExited && Find(observed.Id)==legacyWindow && commands.Count==5 &&
+                !remote.RestoreMinimizedDesktop(tracked) &&
                 sessionType.GetField("InputSigner")!.GetValue(active)==signer &&
-                Elements<TextBlock>(restored).Any(t=>t.IsVisible && t.Text.Contains("管理员控制已开启")),
-                "Restore must keep the grant and video settings without a recovery attempt.");
-            var nextProcess=(ManagedDesktopProcess)sessionType.GetField("StreamProcess")!.GetValue(active)!;
-            Check(PostMessage(Find(nextProcess.Process.Id),0x0112,0xf020,0),"Minimize restored viewer");
-            await Read(DesktopMessage.ViewerDisplay,recovering);
-            DesktopProtocol.Send(wire,DesktopMessage.ViewerDisplay,recovering,[0]);
-            while (sessionType.GetField("StreamProcess")!.GetValue(active) is not null) await Task.Delay(20,token);
+                Elements<TextBlock>(beforePause).Any(t=>t.Text.Contains("管理员控制已开启") && t.Visibility==Visibility.Visible),
+                "Restore with a 2.0.4 host must reuse the viewer, process and grant.");
+            Console.WriteLine($"PASS 2.0.4 host: same window restored in {resume.ElapsedMilliseconds} ms without video restart");
+            Check(PostMessage(legacyWindow,0x0112,0xf020,0),"Minimize restored viewer");
+            while (!beforePause.Minimized) await Task.Delay(10,token);
             DesktopProtocol.Send(wire,DesktopMessage.StreamAdminInput,recovering);
             await Barrier();
             Check(sessionType.GetField("InputSigner")!.GetValue(active) is null &&
-                sessionType.GetField("RestoreAdminInput")!.GetValue(active) is null,"Revocation during pause retained the grant.");
+                sessionType.GetField("SignInput")!.GetValue(active) is null,"Revocation during pause retained the grant.");
             DesktopProtocol.Send(wire,DesktopMessage.End,recovering);
             try { await loop; } catch (OperationCanceledException) when (!remote.SessionActive) { }
-            Check(!remote.SessionActive && remote.Viewer is null && commands.Count==6,
+            Check(!remote.SessionActive && remote.Viewer is null && commands.Count==5,
                 "Peer stop during pause left a live session or restarted media.");
-            Console.WriteLine("PASS legacy 2.0.4 pause, heartbeat, signed grant and restore without retry");
 
             recovering=await StartStream("Requesting");
             active=typeof(RemoteDesktop).GetField("session",flags)!.GetValue(remote)!;
             life=(CancellationTokenSource)sessionType.GetField("Life")!.GetValue(active)!;
             DesktopProtocol.Send(wire,DesktopMessage.RequestReceived,recovering,[1]);
             DesktopProtocol.Send(wire,DesktopMessage.Features,recovering,
-                [RemoteDesktop.StreamPauseFeature | RemoteDesktop.LivePauseFeature | 1 | 1<<5]);
+                [RemoteDesktop.LivePauseFeature | 1 | 1<<5]);
             while (sessionType.GetField("FeaturesReceived")!.GetValue(active) is not true) await Task.Delay(10,token);
             phase.SetValue(active,Enum.Parse(phase.FieldType,"Viewing"));
             clipboardTransitions.Clear();
@@ -723,11 +767,12 @@ internal static class StreamingDesktopProbe
                         "Minimizing changed the active clipboard grant.");
                     await CheckBackgroundClipboard(main,localFiles.Clipboard,peerFiles.Clipboard,recovering,token);
                 }
-                live.ActivateStream();
+                if (cycle==0) Check(remote.RestoreMinimizedDesktop(tracked),"The workbench did not restore the paused viewer.");
+                else remote.Request(tracked,streaming:true);
                 await Read(DesktopMessage.ViewerDisplay,recovering);
                 Check(inbox.Current.AsSpan(DesktopProtocol.HeaderSize) is [1] && !media.VideoGate.Paused &&
                     !live.Minimized && !media.Process.HasExited && Find(media.Process.Id)==nativeWindow &&
-                    commands.Count==7 && sessionType.GetField("StreamViewer")!.GetValue(active)==live &&
+                    commands.Count==6 && sessionType.GetField("StreamViewer")!.GetValue(active)==live &&
                     liveSigner is not null && sessionType.GetField("InputSigner")!.GetValue(active)==liveSigner &&
                     ((StreamRecovery)sessionType.GetField("Recovery")!.GetValue(active)!).Attempts==0,
                     "Unexpected media, HWND, signed grant or retry change across live video pause.");
@@ -736,7 +781,7 @@ internal static class StreamingDesktopProbe
             await Read(DesktopMessage.ViewerDisplay,recovering);
             DesktopProtocol.Send(wire,DesktopMessage.End,recovering);
             try { await loop; } catch (OperationCanceledException) when (!remote.SessionActive) { }
-            Check(!remote.SessionActive && commands.Count==7 && !localFiles.Clipboard.Active &&
+            Check(!remote.SessionActive && commands.Count==6 && !localFiles.Clipboard.Active &&
                 clipboardTransitions.SequenceEqual(new[]{true,false}),"Remote stop did not end the paused session.");
             Console.WriteLine("PASS live pause: same process, HWND, signed grant, clipboard and zero retries");
 
@@ -867,9 +912,63 @@ internal static class StreamingDesktopProbe
         return ManagedDesktopProcess.Start(command);
     }
 
+    // Exercise the actual signed pipe on a random, unprivileged test channel.
+    // No scheduled task, elevated process, or input injection is involved.
+    private static async Task<StreamInputHelper> DisconnectWorker(Guid session,CancellationToken token)
+    {
+        var channel=Guid.NewGuid();
+        using var server=StreamInputHelper.CreatePipe(channel);
+        using var worker=StreamInputHelper.Client(channel);
+        await Task.WhenAll(server.WaitForConnectionAsync(token),worker.ConnectAsync(token));
+        using var signer=System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
+        var key=Convert.ToBase64String(signer.ExportSubjectPublicKeyInfo());
+        var helper=new StreamInputHelper();
+        var grant=Guid.NewGuid();
+        var run=helper.ConnectTrustedAsync(key,session,()=>
+        {
+            helper.PostSigned(TrustedInputProtocol.Sign(signer,session,Guid.NewGuid(),1,new(DesktopInputKind.KeyDown,Detail:65)));
+            helper.PostSigned(TrustedInputProtocol.Sign(signer,session,grant,1,null));
+        },token,_=>Task.FromResult(server));
+        var request=new byte[1+TrustedInputProtocol.KeySize+16];
+        await worker.ReadExactlyAsync(request,token);
+        Check(request[0]==0 && new Guid(request.AsSpan(1+TrustedInputProtocol.KeySize))==session,"Incorrect worker request.");
+        await worker.WriteAsync(grant.ToByteArray(),token);
+        var received=new byte[TrustedInputProtocol.PacketSize];
+        await worker.ReadExactlyAsync(received,token);
+        using var verifier=TrustedInputProtocol.OpenVerifier(key);
+        Check(TrustedInputProtocol.Verify(verifier,session,grant,1,received,out var input) && input is null,
+            "Stale input reached the replacement worker.");
+        worker.Close();
+        try { await run.WaitAsync(TimeSpan.FromSeconds(2),token); }
+        catch (IOException) { } // Windows can report a broken pipe instead of EOF.
+        return helper;
+    }
+
     private static async Task CheckAdminInputAsync(string? preview,CancellationToken token)
     {
         var clock=new Program.DesktopTestClock();
+        var recovery=new TrustedInputRecovery();
+        var lost=await DisconnectWorker(Guid.NewGuid(),token);
+        Check(!recovery.Schedule(clock,new StreamInputHelper()),"One-time input must not recover without local approval.");
+        foreach (int delay in new[] {1,2,4})
+        {
+            recovery.Granted(clock);
+            Check(recovery.Schedule(clock,lost),"A short-lived grant must be recoverable.");
+            clock.Advance(delay-1);
+            Check(!recovery.Due(clock),"Retried an interrupted helper too early.");
+            clock.Advance(1);
+            Check(recovery.Due(clock),"Did not retry a trusted helper after backoff.");
+            recovery.Cancel();
+        }
+        Check(!recovery.Schedule(clock,lost) && !recovery.Pending,"A failing helper may not restart indefinitely.");
+        recovery.Granted(clock);
+        clock.Advance(30);
+        Check(recovery.Schedule(clock,lost),"Stable administrator input did not replenish the retry budget.");
+        recovery.Cancel();
+        clock.Advance(10);
+        Check(!recovery.Due(clock),"A cancelled retry became active again.");
+        lost.Stop();
+        Check(!recovery.Schedule(clock,lost),"An explicit stop was treated as a pipe failure.");
         var gate=new AdminPromptGate();
         Check(!gate.ShouldAsk(clock,0,true) && gate.ShouldAsk(clock,42,true),"Only a foreground administrator window should prompt.");
         clock.Advance(60);
