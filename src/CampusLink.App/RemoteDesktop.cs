@@ -61,6 +61,8 @@ internal sealed partial class RemoteDesktop : IDisposable
         public StreamRecovery? Recovery;
         public StreamProfiles FirewallIssue;
         public MoonlightViewer? StreamViewer;
+        public bool ViewerMinimized=>StreamViewer is { StreamClosed:false, Minimized:true } ||
+            Viewer is { WindowState:WindowState.Minimized };
         public bool SupportsLivePause, MediaPaused;
         public StreamVideoGate? HostVideoGate;
         public Task<bool>? StreamPairConfirmation;
@@ -141,10 +143,8 @@ internal sealed partial class RemoteDesktop : IDisposable
 
     internal bool RestoreMinimizedDesktop(Peer peer)
     {
-        if (session is not { App:false } current || current.Peer!=peer) return false;
-        bool minimized=current.StreamViewer is { StreamClosed:false, Minimized:true } ||
-            current.Viewer is { WindowState:WindowState.Minimized };
-        return minimized && !EndIfExpired(current) && ActivateDesktop(current);
+        return session is { App:false, ViewerMinimized:true } current && current.Peer==peer &&
+            !EndIfExpired(current) && ActivateDesktop(current);
     }
 
     internal bool ActivateSavedDesktop(string mailbox)
@@ -218,7 +218,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         if (app && !peer.Wire.SupportsRemoteApp) { notify("对方的 Windows 版 CampusLink 不支持远程应用。"); return; }
         if (session is { } current && !EndIfExpired(current))
         {
-            if (!app && current.Peer==peer && current.SessionMode==mode && ActivateDesktop(current)) return;
+            if (!app && current.Peer==peer && current.SessionMode==mode && current.ViewerMinimized && ActivateDesktop(current)) return;
             if (app && current.Peer==peer && current.Peer.Wire.SupportsRemoteAppWindows &&
                 (!current.App || current.AppGroup && current.Peer.Wire.SupportsRemoteAppTaskbar) && current.Phase==Phase.Viewing)
             {

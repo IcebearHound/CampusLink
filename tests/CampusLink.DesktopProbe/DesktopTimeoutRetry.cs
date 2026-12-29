@@ -76,6 +76,10 @@ internal static partial class Program
             remote.Request(tracked);
             if (notices.Count!=1 || !notices[0].Contains("请先结束") || remote.Viewer!=firstViewer)
                 throw new IOException("An incomplete but progressing frame was mistaken for a dead session.");
+            firstViewer.WindowState=WindowState.Minimized;
+            remote.Request(tracked);
+            if (notices.Count!=1 || remote.Viewer!=firstViewer || firstViewer.WindowState==WindowState.Minimized)
+                throw new IOException("A minimized viewer should restore without a competing-session warning.");
             Console.WriteLine("PASS valid frame fragments keep the desktop alive across the silence deadline.");
 
             // Retry before the dispatcher can run the next watchdog tick; the old lane
