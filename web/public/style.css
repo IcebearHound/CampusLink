@@ -126,7 +126,7 @@ button .icon, .action-link .icon { width: 18px; height: 18px; }
 .header-inner { min-height: 68px; gap: 14px; }
 .header-inner a { text-decoration: none; color: var(--ink); }
 .brand { margin-right: auto; gap: 9px; font-size: 1.23rem; font-weight: 750; letter-spacing: -.035em; }
-.brand small { border-left: 1px solid var(--line); margin-left: 6px; padding-left: 16px; color: var(--soft); font-size: .89rem; font-weight: 550; letter-spacing: 0; }
+.brand, #finder-open { white-space: nowrap; }
 .shortcuts, .utilities { gap: 7px; }
 .shortcuts a, .nav-download, .theme-control {
   gap: 7px; font-size: .9rem; font-weight: 600; border-radius: 9px;
@@ -135,7 +135,7 @@ button .icon, .action-link .icon { width: 18px; height: 18px; }
 .shortcuts a[aria-current], .nav-download[aria-current] { color: var(--accent); background: var(--tint); }
 .shortcuts a[aria-current] .icon, #settings-open:hover .icon { color: var(--accent); }
 #settings-open .icon { width: 21px; height: 21px; }
-#finder-open { padding-inline: 9px; background: var(--inset); border-color: var(--line); }
+#finder-open { min-width: 40px; padding-inline: 9px; background: var(--inset); border-color: var(--line); }
 #finder-open:hover { background: var(--hover); border-color: var(--accent); }
 kbd { color: var(--soft); font: 500 .74rem/1.6 system-ui, sans-serif; border: 1px solid var(--line); border-radius: 5px; background: var(--panel); padding: 0 5px; }
 .header-inner .icon { width: 18px; height: 18px; color: var(--soft); }
@@ -685,12 +685,18 @@ footer a { display: inline-flex; align-items: center; gap: 5px; color: var(--sof
   #workspace-retry { grid-column: 2; grid-row: 2; justify-self: start; }
   #clear-history { padding-inline: 0; }
 }
-@media (max-width: 1120px) {
-  .brand small, #finder-open kbd { display: none; }
+/* Leave room for wider system fonts and the pending-transfer badge. */
+@media (max-width: 1200px) {
+  #finder-open kbd { display: none; }
   .header-inner { gap: 9px; }
   .shortcuts, .utilities { gap: 3px; }
   .shortcuts a, .nav-download { padding-inline: 8px; }
   .utilities { padding-left: 10px; }
+}
+@media (max-width: 1060px) {
+  #finder-open span { display:none; }
+  .shortcuts a { gap: 5px; padding-inline: 6px; }
+  .shortcuts .icon { display: none; }
 }
 @media (max-width: 990px) {
   .wrap { width: calc(100% - 36px); }
@@ -702,9 +708,6 @@ footer a { display: inline-flex; align-items: center; gap: 5px; color: var(--sof
   .desktop-app { grid-template-columns: 1fr 1fr; gap: 16px; }
   .desktop-heading { grid-column: 1/-1; flex-direction: row; }
   .native-download { padding-left: 18px; }
-  #finder-open span { display:none; }
-  .shortcuts a { gap: 5px; padding-inline: 6px; }
-  .shortcuts .icon { display: none; }
 }
 @media (max-width: 820px) {
   :root { --bottom-space: calc(62px + env(safe-area-inset-bottom, 0px)); scroll-padding-bottom: var(--bottom-space); }
@@ -775,18 +778,24 @@ footer a { display: inline-flex; align-items: center; gap: 5px; color: var(--sof
   #qr { width: clamp(88px,29vw,132px); height: clamp(88px,29vw,132px); }
   .ticket-actions { justify-content: stretch; }
   .ticket-actions button { flex: 1 1 auto; }
+}
+/* At 821px the bottom navigation rejoins the toolbar. */
+@media (max-width: 560px), (min-width: 821px) and (max-width: 900px) {
   .nav-download { width: 42px; padding-inline: 0; justify-content: center; }
   .nav-download .icon { width: 21px; height: 21px; }
   .nav-download span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
-@media (max-width: 440px) {
+@media (max-width: 480px) {
   #theme { width: 54px; color: transparent; padding: 0; }
   #theme option { color: var(--ink); }
   .header-inner .theme-chevron { right: 8px; }
   .utilities { gap: 3px; }
 }
+@media (max-width: 410px) {
+  .brand { font-size: min(1rem,4.8vw); gap: 4px; }
+  .brand img { width: 28px; height: 28px; }
+}
 @media (max-width: 378px) {
-  .brand { font-size: 1rem; gap: 4px; }
   .brand img { width: 26px; height: 26px; }
   .header-inner { gap: 4px; }
   .utilities { gap: 0; }

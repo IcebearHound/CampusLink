@@ -6,9 +6,16 @@ async function open(page) {
   await expect(settings(page)).toBeVisible();
 }
 const file = (name,size=24) => ({name,mimeType:"text/plain",buffer:Buffer.alloc(size,65)});
-const widthFits = page=>page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth &&
-  [...document.querySelectorAll("dialog[open],dialog[open] .prefs-content,.header-inner,.utilities")]
-    .every(el=>el.scrollWidth <= el.clientWidth+1 && el.getBoundingClientRect().right <= innerWidth+1));
+const overflow = page=>page.evaluate(()=>{
+  const problems = [];
+  if (document.documentElement.scrollWidth > innerWidth) problems.push("page: "+document.documentElement.scrollWidth);
+  for (const el of document.querySelectorAll("dialog[open],dialog[open] .prefs-content,.header-inner,.utilities")) {
+    const right = el.getBoundingClientRect().right;
+    if (el.scrollWidth > el.clientWidth+1 || right > innerWidth+1)
+      problems.push({element:el.id || el.className,width:el.clientWidth,content:el.scrollWidth,right});
+  }
+  return problems;
+});
 
 test("settings apply across tabs, persist on reload, and request durable storage only on demand", async ({ page, context },info)=>{
   await context.addInitScript(()=>{
@@ -93,9 +100,9 @@ test("compact phones, desktop thresholds and storage-disabled sessions stay usab
   await prefs.locator("#storage-refresh").click();
   await page.screenshot({path:info.outputPath("prefs-small-storage.png")});
   await expect(prefs.getByRole("button",{name:"关闭设置"})).toBeInViewport();
-  for (const width of [320,360,379,390,441,521,720,821,990,991,1121,1380]) {
+  for (const width of [320,360,379,390,441,481,521,561,720,821,901,990,991,1061,1121,1201,1380]) {
     await page.setViewportSize({width,height:620});
-    expect(await widthFits(page),"No clipping at width "+width).toBe(true);
+    expect(await overflow(page),"No clipping at width "+width).toEqual([]);
   }
   await page.keyboard.press("Escape");
   await page.locator("#clip-pause").click();
@@ -103,6 +110,23 @@ test("compact phones, desktop thresholds and storage-disabled sessions stay usab
   await page.reload();
   await expect(page.locator("html")).toHaveAttribute("data-accent","blue");
   await expect(page.locator("#clip-pause")).toHaveText("暂停记录");
+});
+
+test("the toolbar accommodates a wide wordmark and a pending transfer count",async ({page})=>{
+  await page.goto("./");
+  await page.evaluate(()=>{
+    const brand=document.querySelector(".brand");
+    brand.style.fontFamily='Verdana,"DejaVu Sans",sans-serif';
+    brand.style.letterSpacing="-.015em";
+    const badge=document.querySelector("#activity-badge");
+    badge.textContent="99+";
+    badge.hidden=false;
+  });
+  for (const width of [320,379,411,441,481,521,561,821,901,1061,1121,1201]) {
+    await page.setViewportSize({width,height:700});
+    expect(await overflow(page),"Wide toolbar at "+width).toEqual([]);
+    await expect(page.locator("#settings-open")).toBeInViewport({ratio:1});
+  }
 });
 
 test("finder reaches nested files, paste stages locally, keyboard selection stays scoped",async ({page},info)=>{
