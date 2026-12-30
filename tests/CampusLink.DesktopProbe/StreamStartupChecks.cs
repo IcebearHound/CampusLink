@@ -66,8 +66,9 @@ internal static class StreamStartupChecks
             var otherSize=new StreamStartupProbe(new(1920,1080));
             const string capture=prefix+"Desktop resolution [2560x1600], Desktop format [DXGI]";
             var clock=new Program.DesktopTestClock();
-            var slow=new StreamStartupProbe(size,clock);
+            var slow=new StreamStartupProbe(size,clock,preferredEncoder:"amdvce");
             slow.Observe(prefix+"Probing for supported encoders...");
+            slow.Observe(prefix+"Trying encoder [amdvce]");
             clock.Advance(1);
             slow.Observe(capture);
             Check(!slow.Result.IsCompleted,"slow SDR capture must not race the saved-host serverinfo timeout");
@@ -78,6 +79,25 @@ internal static class StreamStartupChecks
                 !multi.Result.IsCompleted && !otherSize.Result.IsCompleted,"single-screen readiness and topology fallback");
             multi.Observe(prefix+"Desktop resolution [1920x1080]");
             const string done=prefix+"[startup] encoder probe 4778 ms (at +6030 ms)";
+            var fallback=new StreamStartupProbe(size,clock);
+            fallback.Observe(prefix+"Probing for supported encoders...");
+            fallback.Observe(prefix+"Trying encoder [nvenc]");
+            clock.Advance(1);
+            fallback.Observe(capture);
+            fallback.Observe(prefix+"Encoder [nvenc] is not supported on this GPU");
+            fallback.Observe(prefix+"Trying encoder [quicksync]");
+            fallback.Observe(capture);
+            Check(!fallback.Result.IsCompleted,"two rejected GPU candidates are not the SDR and HDR passes of a working encoder");
+            fallback.Observe(prefix+"Encoder [quicksync] is not supported on this GPU");
+            fallback.Observe(prefix+"Trying encoder [software]");
+            fallback.Observe(capture);
+            Check(!fallback.Result.IsCompleted,"a new fallback capture alone must not launch the viewer");
+            var ready=fallback.WaitForSizeAsync(token,token);
+            await Task.Delay(4200,token);
+            Check(!ready.IsCompleted,"the optional display deadline must not bypass an ongoing encoder test");
+            fallback.Observe(done);
+            Check(await ready==size,"a completed fallback encoder should release the viewer");
+            Console.WriteLine("PASS rejected GPU captures do not launch Moonlight during encoder fallback");
             multi.Observe(done);
             otherSize.Observe(done);
             Check(await multi.Result is null && await otherSize.Result==size,"ambiguous vs. consistent probe results");
@@ -86,6 +106,15 @@ internal static class StreamStartupChecks
             var waiting=late.WaitForSizeAsync(deadline.Token,token);
             deadline.Cancel();
             Check(await waiting is null,"a late display size must not fail a ready host");
+            var stalled=new StreamStartupProbe(size,clock,preferredEncoder:"amdvce");
+            stalled.Observe(prefix+"Trying encoder [software]");
+            stalled.Observe(capture);
+            try
+            {
+                await stalled.WaitForSizeAsync(deadline.Token,token);
+                throw new IOException("An unfinished fallback encoder outlived the startup deadline.");
+            }
+            catch (OperationCanceledException) when (deadline.IsCancellationRequested) { }
             var delayed=new StreamStartupProbe(size,clock);
             delayed.Observe(prefix+"Probing for supported encoders...");
             clock.Advance(1);
@@ -199,7 +228,18 @@ internal static class StreamStartupChecks
             using var viewer=new RemoteDesktop(new(),_=>{});
             using var host=new RemoteDesktop(new(),_=>{});
             var peer=viewer.Track(left.Desktop,"Host")!;
-            host.Track(right.Desktop,"Viewer");
+            // A busy host may not attach its reader until the expired first
+            // probe and the still-current retry are both waiting in the inbox.
+            bool attached=false;
+            var burst=await viewer.CheckLinkAsync(peer,token,quality=>
+            {
+                if (attached || quality.TimeoutCount!=1) return;
+                attached=true;
+                host.Track(right.Desktop,"Viewer");
+            });
+            Check(attached && burst is { TimeoutCount:1,LatencyMs:not null } && !host.SessionActive,
+                $"an expired probe must not suppress the coalesced live retry: {burst}");
+            Console.WriteLine("PASS delayed reader: retained the real timeout and measured the live retry");
             var timer=Stopwatch.StartNew();
             var sample=await viewer.CheckLinkAsync(peer,token,_=>{});
             Check(sample is { ProbeCount:>=3,LatencyMs:not null } && !viewer.SessionActive && !host.SessionActive,

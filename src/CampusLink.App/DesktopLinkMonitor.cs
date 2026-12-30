@@ -14,6 +14,8 @@ internal sealed class DesktopLinkMonitor(TimeProvider? time=null)
     private static readonly TimeSpan ProbeWindow=TimeSpan.FromSeconds(8);
     private static readonly TimeSpan QueueWindow=TimeSpan.FromSeconds(3);
     private readonly TimeProvider clock=time ?? TimeProvider.System;
+    // The RTC reader records replies while the UI samples and expires probes.
+    private readonly Lock gate=new();
     private readonly Queue<(long At,double? Millis,int? HostQueue)> probes=[];
     private readonly Queue<(long At,int Bytes)> viewerQueue=[];
     private long? pending;
@@ -21,6 +23,7 @@ internal sealed class DesktopLinkMonitor(TimeProvider? time=null)
 
     internal void Tick(int queuedBytes)
     {
+        using var held=gate.EnterScope();
         long now=clock.GetTimestamp();
         if (pending is { } sent && clock.GetElapsedTime(sent,now)>=ProbeDeadline)
         {
@@ -34,6 +37,7 @@ internal sealed class DesktopLinkMonitor(TimeProvider? time=null)
 
     internal int StartProbe(Span<byte> body,bool requestQueue)
     {
+        using var held=gate.EnterScope();
         if (pending.HasValue) return 0;
         long stamp=clock.GetTimestamp();
         pending=stamp;
@@ -43,10 +47,11 @@ internal sealed class DesktopLinkMonitor(TimeProvider? time=null)
         return sizeof(long)+1;
     }
 
-    internal void CancelProbe() => pending=null;
+    internal void CancelProbe() { lock (gate) pending=null; }
 
     internal bool ReceiveReply(ReadOnlySpan<byte> body)
     {
+        using var held=gate.EnterScope();
         if (body.Length is not (sizeof(long) or sizeof(long)+sizeof(int)) || pending is not { } sent ||
             BinaryPrimitives.ReadInt64LittleEndian(body)!=sent) return false;
         long now=clock.GetTimestamp();
@@ -75,6 +80,7 @@ internal sealed class DesktopLinkMonitor(TimeProvider? time=null)
 
     internal DesktopLinkQuality Snapshot()
     {
+        using var held=gate.EnterScope();
         long now=clock.GetTimestamp();
         List<double> values=[];
         double? previous=null;

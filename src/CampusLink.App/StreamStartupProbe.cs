@@ -51,14 +51,15 @@ internal sealed partial record StreamEncoderHint(string Backend,bool SkipAv1)
     private static partial Regex ProbeLines();
 }
 
-/// <summary>A single display needs only one matching capture measurement. With other topologies,
-/// keep the whole-probe check so conflicting measurements don't select the wrong aspect ratio.</summary>
-internal sealed class StreamStartupProbe(StreamSourceSize? onlyScreen,TimeProvider? time=null)
+/// <summary>Only overlap Moonlight startup with a proven encoder on a single matching display.</summary>
+internal sealed class StreamStartupProbe(StreamSourceSize? onlyScreen,TimeProvider? time=null,string? preferredEncoder=null)
 {
     private readonly TimeProvider clock=time ?? TimeProvider.System;
     private readonly TaskCompletionSource<StreamSourceSize?> capture=new(TaskCreationOptions.RunContinuationsAsynchronously);
     private StreamSourceSize? measured;
     private long? probeStarted;
+    private volatile bool testingEncoder;
+    private bool waitForCompletion;
     private bool ambiguous;
     private volatile bool singleMatch;
     private volatile bool disconnected;
@@ -83,6 +84,14 @@ internal sealed class StreamStartupProbe(StreamSourceSize? onlyScreen,TimeProvid
             capture.TrySetResult(ambiguous ? null : measured);
         else if (line.EndsWith("]: Info: Probing for supported encoders...",StringComparison.Ordinal))
             probeStarted=clock.GetTimestamp();
+        else if (line.Contains("]: Info: Trying encoder [",StringComparison.Ordinal))
+        {
+            // Even a rejected encoder can log a perfectly matching desktop
+            // size. Two different candidates are not an SDR/HDR pair.
+            testingEncoder=true;
+            waitForCompletion|=preferredEncoder is null ||
+                !line.EndsWith($"Trying encoder [{preferredEncoder}]",StringComparison.Ordinal);
+        }
         else if (StreamSourceSize.FromProbeLine(line) is { } size)
         {
             // V+ gives a saved host 2 s for serverinfo, then sleeps 3 s before retrying.
@@ -93,17 +102,20 @@ internal sealed class StreamStartupProbe(StreamSourceSize? onlyScreen,TimeProvid
             ambiguous|=measured.HasValue && size!=measured.Value;
             measured=size;
             singleMatch=!ambiguous && size==onlyScreen;
-            if (!slowFirstPass && singleMatch) capture.TrySetResult(size);
+            if (!waitForCompletion && !slowFirstPass && singleMatch) capture.TrySetResult(size);
         }
     }
 
-    // Both listeners are already ready. A late measurement is optional, but
-    // ending the session must still abort the launch.
+    // A missing display measurement is optional. A known in-progress
+    // encoder test is not: the HTTP listeners open before it can serve video.
     internal async Task<StreamSourceSize?> WaitForSizeAsync(CancellationToken startup,CancellationToken session)
     {
         try { return await Result.WaitAsync(TimeSpan.FromSeconds(4),startup); }
-        catch (TimeoutException) { }
-        catch (OperationCanceledException) when (!session.IsCancellationRequested) { }
+        catch (TimeoutException)
+        {
+            if (testingEncoder) return await Result.WaitAsync(startup);
+        }
+        catch (OperationCanceledException) when (!session.IsCancellationRequested && !testingEncoder) { }
         capture.TrySetResult(singleMatch ? onlyScreen : null);
         return await Result;
     }

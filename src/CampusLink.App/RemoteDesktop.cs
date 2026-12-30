@@ -36,7 +36,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         public bool CanRepair => Wire.SupportsRequestReceipt && Repair is not null;
         public bool NeedsFreshChannel;
         public long LastRequest;
-        public long LastLinkCheck,LastLinkProbe;
+        public long NextLinkReply,LastLinkProbe;
     }
 
     internal enum Mode { Screen, Streaming, App }
@@ -116,7 +116,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         public Action? RefreshInputMenu;
         public string? VerifiedKey, AutomaticMailbox;
         public long LastWorkspaceRequest;
-        public DesktopLinkMonitor? Link;
+        public volatile DesktopLinkMonitor? Link;
         public DesktopSessionMetrics? Metrics;
         public bool PeerReportsQueue, PeerSupportsClipboardPause;
         public bool Workspace, Clipboard, FeaturesReceived;
@@ -496,7 +496,7 @@ internal sealed partial class RemoteDesktop : IDisposable
                             Interlocked.Exchange(ref s.LastHeard,clock.GetTimestamp());
                     }
                     else if (kind is DesktopMessage.Probe or DesktopMessage.ProbeReply)
-                        await main.Dispatcher.InvokeAsync(()=>ProbeSignal(s,kind,body),DispatcherPriority.Input);
+                        ProbeSignal(s,kind,body.Span);
                     else if (kind==DesktopMessage.RequestReceived && !s.App && s.Peer.Wire.SupportsLockWait)
                         await main.Dispatcher.InvokeAsync(()=>RequestReceipt(s,body),DispatcherPriority.Input);
                     else if (s.TargetLocked && kind is not (DesktopMessage.End or DesktopMessage.Decline)) continue;
@@ -721,21 +721,26 @@ internal sealed partial class RemoteDesktop : IDisposable
         else if (kind==DesktopMessage.End && body.IsEmpty) End(s,s.App ? "对方已结束远程应用共享。" : "对方已结束远程桌面。",send:false);
     }
 
-    private void ProbeSignal(Session s,DesktopMessage kind,ReadOnlyMemory<byte> body)
+    // Keep control messages ordered, but don't put either half of the timed
+    // exchange behind a dispatcher round trip. Only the HUD belongs on WPF.
+    private void ProbeSignal(Session s,DesktopMessage kind,ReadOnlySpan<byte> body)
     {
         if (!IsCurrent(s)) return;
-        if (kind==DesktopMessage.Probe && (s.Phase==Phase.Hosting || s.Phase==Phase.Viewing && s.Metrics is not null))
+        if (kind==DesktopMessage.Probe && (s.Phase==Phase.Hosting || s.Phase==Phase.Viewing && s.Link is not null))
         {
             Span<byte> reply=stackalloc byte[sizeof(long)+sizeof(int)];
-            int size=DesktopLinkMonitor.WriteReply(body.Span,s.Peer.Wire.BufferedBytes,reply);
+            int size=DesktopLinkMonitor.WriteReply(body,s.Peer.Wire.BufferedBytes,reply);
             if (size==0) return;
             if (s.Streaming) Interlocked.Exchange(ref s.LastHeard,clock.GetTimestamp());
             TrySend(s.Peer,s.Id,DesktopMessage.ProbeReply,reply[..size]);
         }
-        else if (kind==DesktopMessage.ProbeReply && s.Link is { } link && link.ReceiveReply(body.Span))
+        else if (kind==DesktopMessage.ProbeReply && s.Link is { } link && link.ReceiveReply(body))
         {
             if (s.Streaming) Interlocked.Exchange(ref s.LastHeard,clock.GetTimestamp());
-            ShowLink(s,link.Snapshot());
+            _=main.Dispatcher.InvokeAsync(()=>
+            {
+                if (IsCurrent(s)) ShowLink(s,link.Snapshot());
+            },DispatcherPriority.Input);
         }
     }
 

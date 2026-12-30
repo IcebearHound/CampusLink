@@ -80,11 +80,13 @@ internal sealed partial class RemoteDesktop
 
         // A preflight probe can be answered without opening or granting any remote session.
         int queued=peer.Wire.BufferedBytes;
-        if (queued>=384*1024 || (peer.LastLinkCheck!=0 &&
-            Stopwatch.GetElapsedTime(peer.LastLinkCheck)<TimeSpan.FromMilliseconds(175))) return;
+        long now=Stopwatch.GetTimestamp();
+        if (queued>=384*1024 || now<peer.NextLinkReply) return;
         Span<byte> reply=stackalloc byte[sizeof(long)+sizeof(int)];
         if (DesktopLinkMonitor.WriteReply(body,queued,reply) is not (>0 and var length)) return;
-        peer.LastLinkCheck=Stopwatch.GetTimestamp();
+        // An ordered channel can deliver an expired probe and its live retry
+        // together. Allow a burst of two, then refill one reply every 175 ms.
+        peer.NextLinkReply=Math.Max(now,peer.NextLinkReply+Stopwatch.Frequency*175/1000);
         TrySend(peer,id,DesktopMessage.LinkCheckReply,reply[..length]);
     }
 }

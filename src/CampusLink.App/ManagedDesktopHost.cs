@@ -65,7 +65,8 @@ internal sealed class ManagedDesktopHost : IDisposable
                 "mouse=disabled","keyboard=disabled","controller=disabled","encoder=software" })
                 command.ArgumentList.Add(option);
         }
-        if (await StreamEncoderHint.ReadAsync(Path.Combine(folder,"sunshine.log"),executable,token) is { } hint)
+        var hint=await StreamEncoderHint.ReadAsync(Path.Combine(folder,"sunshine.log"),executable,token);
+        if (hint is not null)
         {
             command.ArgumentList.Add("encoder="+hint.Backend); // Foundation validates it and retains fallback.
             // A working HEVC stream doesn't need AV1's two extra encoder startups.
@@ -80,7 +81,7 @@ internal sealed class ManagedDesktopHost : IDisposable
             // Use only this owned process's startup probe, never a size left behind in a log from a prior connection.
             var screens=System.Windows.Forms.Screen.AllScreens;
             var capture=new StreamStartupProbe(screens is [var screen]
-                ? new StreamSourceSize(screen.Bounds.Width,screen.Bounds.Height) : null);
+                ? new StreamSourceSize(screen.Bounds.Width,screen.Bounds.Height) : null,preferredEncoder:hint?.Backend);
             process.Process.OutputDataReceived+=(_,e)=>capture.Observe(e.Data);
             process.Process.BeginOutputReadLine();
             using var startup=CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -128,7 +129,11 @@ internal sealed class ManagedDesktopHost : IDisposable
                             // Keep measuring in parallel; only the actual stream needs the size.
                             if (host.InitialClientCount==0)
                                 host.pairingMeasurement=capture.WaitForSizeAsync(token,token);
-                            else host.SourceSize=await capture.WaitForSizeAsync(startup.Token,token);
+                            else
+                            {
+                                pending="完成显卡编码器检测";
+                                host.SourceSize=await capture.WaitForSizeAsync(startup.Token,token);
+                            }
                             token.ThrowIfCancellationRequested();
                             if (!host.Running) throw new IOException("内置 Sunshine 启动时已退出。");
                             process.EndStartup();

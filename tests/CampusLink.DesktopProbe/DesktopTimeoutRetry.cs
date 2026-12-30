@@ -59,7 +59,7 @@ internal static partial class Program
             DesktopProtocol.Send(wire,DesktopMessage.Accept,first,[0]);
             DesktopProtocol.Send(wire,DesktopMessage.Features,first,[DesktopLinkMonitor.QueueFeature]);
             var firstViewer=remote.Viewer ?? throw new IOException("No viewer for first request.");
-            await VerifyLinkProbe(first,firstViewer,215*1024);
+            await VerifyLinkProbe(first,firstViewer,215*1024,busyUi:true);
 
             // Stretch a partial frame across the silence deadline, with no host heartbeat.
             clock.Advance(4);
@@ -189,7 +189,7 @@ internal static partial class Program
                 return next;
             }
 
-            async Task VerifyLinkProbe(Guid id,DesktopViewer viewer,int? hostQueue)
+            async Task VerifyLinkProbe(Guid id,DesktopViewer viewer,int? hostQueue,bool busyUi=false)
             {
                 await Read(DesktopMessage.Probe,id);
                 byte[] body=incoming.Current[DesktopProtocol.HeaderSize..];
@@ -200,6 +200,20 @@ internal static partial class Program
                 body.AsSpan(0,8).CopyTo(reply);
                 if (hostQueue is { } bytes) BinaryPrimitives.WriteInt32LittleEndian(reply.AsSpan(8),bytes);
                 DesktopProtocol.Send(wire,DesktopMessage.ProbeReply,id,reply);
+                if (busyUi)
+                {
+                    // Hold this test's dispatcher until the ordered reader has
+                    // processed our reply and echoed the following probe.
+                    DesktopProtocol.Send(wire,DesktopMessage.Probe,id,body);
+                    var echo=Task.Run(()=>Read(DesktopMessage.ProbeReply,id),token);
+                    if (!echo.Wait(TimeSpan.FromSeconds(2),token))
+                    {
+                        await echo; // Drain the enumerator with the dispatcher running before disposal.
+                        throw new IOException("The active probe exchange waited for the viewer dispatcher.");
+                    }
+                    clock.Advance(1);
+                    Console.WriteLine("PASS active-session probes in both directions while the dispatcher is blocked.");
+                }
                 string queue=hostQueue is { } queued ? $"对方 {queued/1024} KiB" : "对方 —";
                 var signal=Elements<StackPanel>(viewer).Single(panel=>AutomationProperties.GetName(panel).StartsWith("网络质量：",StringComparison.Ordinal));
                 if (signal.ToolTip is not TextBlock tip) throw new IOException("The viewer has no network details.");

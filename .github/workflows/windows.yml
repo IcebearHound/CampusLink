@@ -38,6 +38,8 @@ jobs:
         run: dotnet run --project tests/CampusLink.DesktopProbe -c Release --no-build -- --codec-policy
       - name: Check that expired remote desktop sessions can be retried
         run: dotnet run --project tests/CampusLink.DesktopProbe -c Release --no-build -- --desktop-timeout-retry
+      - name: Check delayed desktop probes and encoder startup
+        run: dotnet run --project tests/CampusLink.DesktopProbe -c Release --no-build -- --stream-startup
       - name: Check desktop display-off input and full-frame recovery
         run: dotnet run --project tests/CampusLink.DesktopProbe -c Release --no-build -- --desktop-display-resume
       - name: Check the remote HUD network metrics and colors
