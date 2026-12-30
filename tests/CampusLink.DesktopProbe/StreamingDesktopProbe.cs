@@ -307,7 +307,7 @@ internal static class StreamingDesktopProbe
             remote.ResumeTrustedInput();
             DesktopProtocol.Send(wire,DesktopMessage.StreamAdminInput,hosting,[1,2]);
             await DisplayState(1);
-            var lost=await DisconnectWorker(hosting,token);
+            var lost=await DisconnectWorker(hosting,token,(wire,helper=>helperField.SetValue(hostSession,helper)));
             var ended=typeof(RemoteDesktop).GetMethod("InputHelperEnded",BindingFlags.NonPublic|BindingFlags.Instance)!;
             ended.Invoke(remote,[hostSession,lost,AdminInputStatus.Failed]);
             await Read(DesktopMessage.StreamAdminInput,hosting);
@@ -914,7 +914,8 @@ internal static class StreamingDesktopProbe
 
     // Exercise the actual signed pipe on a random, unprivileged test channel.
     // No scheduled task, elevated process, or input injection is involved.
-    private static async Task<StreamInputHelper> DisconnectWorker(Guid session,CancellationToken token)
+    private static async Task<StreamInputHelper> DisconnectWorker(Guid session,CancellationToken token,
+        (DesktopTransport Wire,Action<StreamInputHelper?> Attach)? desktop=null)
     {
         var channel=Guid.NewGuid();
         using var server=StreamInputHelper.CreatePipe(channel);
@@ -938,6 +939,64 @@ internal static class StreamingDesktopProbe
         using var verifier=TrustedInputProtocol.OpenVerifier(key);
         Check(TrustedInputProtocol.Verify(verifier,session,grant,1,received,out var input) && input is null,
             "Stale input reached the replacement worker.");
+        if (desktop is { } host)
+        {
+            // End the real WebRTC -> helper pipe path here, before any OS input.
+            var events=Enumerable.Range(0,12).SelectMany(i=>new DesktopInput[]
+            {
+                new(DesktopInputKind.KeyDown,Detail:65+i),new(DesktopInputKind.KeyUp,Detail:65+i)
+            }).Append(new(DesktopInputKind.ReleaseAll)).ToArray();
+            var packets=events.Select((e,i)=>TrustedInputProtocol.Sign(signer,session,grant,i+2,e)).ToArray();
+            host.Attach(helper);
+            try
+            {
+                var buffer=new byte[packets.Length*TrustedInputProtocol.PacketSize];
+                var timer=Stopwatch.StartNew();
+                var read=ReadBurst();
+                DesktopProtocol.Send(host.Wire,DesktopMessage.StreamAdminInput,Guid.NewGuid(),packets[0]);
+                DesktopProtocol.Send(host.Wire,DesktopMessage.StreamAdminInput,session,
+                    TrustedInputProtocol.Sign(signer,session,Guid.NewGuid(),2,events[0]));
+                foreach (var packet in packets) DesktopProtocol.Send(host.Wire,DesktopMessage.StreamAdminInput,session,packet);
+                Thread.Sleep(500); // Simulate a busy host dispatcher, not a slow network.
+                bool queuedBehindUi=!read.IsCompleted;
+                var elapsed=await read.WaitAsync(TimeSpan.FromSeconds(3),token);
+                Console.WriteLine($"Signed typing: {events.Length} events through WebRTC and pipe in {elapsed.TotalMilliseconds:F1} ms during a 500 ms UI stall.");
+                for (int i=0;i<events.Length;i++)
+                {
+                    var frame=buffer.AsSpan(i*received.Length,received.Length).ToArray();
+                    Check(TrustedInputProtocol.Verify(verifier,session,grant,i+2,frame,out var actual) && actual==events[i],
+                        "A key press, release or signed sequence changed during rapid typing.");
+                }
+                Check(!queuedBehindUi,"The host dispatcher held up remote typing.");
+
+                // Send without waiting between messages. The fast path must
+                // not overtake pause/resume or replay a key sent while paused.
+                int next=events.Length+2;
+                DesktopProtocol.Send(host.Wire,DesktopMessage.ViewerDisplay,session,[RemoteDesktop.PauseVideo]);
+                SendInput(next,events[0]);
+                SendInput(next,events[^1]);
+                SendInput(next+1,null);
+                DesktopProtocol.Send(host.Wire,DesktopMessage.ViewerDisplay,session,[1]);
+                SendInput(next+2,events[0]);
+                SendInput(next+3,events[1]);
+                foreach (var expected in new DesktopInput?[] {events[^1],null,events[0],events[1]})
+                {
+                    await worker.ReadExactlyAsync(received,token);
+                    Check(TrustedInputProtocol.Verify(verifier,session,grant,next++,received,out var actual) && actual==expected,
+                        "Paused typing leaked through, or release, heartbeat or resumed typing was lost.");
+                }
+
+                void SendInput(int sequence,DesktopInput? value)=>DesktopProtocol.Send(host.Wire,
+                    DesktopMessage.StreamAdminInput,session,TrustedInputProtocol.Sign(signer,session,grant,sequence,value));
+
+                async Task<TimeSpan> ReadBurst()
+                {
+                    await worker.ReadExactlyAsync(buffer,token).ConfigureAwait(false);
+                    return timer.Elapsed;
+                }
+            }
+            finally { host.Attach(null); }
+        }
         worker.Close();
         try { await run.WaitAsync(TimeSpan.FromSeconds(2),token); }
         catch (IOException) { } // Windows can report a broken pipe instead of EOF.

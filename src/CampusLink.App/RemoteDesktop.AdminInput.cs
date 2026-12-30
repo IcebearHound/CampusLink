@@ -55,6 +55,8 @@ internal sealed class AdminPromptGate
 
 internal sealed partial class RemoteDesktop
 {
+    private const int OneTimeInputSize=16+9; // grant and encoded DesktopInput
+
     internal static CheckBox? AddAdminTrustOption(Panel panel,CheckBox remember,string root)
     {
         if (root!=Profile.DefaultRoot || !remember.IsEnabled || remember.Visibility!=Visibility.Visible) return null;
@@ -299,6 +301,23 @@ internal sealed partial class RemoteDesktop
         if (s.RestartTrustedInput) { s.RestartTrustedInput=false; StartTrustedInput(s); }
     }
 
+    // Called in receive order. No UI access or OS input here: the existing
+    // helper still checks each grant and verifies every signed sequence.
+    private void ForwardAdminInput(Session s,ReadOnlySpan<byte> body)
+    {
+        if (session!=s || s.Phase!=Phase.Hosting || s.AwaitingPin || !s.AdminInputAvailable ||
+            s.InputHelper is not { Active:true } helper || PeerSilence(s)>SilenceTime) return;
+        if (helper.Automatic)
+        {
+            // During a media pause only signed idle pulses and releases
+            // may reach the verifier. Never replay buffered clicks.
+            if (!s.MediaPaused || body.Length==TrustedInputProtocol.PacketSize &&
+                body[24] is 255 or (byte)DesktopInputKind.ReleaseAll) helper.PostSigned(body);
+        }
+        else if (!s.DesktopPaused && TryAdminInput(body,helper.Grant,out var input) &&
+            (!s.MediaPaused || input.Kind==DesktopInputKind.ReleaseAll)) helper.Post(input);
+    }
+
     // Capability messages cannot open a UAC dialog or add a device. Automatic
     // control requires independent checks by the host and the protected worker.
     private void AdminInputSignal(Session s,ReadOnlySpan<byte> body)
@@ -322,18 +341,7 @@ internal sealed partial class RemoteDesktop
                 s.SignedInputAvailable=true;
                 StartTrustedInput(s);
             }
-            else if (s.AdminInputAvailable && s.InputHelper is { } helper && PeerSilence(s)<=SilenceTime)
-            {
-                if (helper.Automatic)
-                {
-                    // During a media pause only signed idle pulses and releases
-                    // may reach the verifier. Never replay buffered clicks.
-                    if (!s.MediaPaused || body.Length==TrustedInputProtocol.PacketSize &&
-                        body[24] is 255 or (byte)DesktopInputKind.ReleaseAll) helper.PostSigned(body);
-                }
-                else if (!s.DesktopPaused && TryAdminInput(body,helper.Grant,out var input) &&
-                    (!s.MediaPaused || input.Kind==DesktopInputKind.ReleaseAll)) helper.Post(input);
-            }
+            else ForwardAdminInput(s,body);
             return;
         }
         if (s.Phase!=Phase.Viewing) return;
@@ -407,7 +415,7 @@ internal sealed partial class RemoteDesktop
     internal static bool TryAdminInput(ReadOnlySpan<byte> body,Guid grant,out DesktopInput input)
     {
         input=default;
-        return grant!=Guid.Empty && body.Length==25 && new Guid(body[..16])==grant &&
+        return grant!=Guid.Empty && body.Length==OneTimeInputSize && new Guid(body[..16])==grant &&
             DesktopInput.TryRead(body[16..],out input);
     }
 }

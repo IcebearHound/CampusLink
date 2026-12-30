@@ -55,7 +55,7 @@ internal sealed partial class RemoteDesktop : IDisposable
         public ManagedDesktopHost? StreamHost;
         public ManagedDesktopProcess? StreamProcess;
         public Task<string>? PreparedClient;
-        public StreamPreview? PreviewHost;
+        public volatile StreamPreview? PreviewHost;
         public volatile bool PreviewAllowed;
         public int PreviewSequence;
         public StreamRecovery? Recovery;
@@ -63,13 +63,15 @@ internal sealed partial class RemoteDesktop : IDisposable
         public MoonlightViewer? StreamViewer;
         public bool ViewerMinimized=>StreamViewer is { StreamClosed:false, Minimized:true } ||
             Viewer is { WindowState:WindowState.Minimized };
-        public bool SupportsLivePause, MediaPaused;
+        public bool SupportsLivePause;
+        public volatile bool MediaPaused;
         public StreamVideoGate? HostVideoGate;
         public Task<bool>? StreamPairConfirmation;
         public string? StreamVideo;
         public StreamSourceSize? StreamSource;
         public RemoteStreamPreset? StreamPreset;
-        public bool AwaitingPin, LaunchingStream, StreamPeerApproved;
+        public volatile bool AwaitingPin;
+        public bool LaunchingStream, StreamPeerApproved;
         public long LastHeard = started;
         public volatile Phase Phase = phase;
         public bool AppInitiator, AppAutoRead, AppUsesStreamGrant;
@@ -103,16 +105,16 @@ internal sealed partial class RemoteDesktop : IDisposable
         public DesktopVideoFormats VideoRejected;
         public HwndSource? Source;
         public bool Hotkey, Control;
-        public bool DesktopPaused;
+        public volatile bool DesktopPaused;
         public bool StreamInputBlocked;
         public bool? StreamPointerLocked;
-        public bool AdminInputAvailable;
+        public volatile bool AdminInputAvailable;
         public readonly AdminPromptGate AdminPrompt=new();
         public readonly TrustedInputRecovery InputRecovery=new();
         public bool AutoInputStopped, SignedInputAvailable, PreferNormalInput, InputVideoInactive, RestartTrustedInput;
         public System.Security.Cryptography.ECDsa? InputSigner;
         public Action<DesktopInput?>? SignInput;
-        public StreamInputHelper? InputHelper;
+        public volatile StreamInputHelper? InputHelper;
         public Action? RefreshInputMenu;
         public string? VerifiedKey, AutomaticMailbox;
         public long LastWorkspaceRequest;
@@ -509,6 +511,11 @@ internal sealed partial class RemoteDesktop : IDisposable
                             await Display(s,frame).ConfigureAwait(false);
                         }
                     }
+                    // Keep grants, pause/resume, preview handoff and revocation
+                    // ordered on WPF. Data can go straight to the worker queue.
+                    else if (s.Streaming && kind==DesktopMessage.StreamAdminInput && s.Phase==Phase.Hosting &&
+                        s.PreviewHost is null && body.Length is OneTimeInputSize or TrustedInputProtocol.PacketSize)
+                        ForwardAdminInput(s,body.Span);
                     else if (s.Streaming)
                         await main.Dispatcher.InvokeAsync(()=>StreamSignal(s,kind,body),DispatcherPriority.Input);
                     else if (kind==DesktopMessage.Presented && body.Length==4 && s.Phase==Phase.Hosting)

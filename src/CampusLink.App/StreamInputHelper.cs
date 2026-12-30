@@ -69,11 +69,13 @@ internal sealed class StreamInputHelper
     internal bool Automatic { get; private set; }
     internal bool Enrolling { get; private set; }
     internal bool Remembered { get; private set; }
-    private bool interrupted;
+    private volatile bool interrupted;
+    // Publish the complete grant and mode to the RTC reader as one transition.
+    private volatile bool granted;
     internal bool UnexpectedExit=>!Stopped || interrupted;
     internal bool Stopped=>stop.IsCancellationRequested;
     internal readonly TaskCompletionSource Finished=new(TaskCreationOptions.RunContinuationsAsynchronously);
-    internal bool Active=>Grant!=Guid.Empty && !stop.IsCancellationRequested;
+    internal bool Active=>granted && !stop.IsCancellationRequested;
     internal void Stop() => stop.Cancel();
     internal void Interrupt()
     {
@@ -118,6 +120,7 @@ internal sealed class StreamInputHelper
         life.Token.ThrowIfCancellationRequested();
         Grant=new Guid(challenge);
         if (Grant==Guid.Empty) throw new IOException();
+        granted=true;
         ready();
         await ForwardAsync(pipe,life);
     }
@@ -205,6 +208,7 @@ internal sealed class StreamInputHelper
         }
         if (response[0]!=(byte)AdminChoice.Once) return;
         Grant=Guid.NewGuid();
+        granted=true;
         ready();
         using var running=CancellationTokenSource.CreateLinkedTokenSource(life);
         await ForwardAsync(pipe,running);
