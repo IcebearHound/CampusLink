@@ -223,7 +223,7 @@ internal static partial class Program
                 "Dark still uses the crescent artwork.");
             Application.Current.Resources.MergedDictionaries[0] = SettingsResource("Palettes/Dark.xaml");
             await Capture("general-dark");
-            Disclose("帮助");
+            await Disclose("帮助");
             Press(window,"重看使用导览");
             Layout();
             Require(window.GuideVisible && FindButton(window,"直接进入工作台") is null && FindButton(window,"退出导览") is not null,
@@ -243,7 +243,7 @@ internal static partial class Program
             Require(FindButton(window,"进入工作台") is not null && FindButton(window,"应用显示小组件快捷键") is null,
                 "The guide must be completable without opening the shortcut editors.");
             await CaptureGuide("guide-preferences");
-            Disclose("小组件快捷键");
+            await Disclose("小组件快捷键");
             Require(FindButton(window,"应用显示小组件快捷键") is not null,"Keep shortcut editing in the guide.");
             Press(window,"上一步");
             Layout();
@@ -260,12 +260,12 @@ internal static partial class Program
             Flip(pin);
             Require(!new Profile(sandbox.FullName).Settings.WidgetPinned, "The pin switch did not save.");
             await Capture("widget");
-            Disclose("自动弹出");
+            await Disclose("自动弹出");
             Flip(Toggle("接收文件时弹出"));
-            Disclose("自动弹出");
+            await Disclose("自动弹出");
             Require(AutomationProperties.GetHelpText(Section("自动弹出"))=="仅拖动文件时",
                 "The collapsed widget summary must show exactly which triggers are active.");
-            Disclose("全局快捷键");
+            await Disclose("全局快捷键");
             Require(HasButtonIcon("应用切换置顶快捷键"),"Reveal both shortcut editors.");
 
             Select(2);
@@ -279,9 +279,9 @@ internal static partial class Program
             await Capture("storage");
             foreach (var (name, action) in new[]{("文件位置","更改另存为位置"),("传输缓存","一键清理缓存"),("本地数据","清除接收记录")})
             {
-                Disclose(name);
+                await Disclose(name);
                 Require(HasButtonIcon(action),"Missing action inside "+name);
-                Disclose(name);
+                await Disclose(name);
                 Require(FindButton(window,action) is null,"Closing a group must hide its controls.");
             }
             window.Width = 850;
@@ -304,7 +304,7 @@ internal static partial class Program
             Require(!Section("版本回撤").IsExpanded && AutomationProperties.GetHelpText(Section("版本回撤"))=="暂无可回撤版本",
                 "Show rollback availability without exposing recovery controls.");
             await Capture("updates");
-            Disclose("版本回撤");
+            await Disclose("版本回撤");
             Require(HasButtonIcon("回撤上一版本") && !FindButton(window, "回撤上一版本")!.IsEnabled,
                 "Rollback needs a glyph and must be disabled without a backup.");
             Require(HasButtonIcon("本版更新"), "Installed release notes must be accessible without checking GitHub.");
@@ -346,13 +346,17 @@ internal static partial class Program
         }
         void Layout() => window.UpdateLayout();
         Expander Section(string title) => Elements<Expander>(window).Single(e=>e.IsVisible && Equals(e.Header,title));
-        void Disclose(string title)
+        async Task Disclose(string title)
         {
+            // Shortcut registration is read on Loaded. Layout alone doesn't dispatch it
+            // when the probe runs without the optional screenshot captures.
+            await Dispatcher.Yield(DispatcherPriority.Loaded);
             var section=Section(title);
             bool previous=section.IsExpanded;
             var header=(ToggleButton)section.Template.FindName("HeaderSite",section);
-            Require(AutomationProperties.GetName(header)==title && AutomationProperties.GetHelpText(header).Length>0,
-                "Every disclosure needs a keyboard-accessible title and summary.");
+            Require(header.IsLoaded && header.Focusable && header.IsTabStop &&
+                AutomationProperties.GetName(header)==title && AutomationProperties.GetHelpText(header).Length>0,
+                "Missing keyboard access, title or summary: "+title);
             ((IToggleProvider)new ToggleButtonAutomationPeer(header).GetPattern(PatternInterface.Toggle)).Toggle();
             Layout();
             Require(previous!=section.IsExpanded,"The disclosure header did not toggle "+title);
