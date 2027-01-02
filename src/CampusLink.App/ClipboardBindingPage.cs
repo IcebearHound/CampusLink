@@ -251,8 +251,7 @@ public partial class MainWindow
         clipViews.Clear();
         if (!clipRows.IsVisible) return;
         bool any=History.Items.Count!=0;
-        clearClips!.IsEnabled=any;
-        clipFilters.Visibility=any ? Visibility.Visible : Visibility.Collapsed;
+        clearClips!.Visibility=clipFilters.Visibility=any ? Visibility.Visible : Visibility.Collapsed;
         if (!any) { clipSearch.Clear(); clipType.SelectedIndex=0; }
         foreach (var item in History.Items)
         {

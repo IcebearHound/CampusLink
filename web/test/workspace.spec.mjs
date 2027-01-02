@@ -222,6 +222,7 @@ test("Cloud pair, two-way verified transfers, clipboard, folder, mobile layout",
     await clear.click();
     await clearDialog.getByRole("button",{name:"清空记录"}).click();
     await expect(a.locator("#clip-records li")).toHaveCount(0);
+    await expect(clear).toBeHidden();
     await expect(search).toBeHidden();
     await expect(b.locator("#clip-records li")).toHaveCount(2);
     await a.locator("#clip-toggle").click();

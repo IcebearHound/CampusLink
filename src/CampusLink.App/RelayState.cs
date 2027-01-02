@@ -49,10 +49,10 @@ public sealed class RelayState(Profile profile) : INotifyPropertyChanged
         Change(nameof(Machine));
     }
     public string ReceiveDirectory => Options.ReceiveDirectory;
-    public bool TrayOnClose { get => Options.TrayOnClose; set { Options.TrayOnClose = value; Save(); } }
+    public bool TrayOnClose { get => Options.TrayOnClose; set { Options.TrayOnClose = value; Save(); Change(nameof(TrayOnClose)); } }
     public bool WidgetPinned { get => Options.WidgetPinned; set { Options.WidgetPinned = value; Save(); Change(nameof(WidgetPinned)); } }
     public bool WidgetOnDrag { get => Options.WidgetOnDrag; set { Options.WidgetOnDrag = value; Save(); Change(nameof(WidgetOnDrag)); } }
-    public bool WidgetOnReceive { get => Options.WidgetOnReceive; set { Options.WidgetOnReceive = value; Save(); } }
+    public bool WidgetOnReceive { get => Options.WidgetOnReceive; set { Options.WidgetOnReceive = value; Save(); Change(nameof(WidgetOnReceive)); } }
     public WidgetCorner WidgetPosition
     {
         get => Enum.IsDefined(Options.WidgetPosition) ? Options.WidgetPosition : WidgetCorner.BottomRight;

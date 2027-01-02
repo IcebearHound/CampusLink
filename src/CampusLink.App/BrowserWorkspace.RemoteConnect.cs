@@ -73,9 +73,8 @@ internal sealed partial class BrowserWorkspace
         var appAction=AddOption("远程应用","window",appDetail);
         appAction.Margin=new(5,0,0,0);
 
-        var advancedBody=new StackPanel { Margin=new(0,5,0,0) };
-        var advanced=new Expander { Header="高级选项",Content=advancedBody,Margin=new(0,12,0,0) };
-        body.Children.Add(advanced);
+        var advancedBody=new StackPanel { Margin=new(14,6,14,10) };
+        MainWindow.Disclosure(body,advancedBody,"高级选项","settings","串流画质、备用远程桌面与重新检测").Margin=new(0,12,0,0);
         Caption(advancedBody,"串流画质");
         var presets=new ComboBox
         {

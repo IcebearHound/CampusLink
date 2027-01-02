@@ -8,6 +8,7 @@ using System.Windows.Automation;
 using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Documents;
 using System.Windows.Threading;
@@ -128,6 +129,7 @@ internal static partial class Program
             Resize(850,650);
             await VerifyFileSearch(window,output);
             Navigate("Clipboard");
+            Require(FindButton(window,"清空记录") is null,"An empty history should not offer to clear records.");
             await Capture("clipboard");
             var paths = new[] { Path.Combine(sandbox.FullName,"报告.txt"), Path.Combine(sandbox.FullName,"图像.png") };
             foreach (string path in paths) File.WriteAllBytes(path,[]);
@@ -209,6 +211,8 @@ internal static partial class Program
                 "All five categories must be visible in order.");
             Require(tabs.Items.Cast<TabItem>().All(t => t.IsVisible && t.ActualWidth > 105 && Glyph.GetIcon(t).Length > 0),
                 "Categories must fit at minimum width and each needs a glyph.");
+            Require(!Section("启动与托盘").IsExpanded && !Section("帮助").IsExpanded && FindButton(window,"重看使用导览") is null,
+                "Keep general settings focused on appearance until startup or help is requested.");
             await Capture("general-light");
 
             var appearance = Elements<AppearancePicker>(tabs).Single();
@@ -219,6 +223,7 @@ internal static partial class Program
                 "Dark still uses the crescent artwork.");
             Application.Current.Resources.MergedDictionaries[0] = SettingsResource("Palettes/Dark.xaml");
             await Capture("general-dark");
+            Disclose("帮助");
             Press(window,"重看使用导览");
             Layout();
             Require(window.GuideVisible && FindButton(window,"直接进入工作台") is null && FindButton(window,"退出导览") is not null,
@@ -235,9 +240,11 @@ internal static partial class Program
             Require(new[] { "创建在线邀请","加入配对","附近配对","离线配对" }.All(HasButtonIcon),"All pairing paths must remain available without waiting for diagnostics.");
             await CaptureGuide("guide-pair");
             Jump("启动与小组件");
-            Require(FindButton(window,"进入工作台") is not null && FindButton(window,"应用显示小组件快捷键") is not null,
-                "Guide step navigation must open the complete preferences without progressing through the demo.");
+            Require(FindButton(window,"进入工作台") is not null && FindButton(window,"应用显示小组件快捷键") is null,
+                "The guide must be completable without opening the shortcut editors.");
             await CaptureGuide("guide-preferences");
+            Disclose("小组件快捷键");
+            Require(FindButton(window,"应用显示小组件快捷键") is not null,"Keep shortcut editing in the guide.");
             Press(window,"上一步");
             Layout();
             Require(HasButtonIcon("播放拖拽演示") && HasButtonIcon("重置练习"),"Back should restore the drag practice.");
@@ -253,13 +260,30 @@ internal static partial class Program
             Flip(pin);
             Require(!new Profile(sandbox.FullName).Settings.WidgetPinned, "The pin switch did not save.");
             await Capture("widget");
+            Disclose("自动弹出");
+            Flip(Toggle("接收文件时弹出"));
+            Disclose("自动弹出");
+            Require(AutomationProperties.GetHelpText(Section("自动弹出"))=="仅拖动文件时",
+                "The collapsed widget summary must show exactly which triggers are active.");
+            Disclose("全局快捷键");
+            Require(HasButtonIcon("应用切换置顶快捷键"),"Reveal both shortcut editors.");
 
             Select(2);
-            Require(HasButtonIcon("更改另存为位置") && HasButtonIcon("一键清理缓存") && HasButtonIcon("清除接收记录"),
-                "Save As, cache cleanup and history actions need separate glyphs.");
+            Require(Toggle("发送前确认接收设备").IsVisible && Toggle("连接时自动共享写入的文件").IsVisible &&
+                FindButton(window,"一键清理缓存") is null && FindButton(window,"清除接收记录") is null,
+                "Keep sharing choices visible and clean-up actions folded.");
+            Resize(750,530);
+            await Capture("storage-snap");
             window.Width = 1070;
             window.Height = 735;
             await Capture("storage");
+            foreach (var (name, action) in new[]{("文件位置","更改另存为位置"),("传输缓存","一键清理缓存"),("本地数据","清除接收记录")})
+            {
+                Disclose(name);
+                Require(HasButtonIcon(action),"Missing action inside "+name);
+                Disclose(name);
+                Require(FindButton(window,action) is null,"Closing a group must hide its controls.");
+            }
             window.Width = 850;
             window.Height = 650;
 
@@ -277,9 +301,12 @@ internal static partial class Program
             Flip(prompts);
             var saved = new Profile(sandbox.FullName).Settings;
             Require(saved.AutoCheckUpdates && !saved.UpdatePrompts, "Both update switches must persist.");
+            Require(!Section("版本回撤").IsExpanded && AutomationProperties.GetHelpText(Section("版本回撤"))=="暂无可回撤版本",
+                "Show rollback availability without exposing recovery controls.");
+            await Capture("updates");
+            Disclose("版本回撤");
             Require(HasButtonIcon("回撤上一版本") && !FindButton(window, "回撤上一版本")!.IsEnabled,
                 "Rollback needs a glyph and must be disabled without a backup.");
-            await Capture("updates");
             Require(HasButtonIcon("本版更新"), "Installed release notes must be accessible without checking GitHub.");
             var openNotes = window.Dispatcher.InvokeAsync(() => Press(window, "本版更新"));
             using var notesLimit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
@@ -318,6 +345,18 @@ internal static partial class Program
             Layout();
         }
         void Layout() => window.UpdateLayout();
+        Expander Section(string title) => Elements<Expander>(window).Single(e=>e.IsVisible && Equals(e.Header,title));
+        void Disclose(string title)
+        {
+            var section=Section(title);
+            bool previous=section.IsExpanded;
+            var header=(ToggleButton)section.Template.FindName("HeaderSite",section);
+            Require(AutomationProperties.GetName(header)==title && AutomationProperties.GetHelpText(header).Length>0,
+                "Every disclosure needs a keyboard-accessible title and summary.");
+            ((IToggleProvider)new ToggleButtonAutomationPeer(header).GetPattern(PatternInterface.Toggle)).Toggle();
+            Layout();
+            Require(previous!=section.IsExpanded,"The disclosure header did not toggle "+title);
+        }
         void Resize(double width,double height)
         {
             window.Width=width;

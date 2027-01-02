@@ -100,12 +100,8 @@ internal sealed class RemoteAccessSettings
 
     private void AddAdvanced(Panel root,Window window)
     {
-        var manual=new StackPanel {Margin=new(0,8,0,0)};
-        var expander=new Expander {Header=new TextBlock {Text="高级",FontWeight=FontWeights.SemiBold},Content=manual};
-        expander.SetResourceReference(Control.ForegroundProperty,"Ink");
-        var outline=new Border {BorderThickness=new(0,1,0,0),Padding=new(0,11,0,0),Margin=new(0,16,0,0),Child=expander};
-        outline.SetResourceReference(Border.BorderBrushProperty,"Line");
-        root.Children.Add(outline);
+        var manual=new StackPanel {Margin=new(14,12,14,8)};
+        MainWindow.Disclosure(root,manual,"高级","settings","手动串流、Windows 登录与唤醒").Margin=new(0,16,0,0);
         manual.Children.Add(MainWindow.CardHeading("手动串流","monitor"));
         Note(manual,"连接自备 Sunshine，或单独启动本机串流主机。");
         var streamActions=new WrapPanel {Margin=new(0,7,0,12)};

@@ -19,12 +19,22 @@ export function setupFinder(workspace, openSettings) {
       ["共享工作区","添加或管理文件","folder",()=>jump("workspace-title")],
       ["传输记录","查看进度、暂停和继续","history",()=>jump("activity-title")],
       ["绑定剪贴板","管理同步与本页记录","clipboard",()=>jump("clipboard-tool")],
-      ["设置","外观主题、强调色、接收确认、隐私和存储","settings",openSettings],
+      ["设置","管理此浏览器中的偏好","settings",openSettings],
       ["下载与安装","网页应用与 Windows 客户端","download",()=>jump("desktop-app")]
     ];
     if (!$("create").disabled) items.unshift(["创建配对","分享二维码、配对码或链接","qr",()=>$("create").click()]);
     return items.map(([title,hint,glyph,run])=>({title,hint,glyph,run}));
   }
+  // Keep the empty finder short. Match preference labels, never user content.
+  const preferences = [
+    ["外观主题","跟随系统、浅色、深色","sun",'[name="theme-choice"]:checked'],
+    ["强调色","海蓝、青松、紫藤、石墨","palette",'[name="accent-choice"]:checked'],
+    ["紧凑布局","工作区间距","workspace","#compact"],
+    ["发送前确认接收设备","接收确认","send","#confirm-recipient"],
+    ["保留剪贴板记录","剪贴板隐私 · 暂停记录","history","#keep-clipboard"],
+    ["隐藏剪贴板预览","剪贴板隐私 · 文字与图片","eye-off","#hide-previews"],
+    ["本机存储","工作区用量、站点配额与持久存储","drive","#storage-title"]
+  ].map(([title,hint,glyph,selector])=>({title,hint:"设置 / "+hint,glyph,run:()=>openSettings(selector),preference:true}));
   function change(index) {
     results.children[selected]?.setAttribute("aria-selected","false");
     selected = index;
@@ -68,6 +78,7 @@ export function setupFinder(workspace, openSettings) {
     const words = input.value.trim().toLowerCase().replaceAll("\\","/").split(/\s+/).filter(Boolean);
     matches = [];
     for (const entry of entries) {
+      if (!words.length && entry.preference) continue;
       const title = entry.title.toLowerCase(), hint = entry.hint.toLowerCase();
       const path = entry.file?.path.toLowerCase();
       let score = 0;
@@ -89,7 +100,7 @@ export function setupFinder(workspace, openSettings) {
   }
   function open(filesOnly) {
     if (document.querySelector("dialog[open]")) return;
-    entries = filesOnly ? [] : actions();
+    entries = filesOnly ? [] : [...actions(),...preferences];
     for (const file of workspace.readableFiles()) {
       const parts = file.path.split("/"), title = parts.pop();
       entries.push({file,title,hint:(parts.join(" / ") || "根目录")+" · "+bytes(file.blob.size)});

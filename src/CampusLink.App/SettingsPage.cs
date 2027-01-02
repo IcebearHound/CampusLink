@@ -88,21 +88,25 @@ public partial class MainWindow
         colors.Copy.Children.Add(options);
         SettingsToggle(theme, "workspace", "紧凑侧栏", "只显示导航图标，为文件留出更多空间。窗口较窄时自动收起。", nameof(state.CompactNavigation));
 
-        var desktop = SettingsSection(page, "启动与托盘");
+        var (desktop, startup) = SettingsDetails(page, "启动与托盘", "enter");
         var landing = SettingsRow(desktop, "workspace", "启动时打开", "每次启动应用时显示的页面。从托盘返回时保留当前页。");
-        var start = new ComboBox { Width = 146, SelectedValuePath = "Key", DisplayMemberPath = "Value",
-            ItemsSource = new Dictionary<string,string>
-            {
-                ["Workspace"]="工作台", ["Activity"]="传输活动", ["Connect"]="设备", ["Clipboard"]="剪贴板",
-                ["Inbox"]="最近接收", ["Usage"]="统计"
-            } };
+        var pages = new Dictionary<string,string>
+        {
+            ["Workspace"]="工作台", ["Activity"]="传输活动", ["Connect"]="设备", ["Clipboard"]="剪贴板",
+            ["Inbox"]="最近接收", ["Usage"]="统计"
+        };
+        var start = new ComboBox { Width = 146, SelectedValuePath = "Key", DisplayMemberPath = "Value", ItemsSource = pages };
         AutomationProperties.SetName(start, "启动时打开");
         Bind(start, Selector.SelectedValueProperty, nameof(state.StartPage), true);
         landing.Controls.Children.Add(start);
         SettingsToggle(desktop, "enter", "登录 Windows 时启动", "登录当前账户后，自动运行到系统托盘。", nameof(state.Startup));
         SettingsToggle(desktop, "minimize", "关闭窗口时保留托盘", "关闭主窗口后继续传输，双击托盘图标即可返回。", nameof(state.TrayOnClose));
 
-        var help = SettingsSection(page, "帮助");
+        DescribeSettings(startup, () =>
+            $"{pages[state.StartPage]} · {(state.Startup ? "登录时启动" : "手动启动")} · {(state.TrayOnClose ? "关闭到托盘" : "关闭即退出")}",
+            nameof(state.StartPage), nameof(state.Startup), nameof(state.TrayOnClose));
+
+        var (help, _) = SettingsDetails(page, "帮助", "help", "使用导览、操作与快捷键");
         var guide = SettingsRow(help, "help", "使用导览", "回顾配对、共享工作区和小组件的用法。");
         SettingsAction(guide.Controls, "重看使用导览", "arrow", ShowGuide);
         var search = SettingsRow(help, "keyboard", "操作与快捷键", "按 Ctrl+K 查找页面、设备组和设置。");
@@ -139,33 +143,43 @@ public partial class MainWindow
         position.Copy.Children.Add(corners);
         SettingsToggle(placement, "pin", "小组件保持置顶", "让小组件显示在普通窗口上方。", nameof(state.WidgetPinned));
 
-        var triggers = SettingsSection(page, "自动弹出");
+        var (triggers, popup) = SettingsDetails(page, "自动弹出", "widget");
         SettingsToggle(triggers, "upload", "拖动文件时弹出", "从文件资源管理器或桌面拖动文件时显示，不抢焦点。", nameof(state.WidgetOnDrag));
         SettingsToggle(triggers, "download", "接收文件时弹出", "文件接收完成后显示，不抢焦点。", nameof(state.WidgetOnReceive));
-        AddWidgetShortcutRows(SettingsSection(page, "全局快捷键"), inSettings: true);
+        DescribeSettings(popup, () => (state.WidgetOnDrag, state.WidgetOnReceive) switch
+        {
+            (true, true) => "拖动或接收文件时",
+            (true, false) => "仅拖动文件时",
+            (false, true) => "仅接收文件时",
+            _ => "已关闭"
+        }, nameof(state.WidgetOnDrag), nameof(state.WidgetOnReceive));
+        AddWidgetShortcutRows(page);
     }
 
     private void StorageSettings(SettingsPanel page)
     {
         var workspace = SettingsSection(page, "共享工作区");
-        var files = SettingsRow(workspace, "folder", "共享文件夹", "本机文件的资源管理器入口。各设备组的收件保存在自己的组文件夹。");
+        var files = SettingsRow(workspace, "folder", "共享文件夹", "这里是本机文件。各设备组的收件保存在各自的组文件夹。");
         SettingsPath(files.Copy, SharedFiles.Root);
         SettingsAction(files.Controls, "打开共享文件夹", "external", () => OpenDir(SharedFiles.Root));
-        SettingsToggle(workspace, "monitor", "在「此电脑」中显示共享文件夹", "在 Windows 文件资源管理器中保留工作区入口。",
-            state.Options.ShowWorkspaceInThisPc, value => { state.Options.ShowWorkspaceInThisPc = value; state.Save(); ConfigureWorkspace(); });
         SettingsToggle(workspace, "transfer", "连接时自动共享写入的文件", "当前组为单设备直连时，从资源管理器或其他应用写入本机共享文件夹即可发送。",
             state.Options.ShareFolderWrites, value => { state.Options.ShareFolderWrites = value; state.Save(); RefreshConnectionView(); });
         SettingsToggle(workspace, "send", "发送前确认接收设备", "从工作台、设备页或普通小组件发送时，即使只有一台设备在线也先确认。不影响上方的自动共享。", nameof(state.ConfirmRecipient));
-        var groupFiles = SettingsRow(workspace,"devices","设备组文件位置","每组使用独立文件夹。删除设备组后，已保存的文件仍可在这里找回。");
-        SettingsAction(groupFiles.Controls,"打开设备组文件位置","external",()=>OpenDir(GroupWorkspaceRoot));
-        var removed = SettingsRow(workspace, "history", "已移除文件", "从共享工作区移出的文件可在这里查看。");
-        SettingsAction(removed.Controls, "打开已移除文件", "external", OpenRemovedWorkspaceFolder);
-
-        var privacy = SettingsSection(page, "剪贴板隐私");
+        var (privacy, clipboard) = SettingsDetails(page, "剪贴板隐私", "clipboard");
         SettingsToggle(privacy, "history", "保留剪贴板记录", "关闭后不再保存新记录，不影响双向同步、已有记录或 Windows 自带的剪贴板历史。", nameof(state.KeepClipboardHistory));
         SettingsToggle(privacy, "eye-off", "隐藏剪贴板预览", "列表中隐藏文本、文件名和图片。查看单条记录时再显示。", nameof(state.HideClipboardPreviews));
-        var locations = SettingsSection(page, "另存为");
-        var receive = SettingsRow(locations, "file", "默认位置", "选择「另存为」时，文件选择器从此目录打开。");
+        DescribeSettings(clipboard, () =>
+            (state.KeepClipboardHistory ? "保留记录" : "已暂停记录") + (state.HideClipboardPreviews ? " · 预览已隐藏" : " · 预览可见"),
+            nameof(state.KeepClipboardHistory), nameof(state.HideClipboardPreviews));
+
+        var (locations, _) = SettingsDetails(page, "文件位置", "folder", "此电脑、设备组、已移除文件与另存为");
+        SettingsToggle(locations, "monitor", "在「此电脑」中显示共享文件夹", "在 Windows 文件资源管理器中保留工作区入口。",
+            state.Options.ShowWorkspaceInThisPc, value => { state.Options.ShowWorkspaceInThisPc = value; state.Save(); ConfigureWorkspace(); });
+        var groupFiles = SettingsRow(locations,"devices","设备组文件位置","每组使用独立文件夹。删除设备组后，已保存的文件仍可在这里找回。");
+        SettingsAction(groupFiles.Controls,"打开设备组文件位置","external",()=>OpenDir(GroupWorkspaceRoot));
+        var removed = SettingsRow(locations, "history", "已移除文件", "从共享工作区移出的文件可在这里查看。");
+        SettingsAction(removed.Controls, "打开已移除文件", "external", OpenRemovedWorkspaceFolder);
+        var receive = SettingsRow(locations, "file", "另存为默认位置", "选择「另存为」时，文件选择器从此目录打开。");
         var path = SettingsPath(receive.Copy, state.ReceiveDirectory);
         Bind(path, TextBlock.TextProperty, nameof(state.ReceiveDirectory));
         var directoryActions = SettingsInlineActions(receive.Copy);
@@ -179,11 +193,49 @@ public partial class MainWindow
         SettingsAction(directoryActions, "打开旧接收目录", "external", () => OpenDir(state.ReceiveDirectory));
 
         CacheSettings(page);
-        var local = SettingsSection(page, "本地数据");
+        var (local, _) = SettingsDetails(page, "本地数据", "drive", "配置目录、清除接收记录");
         var profile = SettingsRow(local, "settings", "配置目录", "CampusLink 在此保存本机设置。");
         SettingsAction(profile.Controls, "打开配置目录", "external", () => OpenDir(state.DataDirectory));
         var received = SettingsRow(local, "history", "接收记录", "清除路径、大小和接收时间记录，不删除文件。");
         SettingsAction(received.Controls, "清除接收记录", "trash", ClearInbox, warning: true);
+    }
+
+    internal static Expander Disclosure(Panel parent, FrameworkElement body, string title, string icon, string summary)
+    {
+        var section = new Expander { Header = title, Content = body };
+        section.SetResourceReference(StyleProperty, "Disclosure");
+        Glyph.SetIcon(section, icon);
+        AutomationProperties.SetName(section, title);
+        AutomationProperties.SetHelpText(section, summary);
+        AutomationProperties.SetHeadingLevel(section, AutomationHeadingLevel.Level2);
+        section.Expanded += (_, e) =>
+        {
+            // A header near the bottom should reveal its options, not just turn its arrow.
+            if (e.OriginalSource != section || !section.IsKeyboardFocusWithin) return;
+            section.Dispatcher.InvokeAsync(() =>
+            {
+                if (section.IsExpanded) section.BringIntoView(new Rect(0, 0, section.ActualWidth, Math.Min(260, section.ActualHeight)));
+            }, System.Windows.Threading.DispatcherPriority.Loaded);
+        };
+        parent.Children.Add(section);
+        return section;
+    }
+
+    private static (SettingsBlock Rows, Expander Section) SettingsDetails(SettingsPanel page, string title, string icon, string summary = "")
+    {
+        var rows = new SettingsBlock(page, title);
+        var section = Disclosure(page, rows, title, icon, summary);
+        section.Margin = new(0, 0, 0, 10);
+        return (rows, section);
+    }
+
+    private void DescribeSettings(Expander section, Func<string> describe, params string[] properties)
+    {
+        AutomationProperties.SetHelpText(section, describe());
+        state.PropertyChanged += (_, change) =>
+        {
+            if (properties.Contains(change.PropertyName)) AutomationProperties.SetHelpText(section, describe());
+        };
     }
 
     private static StackPanel SettingsSection(SettingsPanel parent, string title)

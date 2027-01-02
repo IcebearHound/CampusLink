@@ -33,9 +33,14 @@ test("settings apply across tabs, persist on reload, and request durable storage
   await page.locator("#file-sort").selectOption("largest");
   await open(page);
   const prefs = settings(page);
+  await expect(prefs.locator("#keep-clipboard")).toBeHidden();
+  await expect(prefs.locator("#privacy-summary")).toHaveText("保留记录 · 预览可见");
+  await expect(prefs.locator("#storage-files")).toContainText("2 个文件");
+  await expect(prefs.locator("#storage-estimate")).toBeEmpty();
+  await prefs.locator("#privacy-title").press("Space");
   await expect(prefs.getByRole("switch",{name:"保留剪贴板记录"})).toBeChecked();
   await expect(prefs.getByRole("switch",{name:"发送前确认接收设备"})).not.toBeChecked();
-  await expect(prefs.locator("#storage-files")).toContainText("2 个文件");
+  await prefs.locator("#storage-title").press("Enter");
   await expect(prefs.locator("#storage-gauge")).toHaveJSProperty("value",0.25);
   expect(await page.evaluate(()=>navigator.storage.persisted())).toBe(false);
   const second = await context.newPage();
@@ -50,6 +55,8 @@ test("settings apply across tabs, persist on reload, and request durable storage
   await prefs.getByRole("switch",{name:"发送前确认接收设备"}).check();
   await prefs.getByRole("switch",{name:"隐藏剪贴板预览"}).check();
   await prefs.getByRole("switch",{name:"保留剪贴板记录"}).uncheck();
+  await expect(prefs.locator("#privacy-summary")).toHaveText("已暂停记录 · 预览已隐藏");
+  await expect(second.locator("#privacy-summary")).toHaveText("已暂停记录 · 预览已隐藏");
   await expect(second.locator("#clip-privacy")).toHaveText("显示预览");
   await expect(second.locator("#clip-pause")).toHaveText("恢复记录");
   await expect(second.locator("html")).toHaveAttribute("data-compact","");
@@ -72,10 +79,44 @@ test("settings apply across tabs, persist on reload, and request durable storage
   await page.screenshot({path:info.outputPath("compact-workspace.png")});
   await page.locator("#theme").selectOption("light");
   await page.keyboard.press("Control+,");
+  await expect(prefs.locator("#hide-previews")).toBeHidden();
+  await expect(prefs.locator("#privacy-summary")).toHaveText("已暂停记录 · 预览已隐藏");
   await expect(prefs.getByRole("radio",{name:"浅色"})).toBeChecked();
   await prefs.getByRole("radio",{name:"紫藤"}).check();
   await page.screenshot({path:info.outputPath("preferences-light.png"),animations:"disabled"});
   await prefs.getByRole("button",{name:"关闭设置"}).click();
+});
+
+test("quick search reveals a folded preference without activating it",async ({page},info)=>{
+  await page.setViewportSize({width:360,height:580});
+  await page.goto("./");
+  await expect(page.locator("#clip-clear")).toBeHidden();
+  const query=page.locator("#finder-query"), prefs=settings(page);
+  await page.keyboard.press("Control+k");
+  await expect(page.locator("#finder-results")).not.toContainText("隐藏剪贴板预览");
+  await query.fill("剪贴板 隐藏");
+  await query.press("Enter");
+  const hide=prefs.locator("#hide-previews");
+  await expect(hide).toBeFocused();
+  await expect(hide).toBeInViewport({ratio:1});
+  await expect(hide).not.toBeChecked();
+  await expect(prefs.locator("#storage-refresh")).toBeHidden();
+  await hide.press("Space");
+  await prefs.locator("#privacy-title").click();
+  await expect(hide).toBeHidden();
+  await expect(prefs.locator("#privacy-summary")).toContainText("预览已隐藏");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Control+k");
+  await query.fill("存储");
+  await query.press("Enter");
+  await expect(prefs.locator("#storage-title")).toBeFocused();
+  await expect(prefs.locator("#storage-refresh")).toBeVisible();
+  await expect(hide).toBeHidden();
+  await page.keyboard.press("Escape");
+  await open(page);
+  await expect(prefs.locator("#storage-refresh")).toBeHidden();
+  await expect(page.locator("#hide-previews")).toBeChecked();
+  await prefs.screenshot({path:info.outputPath("settings-phone.png"),animations:"disabled"});
 });
 
 test("compact phones, desktop thresholds and storage-disabled sessions stay usable", async ({page},info)=>{
@@ -92,11 +133,12 @@ test("compact phones, desktop thresholds and storage-disabled sessions stay usab
   await open(page);
   const prefs = settings(page);
   await expect(prefs.locator("#prefs-save")).toContainText("仅在当前页面");
-  await expect(prefs.locator("#storage-estimate")).toContainText("未提供");
-  await expect(prefs.locator("#storage-persist")).toBeHidden();
   await prefs.getByRole("radio",{name:"石墨"}).check();
   await expect(page.locator("html")).toHaveAttribute("data-accent","graphite");
   await page.screenshot({path:info.outputPath("prefs-small.png")});
+  await prefs.locator("#storage-title").click();
+  await expect(prefs.locator("#storage-estimate")).toContainText("未提供");
+  await expect(prefs.locator("#storage-persist")).toBeHidden();
   await prefs.locator("#storage-refresh").click();
   await page.screenshot({path:info.outputPath("prefs-small-storage.png")});
   await expect(prefs.getByRole("button",{name:"关闭设置"})).toBeInViewport();

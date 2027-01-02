@@ -113,7 +113,7 @@ export function clipboardPanel(link, peerName, sendLarge, peerCount) {
     list.replaceChildren();
     for (const url of urls) URL.revokeObjectURL(url);
     urls.clear();
-    $("clip-clear").disabled = rows.length === 0;
+    $("clip-clear").hidden = rows.length === 0;
     $("clip-search-field").hidden = !rows.length;
     if (!rows.length) $("clip-search").value = "";
     for (const row of rows) {

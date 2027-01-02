@@ -10,6 +10,7 @@ public partial class MainWindow
     private DispatcherTimer? updatesClock;
     private Button? checkUpdatesButton, rollbackButton;
     private TextBlock? updateStatus, rollbackStatus;
+    private Expander? rollbackSection;
     private CheckBox? promptsSetting;
     private bool checkingUpdates, applyingUpdate, rollbackAvailable;
 
@@ -50,7 +51,8 @@ public partial class MainWindow
             state.Options.UpdatePrompts, value => { state.Options.UpdatePrompts = value; state.Save(); });
         promptsSetting.SetBinding(IsEnabledProperty, new System.Windows.Data.Binding(nameof(CheckBox.IsChecked)) { Source = automatic });
 
-        var recovery = SettingsSection(parent, "版本回撤");
+        var (recovery, section) = SettingsDetails(parent, "版本回撤", "rollback");
+        rollbackSection = section;
         var rollback = SettingsRow(recovery, "rollback", "恢复到上一版本", "回撤后重启，个人设置和接收文件会保留。");
         rollbackButton = SettingsAction(rollback.Controls, "回撤上一版本", "rollback", async () => await RollbackAsync(), warning: true);
         rollbackStatus = SettingsNote(rollback.Copy, "", live: true);
@@ -78,6 +80,7 @@ public partial class MainWindow
         try { previous = Maintenance.Current.AvailableRollback(); }
         catch (Exception ex) when (Maintenance.Expected(ex)) { previous = null; }
         rollbackAvailable = previous is not null;
+        AutomationProperties.SetHelpText(rollbackSection!, previous is null ? "暂无可回撤版本" : $"可回撤到 v{previous}");
         rollbackButton.Content = previous is not null ? $"回撤到 v{previous}" : "回撤上一版本";
         rollbackStatus!.Text = previous is null ? "完成一次原地更新后才有可回撤的版本。" : "";
         rollbackStatus.Visibility = previous is null ? Visibility.Visible : Visibility.Collapsed;

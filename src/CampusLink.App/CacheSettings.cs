@@ -10,7 +10,7 @@ public partial class MainWindow
 
     private void CacheSettings(SettingsPanel outer)
     {
-        var card = SettingsSection(outer, "传输缓存");
+        var (card, section) = SettingsDetails(outer, "传输缓存", "clock");
         foreach (bool clipboard in new[] { false, true })
         {
             var title = clipboard ? "剪贴板缓存区" : "文件缓存区";
@@ -49,11 +49,15 @@ public partial class MainWindow
         };
         AutomationProperties.SetName(retention, "定期清理");
         cleanup.Controls.Children.Add(retention);
+        void Describe() => AutomationProperties.SetHelpText(section,
+            "缓存位置与清理 · " + (retention.SelectedIndex == 0 ? "定期清理已关闭" : retention.SelectedItem));
+        Describe();
         retention.SelectionChanged += async (_, _) =>
         {
             if (retention.SelectedIndex < 0) return;
             state.Options.CacheRetentionDays = days[retention.SelectedIndex];
             state.Save();
+            Describe();
             await CleanCacheAsync(manual:false);
         };
         var manual = SettingsRow(card, "trash", "手动清理", "未另存的临时收件也会删除。重要文件请先另存。");

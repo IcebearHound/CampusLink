@@ -97,11 +97,19 @@ internal static partial class Program
             KeyPress(input,Key.Enter);
         });
         var hidden=Named<CheckBox>(tabs,"隐藏剪贴板预览");
+        var privacy=Named<Expander>(tabs,"剪贴板隐私");
+        Require(privacy.IsExpanded && !Named<Expander>(tabs,"传输缓存").IsExpanded,
+            "Search should open the target group without expanding unrelated ones.");
         var scroll=Named<ScrollViewer>(tabs,"设置内容");
         var position=hidden.TranslatePoint(new Point(),scroll);
         Require(tabs.SelectedIndex==2 && position.Y>=0 && position.Y+hidden.ActualHeight<=scroll.ActualHeight &&
             !state.HideClipboardPreviews,"Search should reveal, not toggle, the requested preference.");
         await Capture(window,"reveal-setting");
+        privacy.IsExpanded=false;
+        state.HideClipboardPreviews=true;
+        Require(AutomationProperties.GetHelpText(privacy).Contains("预览已隐藏") && !hidden.IsVisible,
+            "A collapsed summary should follow privacy changes elsewhere.");
+        state.HideClipboardPreviews=false;
         Flip(Named<CheckBox>(tabs,"发送前确认接收设备"));
         scroll.ScrollToEnd();
         window.UpdateLayout();
@@ -117,9 +125,17 @@ internal static partial class Program
             "Widget positions must use the working area even on a left-hand monitor or a smaller display.");
         await Capture(window,"widget-position");
 
-        tabs.SelectedIndex=0;
-        window.UpdateLayout();
+        await Open("快捷搜索",dialog=>
+        {
+            var input=Named<TextBox>(dialog,"搜索关键词");
+            input.Text="启动时打开";
+            KeyPress(input,Key.Enter);
+        });
+        Require(tabs.SelectedIndex==0 && Named<Expander>(tabs,"启动与托盘").IsExpanded,
+            "Quick search must also open a folded setting.");
         Named<ComboBox>(tabs,"启动时打开").SelectedValue="Inbox";
+        Require(AutomationProperties.GetHelpText(Named<Expander>(tabs,"启动与托盘")).Contains("最近接收"),
+            "The startup summary must show the selected page.");
         Named<RadioButton>(tabs,"青松").IsChecked=true;
         var saved=new Profile(folder).Settings;
         Require(saved.StartPage=="Inbox" && saved.WidgetPosition==WidgetCorner.TopLeft &&

@@ -29,7 +29,7 @@ public partial class MainWindow
             "网络自检与修复" => "断线 连不上 IPv6 Cloudflare DHCPv6 代理 网络检测",
             "检查更新" => "本版更新 升级 版本号 下载",
             "接收记录" => "最近接收 清除接收记录 历史",
-            "默认位置" => "下载目录 收件路径 下载文件夹",
+            "另存为默认位置" => "下载目录 收件路径 下载文件夹",
             "已移除文件" => "找回 回收站 恢复 删除",
             _ => ""
         };
@@ -45,6 +45,7 @@ public partial class MainWindow
     {
         Switch("Settings");
         settingsTabs.SelectedItem = tab;
+        if (row.Parent is SettingsBlock { Parent: Expander section }) section.IsExpanded = true;
         RevealRow(row);
     }
 

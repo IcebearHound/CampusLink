@@ -156,7 +156,7 @@
           <div class="clip-history">
             <div class="clip-history-heading">
               <h3>剪贴板记录</h3>
-              <button id="clip-clear" class="flat" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg>清空记录</button>
+              <button id="clip-clear" class="flat" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg>清空记录</button>
             </div>
             <div class="clip-options">
               <button class="flat" id="clip-privacy" type="button"><svg class="icon" aria-hidden="true"><use href="#i-eye-off"/></svg><span>隐藏预览</span></button>
@@ -344,8 +344,7 @@
       <form method="dialog"><button class="icon-button flat" aria-label="关闭设置"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></form>
     </div>
     <div class="prefs-content">
-      <section aria-labelledby="personalization">
-        <h3 id="personalization"><svg class="icon" aria-hidden="true"><use href="#i-palette"/></svg>外观</h3>
+      <div>
         <fieldset class="choice-set">
           <legend>外观主题</legend>
           <div class="theme-options">
@@ -363,24 +362,31 @@
             <label><input type="radio" name="accent-choice" value="graphite"><span class="swatch graphite"></span>石墨</label>
           </div>
         </fieldset>
-        <label class="switch-row"><span><strong>紧凑布局</strong><small>缩小拖放区域和列表间距，让更多文件同屏显示。</small></span><input type="checkbox" role="switch" id="compact" aria-label="紧凑布局"></label>
-      </section>
-      <section aria-labelledby="privacy-title">
-        <h3 id="privacy-title"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg>传输与隐私</h3>
-        <label class="switch-row"><span><strong>发送前确认接收设备</strong><small>即使只有一台设备在线，也先核对文件和接收方。</small></span><input id="confirm-recipient" type="checkbox" role="switch" aria-label="发送前确认接收设备"></label>
+        <label class="switch-row"><span><strong>紧凑布局</strong><small>缩小拖放区和列表间距。</small></span><input type="checkbox" role="switch" id="compact" aria-label="紧凑布局"></label>
+        <label class="switch-row"><span><strong>发送前确认接收设备</strong><small>只有一台设备在线时也先确认。</small></span><input id="confirm-recipient" type="checkbox" role="switch" aria-label="发送前确认接收设备"></label>
+      </div>
+      <details class="pref-group" id="privacy-options">
+        <summary id="privacy-title">
+          <svg class="icon" aria-hidden="true"><use href="#i-clipboard"/></svg>
+          <strong>剪贴板隐私</strong><small id="privacy-summary"></small>
+          <svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg>
+        </summary>
         <label class="switch-row"><span><strong>保留剪贴板记录</strong><small>本页最多保留 30 条。关闭后停止记录，不影响同步。</small></span><input id="keep-clipboard" type="checkbox" role="switch" aria-label="保留剪贴板记录" checked></label>
         <label class="switch-row"><span><strong>隐藏剪贴板预览</strong><small>隐藏文字和图片，点开单条记录时才会显示。</small></span><input id="hide-previews" type="checkbox" role="switch" aria-label="隐藏剪贴板预览"></label>
-      </section>
-      <section aria-labelledby="storage-title">
-        <h3 id="storage-title"><svg class="icon" aria-hidden="true"><use href="#i-drive"/></svg>本机存储</h3>
+      </details>
+      <details class="pref-group" id="storage-options">
+        <summary id="storage-title">
+          <svg class="icon" aria-hidden="true"><use href="#i-drive"/></svg>
+          <strong>本机存储</strong><small id="storage-files"></small>
+          <svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg>
+        </summary>
         <div class="disk-info">
-          <div><strong>共享工作区</strong><span id="storage-files"></span></div>
           <div><span id="storage-estimate" role="status"></span><button class="flat icon-button" id="storage-refresh" type="button" aria-label="刷新存储信息"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button></div>
           <meter id="storage-gauge" aria-label="站点已用空间占比" min="0" max="1" value="0" hidden></meter>
           <p id="storage-note"></p>
           <button type="button" id="storage-persist" hidden>请求保留站点数据</button>
         </div>
-      </section>
+      </details>
     </div>
   </dialog>
   <dialog class="modal finder" id="finder" aria-labelledby="finder-title">

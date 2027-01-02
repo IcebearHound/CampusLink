@@ -188,10 +188,6 @@ public partial class MainWindow
         Toggle(preferences, "登录 Windows 时启动到托盘", nameof(state.Startup));
         Toggle(preferences, "小组件保持置顶", nameof(state.WidgetPinned));
         Toggle(preferences, "拖动文件时自动弹出小组件", nameof(state.WidgetOnDrag));
-        var divider = new Border { Height = 1, Margin = new(0, 12, 0, 12) };
-        divider.SetResourceReference(Border.BackgroundProperty, "Line");
-        preferences.Children.Add(divider);
-        preferences.Children.Add(CardHeading("小组件快捷键", "grip"));
         AddWidgetShortcutRows(preferences);
         GuideHost.Content = new FirstRunGuide(this, browser, diagnostics, preferences, state.Options.FirstRunGuideCompleted != false);
         DesktopShell.Visibility = Visibility.Collapsed;
