@@ -19,16 +19,36 @@ internal static class TrustedInputSetup
     private static string ProgramPath=>Path.Combine(Folder,Executable);
     internal static bool Enabled=>File.Exists(Devices);
     internal static bool Allows(string key)=>Enabled && File.ReadAllLines(Devices).Contains(key);
+    internal static bool NeedsUpdate
+    {
+        get
+        {
+            try
+            {
+                return Enabled && Version.TryParse(FileVersionInfo.GetVersionInfo(ProgramPath).FileVersion,out var installed)
+                    && installed<new Version(2,1,6,0);
+            }
+            catch (Exception ex) when (Expected(ex)) { return false; }
+        }
+    }
 
-    internal static async Task<bool> SetAsync(bool enable,string? deviceKey=null)
+    internal static Task<bool> SetAsync(bool enable,string? deviceKey=null)
     {
         if (!enable && deviceKey is not null) throw new ArgumentException(nameof(deviceKey));
+        return ConfigureAsync(deviceKey is not null ? "enroll" : enable ? "enable" : "disable",deviceKey);
+    }
+
+    internal static Task<bool> UpdateWorkerAsync()=>ConfigureAsync("refresh",null);
+
+    private static async Task<bool> ConfigureAsync(string operation,string? deviceKey)
+    {
+        bool enable=operation!="disable";
         string app=Path.Combine(AppContext.BaseDirectory,"CampusLink.exe");
         if (!UpdateAccess.SamePath(app,Environment.ProcessPath!)) return false;
         var start=new ProcessStartInfo(app)
         {
             UseShellExecute=true,Verb="runas",WorkingDirectory=Environment.SystemDirectory,
-            ArgumentList={Switch,Sid,deviceKey is not null ? "enroll" : enable ? "enable" : "disable"}
+            ArgumentList={Switch,Sid,operation}
         };
         if (deviceKey is not null) start.ArgumentList.Add(deviceKey);
         using var process=await Task.Run(()=>Process.Start(start)) ?? throw new IOException();
@@ -82,17 +102,51 @@ internal static class TrustedInputSetup
         catch (Exception ex) when (Expected(ex)) { return 1; }
     }
 
+    // Replace only the embedded executable. Never rebuild devices.txt from
+    // ordinary desktop trust or point the scheduled task at a writable copy.
+    internal static int UpdateWorker(string account)
+    {
+        if (DesktopInjector.CanControl || account!=Sid || !DesktopInjector.IsInteractiveDesktop()) return 1;
+        try
+        {
+            UpdateAccess.TrustedTree(Folder);
+            if (!NeedsUpdate) return 1;
+            if (PopupWindow.AdminConfirmation("更新管理员键鼠助手？",
+                "仅更新本账户的键鼠助手，保留已授权的设备和现有权限。","更新助手").ShowDialog()!=true) return 2;
+            if (!DesktopInjector.IsInteractiveDesktop() || DesktopInjector.IsSessionLocked() || !NeedsUpdate) return 1;
+            var stage=ProgramPath+"."+Guid.NewGuid().ToString("N")+".new";
+            try
+            {
+                WriteWorker(stage);
+                UpdateAccess.TrustedTree(Folder);
+                File.Replace(stage,ProgramPath,null);
+            }
+            finally { File.Delete(stage); }
+            return 0;
+        }
+        catch (Exception ex) when (Expected(ex)) { return 1; }
+    }
+
+    private static void WriteWorker(string path)
+    {
+        using var resource=typeof(TrustedInputSetup).Assembly.GetManifestResourceStream(Executable) ?? throw new IOException();
+        var file=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None);
+        try
+        {
+            using (file) resource.CopyTo(file);
+            ProtectOwner(path);
+        }
+        catch { File.Delete(path); throw; }
+    }
+
     private static void Install(IReadOnlyList<StreamGrant> grants)
     {
         if (!Directory.Exists(Folder)) UpdateAccess.CreateProtectedDirectory(Folder,new SecurityIdentifier(Sid));
         UpdateAccess.TrustedTree(Folder);
         if (Directory.EnumerateFileSystemEntries(Folder).Any()) throw new IOException();
-        using var resource=typeof(TrustedInputSetup).Assembly.GetManifestResourceStream(Executable) ?? throw new IOException();
-        var file=new FileStream(ProgramPath,FileMode.CreateNew,FileAccess.Write,FileShare.None);
+        WriteWorker(ProgramPath);
         try
         {
-            using (file) resource.CopyTo(file);
-            ProtectOwner(ProgramPath);
             File.WriteAllLines(Devices,grants.Select(g=>g.Key));
             ProtectOwner(Devices);
             UpdateAccess.TrustedTree(Folder);

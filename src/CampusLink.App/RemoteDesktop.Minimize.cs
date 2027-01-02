@@ -27,6 +27,7 @@ internal sealed partial class RemoteDesktop
         s.MediaPaused=pause;
         if (pause)
         {
+            UpdateHungTask(s,paused:true);
             s.PreviewHost?.Stop();
             if (s.InputHelper is { Active:false } pending) pending.Stop();
         }

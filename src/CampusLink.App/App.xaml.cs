@@ -28,6 +28,7 @@ public partial class App : Application
             Shutdown(e.Args switch
             {
                 [_,var account,"enable" or "disable"] => TrustedInputSetup.Configure(account,e.Args[2]=="enable"),
+                [_,var account,"refresh"] => TrustedInputSetup.UpdateWorker(account),
                 [_,var account,"enroll",var key] => TrustedInputSetup.Configure(account,true,key),
                 _ => 1
             });

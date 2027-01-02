@@ -471,6 +471,21 @@ internal static class StreamingDesktopProbe
             await Barrier();
             Check(Notice("管理员控制已开启") && !Notice("等待被控电脑确认") && !Notice("授权超时"),
                 "The authenticated stream grant did not activate the input surface.");
+            var taskOffer=new HungTaskOffer(new(1,2,3,4,5,6,"测试程序",default),grant,0);
+            DesktopProtocol.Send(wire,DesktopMessage.StreamAdminInput,recovering,taskOffer.Encode());
+            await Barrier();
+            var endButton=Elements<DesktopHud>(desktopViewer).Single().EndHungTask;
+            Check(endButton.IsVisible,"A valid offer did not expose the viewer's end-task action.");
+            var confirmTask=desktopViewer.Dispatcher.InvokeAsync(()=>
+                Application.Current.Windows.OfType<PopupWindow>().Single(w=>w.Title=="结束未响应的任务？").DialogResult=true,
+                DispatcherPriority.ApplicationIdle);
+            endButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await confirmTask.Task;
+            do { await Read(DesktopMessage.StreamAdminInput,recovering); }
+            while (inbox.Current.Length==DesktopProtocol.HeaderSize+25);
+            using (var taskIdentity=grants.OpenSigningKey())
+                Check(taskOffer.Verified(recovering,inbox.Current.AsSpan(DesktopProtocol.HeaderSize),taskIdentity),
+                    "End-task confirmation did not round-trip over the signed desktop identity.");
             DesktopProtocol.Send(wire,DesktopMessage.StreamAdminInput,recovering);
             await Read(DesktopMessage.StreamAdminInput,recovering);
             Check(RemoteDesktop.TryAdminInput(inbox.Current.AsSpan(DesktopProtocol.HeaderSize),grant,out var release) &&
@@ -497,6 +512,20 @@ internal static class StreamingDesktopProbe
                       !TrustedInputProtocol.Verify(verifier,Guid.NewGuid(),automatic,1,pulse,out _) &&
                       !TrustedInputProtocol.Verify(verifier,recovering,automatic,2,pulse,out _),
                       "An automatic grant must bind the device, stream, challenge and packet order.");
+                var watch=ReadIdle();
+                Thread.Sleep(1500); // No WPF dispatch during a signed idle interval.
+                Check(watch.IsCompletedSuccessfully && await watch,"A stalled viewer starved the worker heartbeat.");
+                async Task<bool> ReadIdle()
+                {
+                    while (await inbox.MoveNextAsync().ConfigureAwait(false))
+                    {
+                        if (DesktopProtocol.TryRead(inbox.Current,out var kind,out var id) && id==recovering &&
+                            kind==DesktopMessage.StreamAdminInput)
+                            return TrustedInputProtocol.Verify(verifier,id,automatic,2,inbox.Current[DesktopProtocol.HeaderSize..],
+                                out var value) && value is null;
+                    }
+                    return false;
+                }
                 DesktopProtocol.Send(wire,DesktopMessage.StreamAdminInput,recovering);
                 Status(AdminInputStatus.Restoring);
                 await Barrier();
@@ -504,6 +533,15 @@ internal static class StreamingDesktopProbe
                     sessionType.GetField("InputSigner")!.GetValue(active) is null,
                     "An interrupted helper retained a signing key or claimed active control.");
                 if (preview is not null) SavePreview(desktopViewer,Path.ChangeExtension(preview,"admin-restoring.png"));
+                Status(AdminInputStatus.Interrupted);
+                await Barrier();
+                var menu=Elements<DesktopHud>(desktopViewer).Single();
+                var manualRetry=menu.Menu.Items.OfType<MenuItem>().Single(item=>Equals(item.Header,"恢复管理员控制"));
+                manualRetry.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                await Read(DesktopMessage.StreamAdminInput,recovering);
+                await Read(DesktopMessage.StreamAdminInput,recovering);
+                Check(inbox.Current.AsSpan(DesktopProtocol.HeaderSize) is [1,2] &&
+                    sessionType.GetField("InputSigner")!.GetValue(active) is null,"Manual retry reused the old grant.");
                 var previousGrant=automatic;
                 automatic=Guid.NewGuid();
                 DesktopProtocol.Send(wire,DesktopMessage.StreamAdminInput,recovering,
@@ -717,7 +755,7 @@ internal static class StreamingDesktopProbe
                 !observed.HasExited && Find(observed.Id)==legacyWindow && commands.Count==5 &&
                 !remote.RestoreMinimizedDesktop(tracked) &&
                 sessionType.GetField("InputSigner")!.GetValue(active)==signer &&
-                Elements<TextBlock>(beforePause).Any(t=>t.Text.Contains("管理员控制已开启") && t.Visibility==Visibility.Visible),
+                Elements<DesktopHud>(beforePause).Single().More.ToolTip is string adminHint && adminHint.Contains("管理员控制已开启"),
                 "Restore with a 2.0.4 host must reuse the viewer, process and grant.");
             Console.WriteLine($"PASS 2.0.4 host: same window restored in {resume.ElapsedMilliseconds} ms without video restart");
             Check(PostMessage(legacyWindow,0x0112,0xf020,0),"Minimize restored viewer");
@@ -903,6 +941,45 @@ internal static class StreamingDesktopProbe
         Check(recovery.Attempts==0,"Stable video must replenish the next incident's budget.");
     }
 
+    [DllImport("user32.dll")] private static extern bool IsHungAppWindow(nint w);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] private static extern nint CreateWindowEx(
+        uint exStyle,string className,string title,uint style,int x,int y,int width,int height,nint owner,nint menu,nint instance,nint param);
+    internal static void CloseFixture(nint hwnd)=>PostMessage(hwnd,0x10,0,0);
+    // Opt-in interactive check: only the isolated child may ever be closed.
+    internal static async Task CheckHungTaskAsync(CancellationToken token)
+    {
+        var screen=System.Windows.Forms.Screen.PrimaryScreen!.Bounds;
+        using (var dialog=new System.Windows.Forms.Form { Text="CampusLink · 未响应按钮测试",TopMost=true,
+            StartPosition=System.Windows.Forms.FormStartPosition.Manual,Bounds=new(40,80,420,160) })
+        {
+            dialog.Show();
+            Check(CreateWindowEx(0,"Button","结束任务(&E)",0x50000000,80,40,110,34,dialog.Handle,0,0,0)!=0,
+                "Could not create a native test button.");
+            await Task.Delay(200,token);
+            var area=RemoteAppWindows.EndButton(dialog.Handle,screen);
+            Check(area.Width==110 && area.Height==34 && RemoteAppWindows.CurrentHungTask(screen) is null,
+                $"Unexpected native end button {area} or accepted a dialog without a Windows ghost.");
+            Console.WriteLine("PASS Win32 end-task button hit area, normal window rejected");
+        }
+        using var fixture=StartFixture("--hung-task-child");
+        var child=fixture.Process;
+        while (child.MainWindowHandle==0 && !child.HasExited) { await Task.Delay(50,token); child.Refresh(); }
+        var hwnd=child.MainWindowHandle;
+        while (!child.HasExited)
+        {
+            await Task.Delay(200,token);
+            if (!IsHungAppWindow(hwnd) || RemoteAppWindows.CurrentHungTask(screen) is not { } task || task.Pid!=child.Id) continue;
+            Check(task.Ghost!=task.Window && !(task with { Started=task.Started-1 }).TryEnd(screen) &&
+                !task.TryEnd(System.Drawing.Rectangle.Empty),"A stale target or wrong monitor was accepted.");
+            Check(!child.HasExited && task.TryEnd(screen),"Could not close the unresponsive test app.");
+            await child.WaitForExitAsync(token);
+            Check(child.ExitCode==1 && !task.TryEnd(screen),"The old target could be used twice.");
+            Console.WriteLine("PASS Windows ghost resolved to the isolated app, stale target rejected, task ended");
+            return;
+        }
+        throw new IOException("The test app never became a foreground Windows ghost on the primary monitor.");
+    }
+
     private static ManagedDesktopProcess StartFixture(string argument,bool redirect=false)
     {
         var command=new ProcessStartInfo(Environment.ProcessPath!) {UseShellExecute=false,CreateNoWindow=true,RedirectStandardError=redirect};
@@ -925,10 +1002,15 @@ internal static class StreamingDesktopProbe
         var key=Convert.ToBase64String(signer.ExportSubjectPublicKeyInfo());
         var helper=new StreamInputHelper();
         var grant=Guid.NewGuid();
+        DesktopInput[] burst=desktop is null ? [
+            ..Enumerable.Range(1,190).Select(i=>new DesktopInput(DesktopInputKind.Move,(ushort)i,(ushort)i)),
+            new(DesktopInputKind.MouseDown,2048,4096,1),new(DesktopInputKind.MouseUp,2048,4096,1)] : [];
         var run=helper.ConnectTrustedAsync(key,session,()=>
         {
             helper.PostSigned(TrustedInputProtocol.Sign(signer,session,Guid.NewGuid(),1,new(DesktopInputKind.KeyDown,Detail:65)));
             helper.PostSigned(TrustedInputProtocol.Sign(signer,session,grant,1,null));
+            // All packets arrive before the pipe pump can start.
+            for (int i=0;i<burst.Length;i++) helper.PostSigned(TrustedInputProtocol.Sign(signer,session,grant,i+2,burst[i]));
         },token,_=>Task.FromResult(server));
         var request=new byte[1+TrustedInputProtocol.KeySize+16];
         await worker.ReadExactlyAsync(request,token);
@@ -939,6 +1021,13 @@ internal static class StreamingDesktopProbe
         using var verifier=TrustedInputProtocol.OpenVerifier(key);
         Check(TrustedInputProtocol.Verify(verifier,session,grant,1,received,out var input) && input is null,
             "Stale input reached the replacement worker.");
+        for (int i=0;i<burst.Length;i++)
+        {
+            await worker.ReadExactlyAsync(received,token);
+            Check(helper.Active && TrustedInputProtocol.Verify(verifier,session,grant,i+2,received,out var frame) &&
+                frame==burst[i],"A burst interrupted the signed pipe or dropped a click.");
+        }
+        if (burst.Length!=0) Console.WriteLine($"PASS {burst.Length} signed packets queued before pipe startup, ordered through mouse-up");
         if (desktop is { } host)
         {
             // End the real WebRTC -> helper pipe path here, before any OS input.
@@ -1003,8 +1092,28 @@ internal static class StreamingDesktopProbe
         return helper;
     }
 
+    private sealed class BlockedInput():DesktopInjector(new(0,0,1920,1080))
+    {
+        internal bool Block;
+        internal readonly System.Collections.Generic.List<uint> Sent=[];
+        internal override bool SubmitNative(NativeInput[] inputs)
+        {
+            if (Block) return false;
+            Sent.AddRange(inputs.Select(input=>input.Union.Mouse.Flags));
+            return true;
+        }
+    }
+
     private static async Task CheckAdminInputAsync(string? preview,CancellationToken token)
     {
+        var target=new BlockedInput();
+        Check(target.ApplyAuthorized(new(DesktopInputKind.MouseDown,100,200,1)),"Test press failed.");
+        target.Block=true;
+        Check(target.ApplyAuthorized(new(DesktopInputKind.MouseUp,100,200,1)) &&
+            target.ApplyAuthorized(new(DesktopInputKind.MouseDown,300,400,1)),"A transient native failure ended the grant.");
+        target.Block=false;
+        Check(target.ApplyAuthorized(null) && target.ApplyAuthorized(new(DesktopInputKind.Move,500,600)) &&
+            target.Sent.SequenceEqual(new uint[]{0xc001,2,4,0xc001}),"Missing release or replay of a blocked click.");
         var clock=new Program.DesktopTestClock();
         var recovery=new TrustedInputRecovery();
         var lost=await DisconnectWorker(Guid.NewGuid(),token);
@@ -1068,6 +1177,14 @@ internal static class StreamingDesktopProbe
             var nonce=Guid.NewGuid();
             var click=new DesktopInput(DesktopInputKind.MouseDown,200,500,1);
             var message=TrustedInputProtocol.Sign(signer,id,nonce,1,click);
+            var hung=new RemoteAppWindows.HungTask(1,2,3,4,5,6,"example",new(300,400,80,32));
+            var offer=new HungTaskOffer(hung,nonce,0);
+            var reply=HungTaskOffer.Confirm(id,offer.Encode(),signer);
+            Check(offer.Verified(id,reply,verifier) && !offer.Verified(Guid.NewGuid(),reply,verifier) &&
+                !new HungTaskOffer(hung,nonce,0).Verified(id,reply,verifier) &&
+                !offer.Verified(id,HungTaskOffer.Confirm(id,offer.Encode(),stranger),verifier) &&
+                !(offer with { Target=hung with { Name="changed" } }).Verified(id,reply,verifier) &&
+                !offer.Verified(id,message,verifier),"Task confirmation not bound to the offer, session and device.");
             using var resource=typeof(TrustedInputSetup).Assembly.GetManifestResourceStream(TrustedInputProtocol.Executable)!;
             using var binary=new MemoryStream();
             resource.CopyTo(binary);
@@ -1413,6 +1530,28 @@ internal static class StreamingDesktopProbe
             if (preview is not null) SavePreview(viewer,Path.ChangeExtension(preview,"admin-active.png"));
             var surface=viewer.InputHitTest(new Point(viewer.ActualWidth/2,viewer.ActualHeight/2)) as Border;
             Check(surface is { Focusable:true,IsVisible:true },"The overlay must take clicks away from Moonlight during administrator control.");
+            await Task.Delay(3200,token);
+            viewer.SetDesktopState(paused:false,inputBlocked:false);
+            Check(!admin.IsVisible && surface!.IsVisible && hud.More.ToolTip.ToString()!.Contains("管理员控制已开启"),
+                "Enabling admin input must not leave a persistent overlay or remove the grant with the notice.");
+            int confirmed=0;
+            viewer.SetHungTask("测试程序",new(100,100,120,40),()=>confirmed++);
+            viewer.UpdateLayout();
+            Check(hud.EndHungTask.IsVisible,"The end-task action was hidden with the network metrics.");
+            if (preview is not null) SavePreview(viewer,Path.ChangeExtension(preview,"hung-task.png"));
+            foreach (bool accept in new[]{false,true})
+            {
+                var answer=viewer.Dispatcher.InvokeAsync(()=>
+                {
+                    var dialog=Application.Current.Windows.OfType<PopupWindow>().Single(w=>w.Title=="结束未响应的任务？");
+                    if (preview is not null && accept) SavePreview(dialog,Path.ChangeExtension(preview,"end-confirm.png"));
+                    dialog.DialogResult=accept;
+                },DispatcherPriority.ApplicationIdle);
+                hud.EndHungTask.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                await answer.Task;
+                Check(confirmed==(accept ? 1 : 0) && hud.EndHungTask.IsVisible!=accept,"Unconfirmed task action or duplicate confirmation.");
+            }
+            Console.WriteLine("PASS transient administrator toast, preserved input surface and explicit end-task confirmation");
             if (viewer.Activate() && surface!.Focus())
             {
                 // Routed events stay inside the fixture and never touch the system input queue.

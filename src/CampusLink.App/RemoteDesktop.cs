@@ -113,7 +113,11 @@ internal sealed partial class RemoteDesktop : IDisposable
         public readonly TrustedInputRecovery InputRecovery=new();
         public bool AutoInputStopped, SignedInputAvailable, PreferNormalInput, InputVideoInactive, RestartTrustedInput;
         public System.Security.Cryptography.ECDsa? InputSigner;
-        public Action<DesktopInput?>? SignInput;
+        public volatile Action<DesktopInput?>? SignInput;
+        public readonly object InputSendLock=new();
+        public Guid ViewerGrant;
+        public bool RetryTrustedInput;
+        public HungTaskOffer? HungTask;
         public volatile StreamInputHelper? InputHelper;
         public Action? RefreshInputMenu;
         public string? VerifiedKey, AutomaticMailbox;
@@ -321,6 +325,7 @@ internal sealed partial class RemoteDesktop : IDisposable
     private async Task Watch(Session s)
     {
         var ct=s.Life.Token;
+        if (s.Streaming) _=WatchInputPipe(s,ct);
         try
         {
             using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
@@ -345,7 +350,6 @@ internal sealed partial class RemoteDesktop : IDisposable
                 if (s.Phase is not (Phase.Viewing or Phase.Hosting)) continue;
                 if (s.Parent is null && s.Phase==Phase.Hosting && s.Streaming)
                     UpdateStreamDesktopState(s);
-                if (s.Streaming && s.Phase==Phase.Viewing) s.SignInput?.Invoke(null);
                 int queued=s.Peer.Wire.BufferedBytes;
                 const int pauseAt=384*1024;
                 if (queued<pauseAt && !Send(s,DesktopMessage.Pulse)) return;

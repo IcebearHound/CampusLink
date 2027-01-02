@@ -48,6 +48,19 @@ internal static partial class Program
     private static int Main(string[] args)
     {
         if (args is ["--sdl-pointer"]) return SdlPointerProbe.Run();
+        if (args is ["--hung-task-child"])
+        {
+            using var test=new StreamFixture { Text="CampusLink · 未响应测试（自动退出）",
+                StartPosition=System.Windows.Forms.FormStartPosition.Manual,Bounds=new(40,80,420,150) };
+            test.Shown+=async (_,_)=>{
+                await Task.Delay(1000);
+                var window=test.Handle;
+                _=Task.Run(async ()=>{ await Task.Delay(500); StreamingDesktopProbe.CloseFixture(window); });
+                Thread.Sleep(15000);
+            };
+            System.Windows.Forms.Application.Run(test);
+            return 0;
+        }
         if (args is ["--managed-stream-child"]) { Thread.Sleep(TimeSpan.FromSeconds(30)); return 0; }
         if (args is ["--managed-stream-window" or "--managed-stream-mouse-toggle" or "--managed-stream-loss"])
         {
@@ -123,6 +136,7 @@ internal static partial class Program
                     await StreamStartupChecks.CheckLoopbackAsync(limit.Token);
                 }
                 else if (args.FirstOrDefault()=="--streaming-desktop") await StreamingDesktopProbe.RunAsync(args.ElementAtOrDefault(1),limit.Token);
+                else if (args is ["--hung-task"]) await StreamingDesktopProbe.CheckHungTaskAsync(limit.Token);
                 else if (args.FirstOrDefault()=="--bundled-components") await MoonlightProbe.CheckBundleAsync(args[1],args.ElementAtOrDefault(2),limit.Token);
                 else if (args.FirstOrDefault()=="--desktop-timeout-retry") await DesktopTimeoutRetry(limit.Token);
                 else if (args.FirstOrDefault()=="--desktop-display-resume") await DesktopDisplayResume(limit.Token,args.ElementAtOrDefault(1));

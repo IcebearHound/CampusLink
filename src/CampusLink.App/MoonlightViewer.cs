@@ -14,6 +14,7 @@ internal sealed partial class MoonlightViewer : Window
     private const int StyleIndex=-16, WindowChrome=0x00cf0000;
     private const int MaximizedStyle=0x01000000, PopupStyle=unchecked((int)0x80000000);
     private const int HudKey=0x53, ReleaseMouseKey=0x77; // F8
+    private const string SettingsHint="远程桌面设置 · Ctrl+Alt+Shift+S 切换简略 / 详细 HUD";
     private readonly nint stream;
     private readonly DesktopHud hud=new(streaming:true);
     private readonly DispatcherTimer tracking;
@@ -62,7 +63,7 @@ internal sealed partial class MoonlightViewer : Window
         else if (initialState==WindowState.Maximized) _=ShowWindow(stream,3); // SW_MAXIMIZE
         else if (initialState==WindowState.Minimized) MinimizeStream();
         hud.Text="已连接 · 等待画面…";
-        hud.More.ToolTip="远程桌面设置 · Ctrl+Alt+Shift+S 切换简略 / 详细 HUD";
+        hud.More.ToolTip=SettingsHint;
         UpdateMonitor(default,null);
         if (openTransfer is not null) hud.Action("文件传输","transfer",()=>openTransfer(this));
         if (clipboard)
@@ -376,7 +377,7 @@ internal sealed partial class MoonlightViewer : Window
     {
         if (paused || inputBlocked) ShowMouseHint(false);
         desktopCover.Visibility=paused ? Visibility.Visible : Visibility.Collapsed;
-        if (paused) ReleaseAdminInput();
+        if (paused) { SetHungTask(null); ReleaseAdminInput(); }
         this.inputBlocked=inputBlocked;
         UpdateInputNotices();
     }

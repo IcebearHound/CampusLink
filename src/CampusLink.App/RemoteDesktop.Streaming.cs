@@ -439,11 +439,8 @@ internal sealed partial class RemoteDesktop
         }
         if (s.AwaitingPin) return;
         if (!paused && s.InputRecovery.Due(clock)) StartTrustedInput(s);
-        if (s.InputHelper is { Active:true } helper)
-        {
-            if (PeerSilence(s)>SilenceTime) helper.Interrupt();
-            else helper.Post(paused ? new DesktopInput(DesktopInputKind.ReleaseAll) : null);
-        }
+        if (s.InputHelper is { Active:true } helper && PeerSilence(s)>SilenceTime) helper.Interrupt();
+        UpdateHungTask(s,paused);
         nint elevated=!paused && s.InputHelper?.Active!=true ? DesktopInputTarget.ElevatedForeground(s.SharedArea) : 0;
         if (!paused) CheckAdminPrompt(s,elevated);
         bool blocked=elevated!=0;

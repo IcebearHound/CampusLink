@@ -54,6 +54,12 @@ internal sealed class DesktopHud : Border
         Content="⋯",FontSize=20,FontWeight=FontWeights.SemiBold,Foreground=Brushes.WhiteSmoke,
         Background=Brushes.Transparent,BorderBrush=Brushes.Transparent,Width=32,Height=30,MinHeight=0,Padding=new(0)
     };
+    internal readonly Button EndHungTask=new()
+    {
+        Content="结束任务…",Foreground=Brushes.White,Background=Brush(155,53,43),
+        BorderThickness=new(0),Margin=new(4,2,0,2),Padding=new(8,1,8,1),MinHeight=0,Height=26,
+        VerticalAlignment=VerticalAlignment.Top,Visibility=Visibility.Collapsed
+    };
     internal ContextMenu Menu { get; }=new();
     internal bool Dragging => grip.IsDragging;
     internal string Text
@@ -109,11 +115,12 @@ internal sealed class DesktopHud : Border
         queue=Metric("排队 · 本机 / 对方");
         monitor.Children.Add(detailGrid);
         DockPanel.SetDock(More,Dock.Right);
+        DockPanel.SetDock(EndHungTask,Dock.Right);
         DockPanel.SetDock(grip,Dock.Left);
         grip.VerticalAlignment=VerticalAlignment.Top;
         More.VerticalAlignment=VerticalAlignment.Top;
         DockPanel.SetDock(releaseMouse,Dock.Right);
-        Child=new DockPanel { Children={More,releaseMouse,grip,monitor} };
+        Child=new DockPanel { Children={More,EndHungTask,releaseMouse,grip,monitor} };
         Background=Brush(18,25,38,198);
         BorderBrush=Brush(226,237,255,36);
         BorderThickness=new(1);

@@ -9,7 +9,7 @@ using Drawing=System.Drawing;
 
 namespace CampusLink.App;
 
-internal static class RemoteAppWindows
+internal static partial class RemoteAppWindows
 {
     internal const int Limit=24, CatalogLimit=256, OpenLimit=6, NameLimit=64, TitleLimit=160, IconSize=48, IconBytes=IconSize*IconSize*4;
     internal sealed record Entry(int Id,string App,string Title,

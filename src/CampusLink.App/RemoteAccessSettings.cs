@@ -139,13 +139,36 @@ internal sealed class RemoteAccessSettings
         { loaded=false; status.Text="无法读取常用电脑记录，未覆盖原文件。"; saved.Visibility=Visibility.Collapsed; }
     }
 
-    private void AddInputRemoval()
+    internal void AddInputMaintenance(Panel panel)
     {
         if (profileRoot!=Profile.DefaultRoot || !TrustedInputSetup.Enabled) return;
+        if (TrustedInputSetup.NeedsUpdate)
+        {
+            Note(panel,"有新版键鼠助手，可减少管理员控制中断。更新会保留已授权的设备。");
+            var update=new Button { Content="更新键鼠助手",Margin=new(0,8,0,0),HorizontalAlignment=HorizontalAlignment.Left };
+            Glyph.SetIcon(update,"keyboard");
+            panel.Children.Add(update);
+            update.Click+=async (_,_) =>
+            {
+                if (desktop.SessionActive) { ShowTrustError("请先结束远程会话，再更新键鼠助手。"); return; }
+                trusted.IsEnabled=false;
+                try
+                {
+                    if (await TrustedInputSetup.UpdateWorkerAsync())
+                    {
+                        ShowTrust();
+                        Note(trusted,"键鼠助手已更新。");
+                    }
+                }
+                catch (Exception ex) when (TrustedInputSetup.Expected(ex))
+                { ShowTrustError("未能确认助手更新成功，请结束共享后重试。"); }
+                finally { trusted.IsEnabled=true; }
+            };
+        }
         var remove=RevokeButton("撤销全部管理员授权并移除助手");
         remove.Margin=new(0,8,0,0);
         remove.HorizontalAlignment=HorizontalAlignment.Left;
-        trusted.Children.Add(remove);
+        panel.Children.Add(remove);
         remove.Click+=async (_,_) =>
         {
             trusted.IsEnabled=false;
@@ -172,7 +195,7 @@ internal sealed class RemoteAccessSettings
     {
         trustStatus.Visibility=Visibility.Collapsed;
         trusted.Children.Clear();
-        AddInputRemoval();
+        AddInputMaintenance(trusted);
         try
         {
             var list=desktop.Trusted?.Grants ?? [];

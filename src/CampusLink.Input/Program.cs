@@ -53,7 +53,7 @@ internal static class Program
                     if (host.HasExited || !Verify(verifier,session,grant,sequence,packet,out var input) ||
                         Screen.PrimaryScreen.Bounds!=screen || DesktopInjector.IsSessionLocked()) return 1;
                     if (!DesktopInjector.IsInteractiveDesktop()) { target.Release(); continue; }
-                    if (input.HasValue && !target.ApplyDesktop(input.Value)) return 1;
+                    if (!target.ApplyAuthorized(input)) return 1;
                 }
             }
             finally { target.Release(); }

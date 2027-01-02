@@ -63,7 +63,9 @@ internal sealed class StreamInputHelper
     internal const string Switch="--stream-input-helper";
     private const string Prefix="CampusLink.StreamInput.";
     private const byte Heartbeat=255;
-    private readonly Channel<byte[]> queue=Channel.CreateBounded<byte[]>(64);
+    // A single SCTP delivery can contain more than 64 small signed events.
+    // Keep a bounded burst buffer, never discard an already signed frame.
+    private readonly Channel<byte[]> queue=Channel.CreateBounded<byte[]>(256);
     private readonly CancellationTokenSource stop=new();
     internal Guid Grant { get; private set; }
     internal bool Automatic { get; private set; }
@@ -133,11 +135,16 @@ internal sealed class StreamInputHelper
         {
             var closed=pipe.ReadAsync(new byte[1],life.Token).AsTask();
             var pumping=PumpAsync(pipe,life.Token);
-            var finished=await Task.WhenAny(pumping,closed);
+            var finished=await Task.WhenAny(pumping,closed).ConfigureAwait(false);
+            granted=false;
             life.Cancel();
-            await finished;
+            await finished.ConfigureAwait(false);
         }
-        finally { if (pipe.IsConnected) pipe.Disconnect(); }
+        finally
+        {
+            granted=false;
+            if (pipe.IsConnected) pipe.Disconnect();
+        }
     }
 
     internal static NamedPipeServerStream CreatePipe(Guid channel)=>CreatePipe(Prefix+channel.ToString("N"));
@@ -216,10 +223,19 @@ internal sealed class StreamInputHelper
 
     private async Task PumpAsync(Stream pipe,CancellationToken token)
     {
-        await foreach (var frame in queue.Reader.ReadAllAsync(token).ConfigureAwait(false))
+        // Both workers use exact-length reads on a byte pipe. Batch only
+        // frames already waiting; never wait for a batch or delay a release.
+        byte[] batch=new byte[32*TrustedInputProtocol.PacketSize];
+        while (await queue.Reader.WaitToReadAsync(token).ConfigureAwait(false))
         {
             token.ThrowIfCancellationRequested();
-            await pipe.WriteAsync(frame,token).ConfigureAwait(false);
+            int length=0;
+            while (length<=batch.Length-TrustedInputProtocol.PacketSize && queue.Reader.TryRead(out var frame))
+            {
+                frame.CopyTo(batch,length);
+                length+=frame.Length;
+            }
+            await pipe.WriteAsync(batch.AsMemory(0,length),token).ConfigureAwait(false);
         }
     }
 
@@ -277,9 +293,13 @@ internal sealed class StreamInputHelper
                 await pipe.ReadExactlyAsync(frame,deadline.Token);
                 if (host.HasExited || Forms.Screen.PrimaryScreen?.Bounds!=screen.Bounds || DesktopInputTarget.IsSessionLocked()) break;
                 if (!DesktopInputTarget.IsInteractiveDesktop()) { target.Release(); continue; }
-                if (frame[0]==Heartbeat) continue;
-                if (!DesktopInput.TryRead(frame,out var input)) break;
-                if (!target.ApplyDesktop(input)) break;
+                DesktopInput? input=null;
+                if (frame[0]!=Heartbeat)
+                {
+                    if (!DesktopInput.TryRead(frame,out var decoded)) break;
+                    input=decoded;
+                }
+                if (!target.ApplyAuthorized(input)) break;
             }
         }
         finally { target.Release(); }

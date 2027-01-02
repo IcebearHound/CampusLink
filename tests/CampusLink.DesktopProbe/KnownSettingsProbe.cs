@@ -70,7 +70,7 @@ internal static class KnownSettingsProbe
                 throw new IOException("Default settings must show automatic discovery without manual fields or connection actions.");
             await Capture(capture);
             if (Find<CheckBox>(dialog).Any(box=>AutomationProperties.GetName(box).Contains("控制管理员应用")) ||
-                Find<Button>(dialog).Any(button=>button.Content is "撤销全部管理员授权并移除助手"))
+                Find<Button>(dialog).Any(button=>button.Content is "撤销全部管理员授权并移除助手" or "更新键鼠助手"))
                 throw new IOException("A secondary profile exposed Windows input policy controls.");
             var shortcuts=Find<CheckBox>(dialog).Single(box=>AutomationProperties.GetName(box)=="转发系统快捷键");
             if (!shortcuts.IsVisible || shortcuts.IsChecked!=true)
@@ -111,6 +111,22 @@ internal static class KnownSettingsProbe
             Find<Button>(dialog).Single(p=>p.IsVisible && Equals(p.Content,"查看已配对设备")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             await flow.Task.WaitAsync(ct);
             if (!openedDevices) throw new IOException("The overview did not navigate to saved devices.");
+            if (TrustedInputSetup.NeedsUpdate)
+            {
+                // A read-only check: no task, policy, or UAC interaction.
+                var settings=new RemoteAccessSettings(fixture,Profile.DefaultRoot,desktop);
+                var panel=new StackPanel();
+                settings.AddInputMaintenance(panel);
+                var preview=new PopupWindow("远程桌面信任",490,fixture) { Content=panel };
+                panel.Margin=new(22,10,22,22);
+                preview.Show();
+                dialog=preview;
+                await Capture(capture is null ? null : Path.ChangeExtension(capture,"worker.png"));
+                if (!Find<Button>(panel).Any(b=>Equals(b.Content,"更新键鼠助手")))
+                    throw new IOException("An existing worker did not offer an in-place update.");
+                preview.Close();
+                Console.WriteLine("PASS installed legacy worker offers an in-place update");
+            }
 
             void SetShortcuts(bool value)
             {

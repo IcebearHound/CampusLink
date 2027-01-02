@@ -14,7 +14,7 @@ internal sealed partial class MoonlightViewer
     private readonly Border adminNotice=new()
     {
         Background=new SolidColorBrush(Color.FromArgb(230,103,61,9)),CornerRadius=new(7),Padding=new(12,8,12,8),
-        Margin=new(16),HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Top,
+        Margin=new(16,16,16,58),HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Bottom,
         Visibility=Visibility.Collapsed,IsHitTestVisible=false,
         Child=new TextBlock { Text="管理员控制已开启 · 点击画面操作",Foreground=Brushes.White,TextWrapping=TextWrapping.Wrap }
     };
@@ -22,9 +22,33 @@ internal sealed partial class MoonlightViewer
     private bool automaticAdmin;
     private bool inputBlocked;
     private AdminInputStatus? adminStatus;
+    private readonly System.Windows.Threading.DispatcherTimer enabledTimer=new() { Interval=TimeSpan.FromSeconds(3) };
     private readonly System.Windows.Threading.DispatcherTimer statusTimer=new() { Interval=TimeSpan.FromSeconds(6) };
     private MenuItem? inputChoice;
     private Action? switchInput;
+    private Action? confirmTask,pressedTask;
+    private System.Drawing.Rectangle taskButton;
+
+    internal void SetHungTask(string? name,System.Drawing.Rectangle region=default,Action? confirm=null)
+    {
+        pressedTask=confirmTask=null;
+        taskButton=default;
+        hud.EndHungTask.Visibility=Visibility.Collapsed;
+        if (name is null || confirm is null || sendAdmin is null || desktopCover.IsVisible || closed) return;
+        DismissEnabledNotice();
+        taskButton=region;
+        hud.EndHungTask.ToolTip=name+" 未响应";
+        hud.EndHungTask.Visibility=Visibility.Visible;
+        confirmTask=Review;
+        void Review()
+        {
+            if (!PopupWindow.Confirm(this,"结束未响应的任务？",
+                $"将关闭被控电脑上「{name}」的所有窗口。\n未保存的更改会丢失。","结束任务","trash")) return;
+            if (confirmTask!=Review) return;
+            SetHungTask(null);
+            confirm();
+        }
+    }
 
     internal void ShowAdminStatus(AdminInputStatus status)
     {
@@ -39,7 +63,7 @@ internal sealed partial class MoonlightViewer
     private void UpdateInputNotices()
     {
         bool show=!closed && desktopCover.Visibility!=Visibility.Visible;
-        adminNotice.Visibility=show && sendAdmin is not null ? Visibility.Visible : Visibility.Collapsed;
+        adminNotice.Visibility=show && sendAdmin is not null && enabledTimer.IsEnabled ? Visibility.Visible : Visibility.Collapsed;
         inputNotice.Visibility=show && sendAdmin is null && (inputBlocked || adminStatus.HasValue)
             ? Visibility.Visible : Visibility.Collapsed;
         ((TextBlock)inputNotice.Child).Text=adminStatus switch
@@ -81,15 +105,19 @@ internal sealed partial class MoonlightViewer
     internal void SetAdminInput(StreamSourceSize? size,Action<DesktopInput>? send,bool automatic=false)
     {
         ReleaseAdminInput();
+        SetHungTask(null);
         adminKeys?.Dispose();
         adminKeys=null;
         sendAdmin=send;
         automaticAdmin=automatic;
+        enabledTimer.Stop();
+        hud.More.ToolTip=(send is null ? "" : "管理员控制已开启 · ")+SettingsHint;
         gameMouse.IsEnabled=send is null;
         adminSurface.Visibility=send is null ? Visibility.Collapsed : Visibility.Visible;
         if (size is { } area && send is not null)
         {
             source=area;
+            enabledTimer.Start();
             ShowMouseHint(false);
             adminKeys=new(Dispatcher,new WindowInteropHelper(this).Handle,()=>CanSendAdmin,
                 vk=>vk==0x7a || vk==0x1b && fullscreen,
@@ -105,6 +133,8 @@ internal sealed partial class MoonlightViewer
         // Coalesce motion before signing. Dropping packets in the signed
         // channel instead would invalidate all subsequent sequence numbers.
         moveTimer.Tick+=(_,_)=>FlushMove();
+        enabledTimer.Tick+=(_,_)=>DismissEnabledNotice();
+        hud.EndHungTask.Click+=(_,_)=>confirmTask?.Invoke();
         statusTimer.Tick+=(_,_)=> { statusTimer.Stop(); adminStatus=null; UpdateInputNotices(); };
         UpdateInputNotices();
         bool PointAt(MouseEventArgs e,out ushort x,out ushort y) =>
@@ -122,10 +152,30 @@ internal sealed partial class MoonlightViewer
                 // Keyboard focus may arrive after the activating click. Mouse
                 // capture belongs to the actual foreground viewer, not to SDL.
                 if (GetForegroundWindow()!=new WindowInteropHelper(this).Handle || !adminSurface.CaptureMouse()) return;
+                DismissEnabledNotice();
+                if (button==1 && confirmTask is not null && OverEndButton(x,y))
+                {
+                    pressedTask=confirmTask;
+                    CancelMove();
+                    e.Handled=true;
+                    return;
+                }
                 if (forwardShortcuts()) adminKeys?.TryInstall(prioritize:true);
                 buttons.Add(button);
             }
-            else if (!buttons.Remove(button)) return;
+            else if (button==1 && pressedTask is { } review)
+            {
+                pressedTask=null;
+                if (buttons.Count==0) adminSurface.ReleaseMouseCapture();
+                e.Handled=true;
+                if (review==confirmTask && OverEndButton(x,y)) review();
+                return;
+            }
+            else if (!buttons.Remove(button))
+            {
+                if (buttons.Count==0 && adminSurface.IsMouseCaptured) adminSurface.ReleaseMouseCapture();
+                return;
+            }
             CancelMove();
             sendAdmin(new(down ? DesktopInputKind.MouseDown : DesktopInputKind.MouseUp,x,y,button));
             if (!down && buttons.Count==0) adminSurface.ReleaseMouseCapture();
@@ -163,9 +213,18 @@ internal sealed partial class MoonlightViewer
             sendAdmin!(new(down ? DesktopInputKind.KeyDown : DesktopInputKind.KeyUp,Detail:vk));
             e.Handled=true;
         }
-        adminSurface.LostMouseCapture+=(_,_)=> { if (buttons.Count!=0) ReleaseAdminInput(); };
+        adminSurface.LostMouseCapture+=(_,_)=> { if (buttons.Count!=0 || pressedTask is not null) ReleaseAdminInput(); };
         adminSurface.LostKeyboardFocus+=(_,_)=>ReleaseAdminInput();
         Deactivated+=(_,_)=>ReleaseAdminInput();
+    }
+
+    private bool OverEndButton(ushort x,ushort y)=>taskButton.Contains(
+        (int)((long)(source.Width-1)*x/65535),(int)((long)(source.Height-1)*y/65535));
+
+    private void DismissEnabledNotice()
+    {
+        enabledTimer.Stop();
+        adminNotice.Visibility=Visibility.Collapsed;
     }
 
     private void CancelMove()
@@ -185,6 +244,7 @@ internal sealed partial class MoonlightViewer
     {
         CancelMove();
         adminKeys?.Reset();
+        pressedTask=null;
         buttons.Clear();
         if (adminSurface.IsMouseCaptured) adminSurface.ReleaseMouseCapture();
         sendAdmin?.Invoke(new(DesktopInputKind.ReleaseAll));

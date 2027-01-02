@@ -14,6 +14,8 @@ internal class DesktopInjector(Drawing.Rectangle monitor)
     internal const int InjectionMarker = 0x434c4b42;
     private readonly Drawing.Rectangle desktop = Forms.SystemInformation.VirtualScreen;
     private readonly HashSet<int> keys = [], buttons = [];
+    private readonly System.Diagnostics.Stopwatch rejected=new();
+    private bool releasePending;
 
     internal static bool CanControl
     {
@@ -24,11 +26,32 @@ internal class DesktopInjector(Drawing.Rectangle monitor)
         }
     }
 
-    // A filtered or redundant event is harmless. A failed native submission
-    // must not leave an elevated session claiming to control the desktop.
+    // Only a verified packet reaches this method. Windows can temporarily
+    // refuse SendInput during a foreground/desktop transition. Never replay
+    // a click or a key press. Release held input first, including on idle
+    // pulses, and still fail closed on sustained submission failures.
+    internal bool ApplyAuthorized(DesktopInput? input)
+    {
+        if (releasePending) Release();
+        if (releasePending) return Rejected();
+        if (!input.HasValue) return true;
+        if (!ApplyDesktop(input.Value))
+        {
+            Release();
+            return Rejected();
+        }
+        return true;
+
+        bool Rejected()
+        {
+            if (!rejected.IsRunning) rejected.Start();
+            return rejected.ElapsedMilliseconds<3000;
+        }
+    }
+
     internal bool ApplyDesktop(DesktopInput input)
     {
-        if (input.Kind==DesktopInputKind.ReleaseAll) { Release(); return true; }
+        if (input.Kind==DesktopInputKind.ReleaseAll) { Release(); return !releasePending; }
         if (input.Kind is DesktopInputKind.KeyDown or DesktopInputKind.KeyUp) return ApplyKey(input,true);
         Position(input,monitor,out int x,out int y);
         return ApplyPointer(input,x,y);
@@ -88,7 +111,8 @@ internal class DesktopInjector(Drawing.Rectangle monitor)
     {
         if (keys.Count + buttons.Count == 0) return;
         NativeInput[] inputs = [.. keys.Select(k=>Key(k,true)), .. buttons.Select(b=>Button(b,false))];
-        Submit(inputs);
+        if (!Submit(inputs)) { releasePending=true; return; }
+        releasePending=false;
         keys.Clear();
         buttons.Clear();
     }
@@ -148,7 +172,14 @@ internal class DesktopInjector(Drawing.Rectangle monitor)
         uint extended = code is >= 0x21 and <= 0x2e or 0x5b or 0x5c or 0x5d or 0x6f or 0x90 or 0xa3 or 0xa5 ? 1u : 0;
         return new() { Type=1,Union=new() { Key=new() { VirtualKey=(ushort)code,Flags=extended | (up ? 2u : 0),Extra=(IntPtr)InjectionMarker } } };
     }
-    private static bool Submit(NativeInput[] inputs) => SendInput((uint)inputs.Length,inputs,Marshal.SizeOf<NativeInput>()) == inputs.Length;
+    private bool Submit(NativeInput[] inputs)
+    {
+        if (!SubmitNative(inputs)) return false;
+        rejected.Reset();
+        return true;
+    }
+
+    internal virtual bool SubmitNative(NativeInput[] inputs)=>SendInput((uint)inputs.Length,inputs,Marshal.SizeOf<NativeInput>())==inputs.Length;
 
     [StructLayout(LayoutKind.Sequential)] private struct MonitorInfo
     {
@@ -156,14 +187,14 @@ internal class DesktopInjector(Drawing.Rectangle monitor)
         public int Left,Top,Right,Bottom,WorkLeft,WorkTop,WorkRight,WorkBottom;
         public uint Flags;
     }
-    [StructLayout(LayoutKind.Sequential)] private struct NativeInput { public uint Type; public InputUnion Union; }
-    [StructLayout(LayoutKind.Explicit)] private struct InputUnion
+    [StructLayout(LayoutKind.Sequential)] internal struct NativeInput { public uint Type; public InputUnion Union; }
+    [StructLayout(LayoutKind.Explicit)] internal struct InputUnion
     {
         [FieldOffset(0)] public MouseInput Mouse;
         [FieldOffset(0)] public KeyInput Key;
     }
-    [StructLayout(LayoutKind.Sequential)] private struct MouseInput { public int X,Y; public uint Data,Flags,Time; public IntPtr Extra; }
-    [StructLayout(LayoutKind.Sequential)] private struct KeyInput { public ushort VirtualKey,Scan; public uint Flags,Time; public IntPtr Extra; }
+    [StructLayout(LayoutKind.Sequential)] internal struct MouseInput { public int X,Y; public uint Data,Flags,Time; public IntPtr Extra; }
+    [StructLayout(LayoutKind.Sequential)] internal struct KeyInput { public ushort VirtualKey,Scan; public uint Flags,Time; public IntPtr Extra; }
     [DllImport("user32.dll",SetLastError=true)] private static extern uint SendInput(uint count, NativeInput[] inputs, int size);
     [DllImport("user32.dll")] protected static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr hwnd,uint flags);

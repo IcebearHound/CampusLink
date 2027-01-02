@@ -108,9 +108,33 @@ internal sealed partial class RemoteDesktop
 
     private static void ClearInputSigner(Session s)
     {
-        s.SignInput=null;
-        s.InputSigner?.Dispose();
-        s.InputSigner=null;
+        s.ViewerGrant=Guid.Empty;
+        lock (s.InputSendLock)
+        {
+            s.SignInput=null;
+            s.InputSigner?.Dispose();
+            s.InputSigner=null;
+        }
+    }
+
+    // Keep the worker's five-second watchdog independent of dispatcher
+    // stalls. Peer liveness still requires real desktop traffic, never
+    // these input-only pulses.
+    private async Task WatchInputPipe(Session s,CancellationToken token)
+    {
+        using var timer=new PeriodicTimer(TimeSpan.FromSeconds(1));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(token).ConfigureAwait(false))
+            {
+                if (session!=s) return;
+                if (PeerSilence(s)>SilenceTime) continue;
+                if (s.Phase==Phase.Viewing) s.SignInput?.Invoke(null);
+                else if (s.Phase==Phase.Hosting && s.InputHelper is { Active:true, Automatic:false } helper)
+                    helper.Post(s.DesktopPaused ? new DesktopInput(DesktopInputKind.ReleaseAll) : null);
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
     }
 
     internal bool CanAutoControl(string? key)
@@ -278,6 +302,7 @@ internal sealed partial class RemoteDesktop
 
     private void InputHelperEnded(Session s,StreamInputHelper helper,AdminInputStatus outcome)
     {
+        s.HungTask=null;
         bool retry=!s.AutoInputStopped && !s.Life.IsCancellationRequested && s.AdminInputAvailable &&
             s.SignedInputAvailable && s.InputRecovery.Schedule(clock,helper);
         s.RefreshInputMenu?.Invoke();
@@ -341,6 +366,7 @@ internal sealed partial class RemoteDesktop
                 s.SignedInputAvailable=true;
                 StartTrustedInput(s);
             }
+            else if (body.Length==HungTaskOffer.ReplySize && body[0]==HungTaskOffer.Marker) ConfirmEndTask(s,body);
             else ForwardAdminInput(s,body);
             return;
         }
@@ -353,11 +379,31 @@ internal sealed partial class RemoteDesktop
             return;
         }
         if (s.StreamViewer is not { StreamClosed:false } viewer) return;
-        if (body is [>= (byte)AdminInputStatus.Waiting and <= (byte)AdminInputStatus.Restoring] &&
+        if (body[0]==HungTaskOffer.Marker && body.Length is not (20 or 21))
+        {
+            ShowHungTask(s,viewer,body);
+        }
+        else if (body is [>= (byte)AdminInputStatus.Waiting and <= (byte)AdminInputStatus.Restoring] &&
             !viewer.GameMouse && !s.PreferNormalInput)
         {
-            if (body[0]==(byte)AdminInputStatus.Restoring) ShowInputChoice(s,viewer);
-            viewer.ShowAdminStatus((AdminInputStatus)body[0]);
+            var status=(AdminInputStatus)body[0];
+            if (status==AdminInputStatus.Restoring)
+            {
+                s.RetryTrustedInput=true;
+                ShowInputChoice(s,viewer);
+            }
+            else if (s.RetryTrustedInput && status is AdminInputStatus.Interrupted or AdminInputStatus.Failed)
+            {
+                // The automatic budget ran out. This only re-advertises
+                // capability; it cannot undo a stop or approve a new device.
+                viewer.ShowInputChoice(()=>
+                {
+                    if (session!=s || s.StreamViewer!=viewer || viewer.GameMouse) return;
+                    ShowInputChoice(s,viewer);
+                    AdvertiseInput(s,true);
+                },normal:true);
+            }
+            viewer.ShowAdminStatus(status);
         }
         else if ((body.Length==20 || body.Length==21 && body[20]==2) &&
             StreamSourceSize.Decode(body.Slice(16,4)) is { } size && !viewer.GameMouse && !s.PreferNormalInput)
@@ -367,7 +413,9 @@ internal sealed partial class RemoteDesktop
             viewer.SetAdminInput(null,null);
             ClearInputSigner(s);
             long sequence=0;
-            if (body.Length==21)
+            bool signed=body.Length==21;
+            s.RetryTrustedInput=signed;
+            if (signed)
             {
                 if (Trusted is null) return;
                 try { s.InputSigner=Trusted.OpenSigningKey(); }
@@ -375,6 +423,7 @@ internal sealed partial class RemoteDesktop
                 s.SignInput=Forward;
             }
             if (s.InputSigner is not null) ShowInputChoice(s,viewer);
+            s.ViewerGrant=grant;
             viewer.SetAdminInput(size,input=> { if (s.StreamViewer==viewer) Forward(input); },automatic:s.InputSigner is not null);
             s.SignInput?.Invoke(null);
             void Forward(DesktopInput? input)
@@ -382,19 +431,30 @@ internal sealed partial class RemoteDesktop
                 if (session!=s || input is { Kind:not DesktopInputKind.ReleaseAll } &&
                     (s.DesktopPaused || s.MediaPaused || viewer.Minimized)) return;
                 int queued=s.Peer.Wire.BufferedBytes;
-                // Suppress motion before signing while SCTP is backed up. A
-                // burst of 64 signed packets can otherwise fill the worker
-                // queue; button and wheel events carry their own position.
+                // Suppress motion before signing while SCTP is backed up.
+                // Button and wheel events carry their own position.
                 if (input?.Kind==DesktopInputKind.Move && queued>32*(TrustedInputProtocol.PacketSize+DesktopProtocol.HeaderSize)) return;
                 if (queued>96*1024)
                 {
                     if (input.HasValue && input.Value.Kind!=DesktopInputKind.Move) End(s,"网络积压过多，已停止键鼠协助。");
                     return;
                 }
-                if (s.InputSigner is { } signer)
+                if (signed)
                 {
-                    try { Send(s,DesktopMessage.StreamAdminInput,TrustedInputProtocol.Sign(signer,s.Id,grant,++sequence,input)); }
-                    catch (System.Security.Cryptography.CryptographicException) { End(s,"无法验证管理员键鼠输入，已结束共享。"); }
+                    lock (s.InputSendLock)
+                    {
+                        // An in-flight tick can hold the old delegate after
+                        // withdrawal. Never spend a sequence on another grant.
+                        if (session!=s || s.SignInput!=Forward || s.InputSigner is not { } signer) return;
+                        try
+                        {
+                            if (TrySend(s.Peer,s.Id,DesktopMessage.StreamAdminInput,
+                                TrustedInputProtocol.Sign(signer,s.Id,grant,++sequence,input))) return;
+                        }
+                        catch (System.Security.Cryptography.CryptographicException) { }
+                        s.SignInput=null;
+                        _=main.Dispatcher.InvokeAsync(()=>End(s,"管理员键鼠通道已断开，已结束共享。",send:false));
+                    }
                 }
                 else if (input is { } value) Send(s,DesktopMessage.StreamAdminInput,[..grant.ToByteArray(),..value.Encode()]);
             }
