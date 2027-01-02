@@ -12,33 +12,19 @@ namespace CampusLink.App;
 
 // An explicit, local opt-in. The scheduled action has no triggers, arguments,
 // network access or password. Never register the (often user-writable) app path.
-internal static class TrustedInputSetup
+internal static partial class TrustedInputSetup
 {
     internal const string Switch="--configure-trusted-input";
     private static string TaskName=>"CampusLink Trusted Input "+Sid;
     private static string ProgramPath=>Path.Combine(Folder,Executable);
     internal static bool Enabled=>File.Exists(Devices);
     internal static bool Allows(string key)=>Enabled && File.ReadAllLines(Devices).Contains(key);
-    internal static bool NeedsUpdate
-    {
-        get
-        {
-            try
-            {
-                return Enabled && Version.TryParse(FileVersionInfo.GetVersionInfo(ProgramPath).FileVersion,out var installed)
-                    && installed<new Version(2,1,6,0);
-            }
-            catch (Exception ex) when (Expected(ex)) { return false; }
-        }
-    }
 
     internal static Task<bool> SetAsync(bool enable,string? deviceKey=null)
     {
         if (!enable && deviceKey is not null) throw new ArgumentException(nameof(deviceKey));
         return ConfigureAsync(deviceKey is not null ? "enroll" : enable ? "enable" : "disable",deviceKey);
     }
-
-    internal static Task<bool> UpdateWorkerAsync()=>ConfigureAsync("refresh",null);
 
     private static async Task<bool> ConfigureAsync(string operation,string? deviceKey)
     {
@@ -58,7 +44,7 @@ internal static class TrustedInputSetup
         if (enable)
         {
             using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(12));
-            using var pipe=await ConnectAsync(deadline.Token);
+            using var pipe=await OpenPipeAsync(deadline.Token);
             await pipe.WriteAsync(new byte[]{3},deadline.Token);
             var reply=new byte[1];
             await pipe.ReadExactlyAsync(reply,deadline.Token);
@@ -80,7 +66,7 @@ internal static class TrustedInputSetup
             if (Directory.Exists(Folder)) UpdateAccess.TrustedTree(Folder);
             if (!enable)
             {
-                if (PopupWindow.AdminConfirmation("关闭管理员自动控制？","将撤销所有设备的管理员自动控制，移除本账户的按需任务和键鼠助手。普通远程桌面信任不变。","关闭并移除").ShowDialog()!=true) return 2;
+                if (PopupWindow.AdminConfirmation("撤销全部管理员授权？","将撤销所有设备的管理员自动控制，并移除本账户的按需任务和键鼠组件。普通远程桌面信任不变。","全部撤销").ShowDialog()!=true) return 2;
                 Remove();
                 return 0;
             }
@@ -92,7 +78,7 @@ internal static class TrustedInputSetup
                 string.Join("\n",grants.Select(g=>"• "+Label(g.Name)+"  ·  "+g.Key[^13..]));
             if (PopupWindow.AdminConfirmation("启用管理员键鼠？",
                 "以下设备连接远程桌面时将自动获得管理员键鼠权限，可以修改系统设置。\n\n"+
-                list+"\n\n将为当前账户安装按需运行的键鼠助手，不保存 Windows 密码。可在「远程访问」撤销。","确认设备并启用").ShowDialog()!=true) return 2;
+                list+"\n\n管理员键鼠按需运行，随 CampusLink 更新，不保存 Windows 密码。可在「远程访问」撤销。","确认设备并启用").ShowDialog()!=true) return 2;
             if (!DesktopInjector.IsInteractiveDesktop() ||
                 !grants.SequenceEqual(SelectGrants(new DesktopTrustedDevices(Profile.DefaultRoot),deviceKey))) return 1;
 
@@ -102,34 +88,8 @@ internal static class TrustedInputSetup
         catch (Exception ex) when (Expected(ex)) { return 1; }
     }
 
-    // Replace only the embedded executable. Never rebuild devices.txt from
-    // ordinary desktop trust or point the scheduled task at a writable copy.
-    internal static int UpdateWorker(string account)
+    private static void WriteWorker(string path,Stream resource)
     {
-        if (DesktopInjector.CanControl || account!=Sid || !DesktopInjector.IsInteractiveDesktop()) return 1;
-        try
-        {
-            UpdateAccess.TrustedTree(Folder);
-            if (!NeedsUpdate) return 1;
-            if (PopupWindow.AdminConfirmation("更新管理员键鼠助手？",
-                "仅更新本账户的键鼠助手，保留已授权的设备和现有权限。","更新助手").ShowDialog()!=true) return 2;
-            if (!DesktopInjector.IsInteractiveDesktop() || DesktopInjector.IsSessionLocked() || !NeedsUpdate) return 1;
-            var stage=ProgramPath+"."+Guid.NewGuid().ToString("N")+".new";
-            try
-            {
-                WriteWorker(stage);
-                UpdateAccess.TrustedTree(Folder);
-                File.Replace(stage,ProgramPath,null);
-            }
-            finally { File.Delete(stage); }
-            return 0;
-        }
-        catch (Exception ex) when (Expected(ex)) { return 1; }
-    }
-
-    private static void WriteWorker(string path)
-    {
-        using var resource=typeof(TrustedInputSetup).Assembly.GetManifestResourceStream(Executable) ?? throw new IOException();
         var file=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None);
         try
         {
@@ -144,7 +104,8 @@ internal static class TrustedInputSetup
         if (!Directory.Exists(Folder)) UpdateAccess.CreateProtectedDirectory(Folder,new SecurityIdentifier(Sid));
         UpdateAccess.TrustedTree(Folder);
         if (Directory.EnumerateFileSystemEntries(Folder).Any()) throw new IOException();
-        WriteWorker(ProgramPath);
+        using var resource=EmbeddedWorker();
+        WriteWorker(ProgramPath,resource);
         try
         {
             File.WriteAllLines(Devices,grants.Select(g=>g.Key));
@@ -229,6 +190,12 @@ internal static class TrustedInputSetup
     }
 
     internal static async Task<NamedPipeServerStream> ConnectAsync(CancellationToken token)
+    {
+        await Startup.WaitAsync(token);
+        return await OpenPipeAsync(token);
+    }
+
+    private static async Task<NamedPipeServerStream> OpenPipeAsync(CancellationToken token)
     {
         using var current=Process.GetCurrentProcess();
         var pipe=StreamInputHelper.CreatePipe(Pipe(current.SessionId));

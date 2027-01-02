@@ -23,7 +23,7 @@ internal sealed record AdminOffer(string Name,string? Key=null,bool Trusted=fals
             detail+=$"\n设备公钥末尾：{Key![^13..]}\n\n"+(Trusted
                 ? "你已信任这台设备。选「始终允许」，重连时会自动开启管理员控制。"
                 : "选「始终允许」会同时信任这台设备，允许它免确认连接远程桌面、查看主屏应用并控制管理员窗口。")+
-                "首次启用会安装按需运行的键鼠助手。可在「远程访问」撤销。";
+                "管理员键鼠随 CampusLink 更新，可在「远程访问」撤销授权。";
         }
         detail+="\n\n请用本机鼠标确认。仅本次允许会在锁屏或断开时失效。";
         return PopupWindow.AdminConfirmation("允许控制管理员应用？",detail,

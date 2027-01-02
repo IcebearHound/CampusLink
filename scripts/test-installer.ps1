@@ -134,8 +134,42 @@ try {
         Add-Content -LiteralPath (Join-Path $app '.campuslink-files.txt') -Value 'old-payload.txt'
         [IO.File]::WriteAllText($userFile, 'keep during upgrade')
         $upLog = Join-Path $test 'upgrade.log'
-        $p = InvokeTestSetup $app $upLog -UiWorker -Upgrade -OmitExtras
-        if ($p.ExitCode -ne 0) { throw "In-place upgrade failed ($scope). Setup log: $upLog" }
+        # Only the disposable hosted machine gets an input fixture. No task or
+        # valid credentials: Setup must replace only the old binary, never enroll.
+        $fixture = $null
+        try {
+            if ($AllUsers -and $Maintenance -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted') {
+                $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+                $dir = Join-Path $env:ProgramFiles "CampusLink Input $sid"
+                if (Test-Path -LiteralPath $dir) { throw 'Refusing to use a pre-existing input directory.' }
+                $fixture = New-Item -ItemType Directory -Path $dir -ErrorAction Stop
+                $policy = Join-Path $dir 'devices.txt'
+                $worker = Join-Path $dir 'CampusLink.Input.exe'
+                [IO.File]::WriteAllText($policy,"fixture-a`r`nfixture-b`r`n")
+                [IO.File]::WriteAllText($worker,'legacy placeholder')
+                foreach ($item in @($dir,$policy,$worker)) {
+                    $acl = Get-Acl -LiteralPath $item
+                    $acl.SetOwner([Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))
+                    Set-Acl -LiteralPath $item -AclObject $acl
+                }
+            }
+            $p = InvokeTestSetup $app $upLog -UiWorker -Upgrade -OmitExtras
+            if ($p.ExitCode -ne 0) { throw "In-place upgrade failed ($scope). Setup log: $upLog" }
+            if ($fixture) {
+                if ([Diagnostics.FileVersionInfo]::GetVersionInfo($worker).FileVersion -ne "$version.0" -or
+                    [IO.File]::ReadAllText($policy) -cne "fixture-a`r`nfixture-b`r`n" -or
+                    $fixture.GetFiles().Count -ne 2) {
+                    throw 'Elevated Setup did not upgrade the bundled worker and preserve the existing device policy.'
+                }
+                Write-Host 'PASS elevated Setup synchronized administrator input without re-enrollment'
+            }
+        } finally {
+            if ($fixture) {
+                [IO.File]::Delete($worker)
+                [IO.File]::Delete($policy)
+                $fixture.Delete()
+            }
+        }
 
         $updated = Get-Content -Raw -LiteralPath (Join-Path $app '.campuslink-install.json') | ConvertFrom-Json
         if ($updated.version -ne $version -or (Get-ItemPropertyValue -LiteralPath $receipt -Name DisplayVersion) -ne $updated.version -or

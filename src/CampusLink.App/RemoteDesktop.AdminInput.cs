@@ -88,7 +88,7 @@ internal sealed partial class RemoteDesktop
             action.Header=active || recovering ? "停止控制管理员应用" : "取消管理员授权";
             info.Text=s.MediaPaused ? "画面已暂停" : recovering ? "正在恢复管理员键鼠" :
                 active ? "管理员 · "+s.Peer.Name : s.InputHelper is null ? s.Peer.Name :
-                s.InputHelper.Automatic ? "连接键鼠助手" : s.InputHelper.Enrolling ? "保存设备授权" : "待本机确认";
+                s.InputHelper.Automatic ? "连接管理员键鼠" : s.InputHelper.Enrolling ? "保存设备授权" : "待本机确认";
             CampusLink.UI.Glyph.SetIcon(icon,active ? "keyboard" : "monitor");
         };
         s.RefreshInputMenu();
@@ -280,7 +280,7 @@ internal sealed partial class RemoteDesktop
         catch (Exception ex) when (helper.Enrolling && !helper.Remembered && TrustedInputSetup.Expected(ex))
         {
             outcome=AdminInputStatus.NotSaved;
-            if (session==s) notify("未能保存管理员授权。可选「仅本次允许」，或在「远程访问」检查键鼠助手。");
+            if (session==s) notify("未能保存管理员授权。可选「仅本次允许」，或在「远程访问」检查设备授权。");
         }
         catch (Exception ex) when (StreamFailure(ex) || TrustedInputSetup.Expected(ex))
         {

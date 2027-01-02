@@ -441,14 +441,15 @@ begin
 end;
 
 procedure CurStepChanged(Step: TSetupStep);
-var OldShortcut: String;
+var OldShortcut, Broker: String; SyncExit: Integer; PayloadVersion, SyncVersion: Int64;
 begin
   if Step <> ssPostInstall then Exit;
+  Broker := AddBackslash(MetadataDir('')) + 'maintenance';
   if Upgrading then
   begin
     RemoveSuperseded(ExpandConstant('{app}'), PreviousFiles);
     if IsAdminInstallMode then
-      RemoveSuperseded(AddBackslash(MetadataDir('')) + 'maintenance', PreviousMaintenanceFiles);
+      RemoveSuperseded(Broker, PreviousMaintenanceFiles);
     if LegacyRoot <> '' then
     begin
       { The NSIS edition used <root>\App. Keep the same executable path and retire
@@ -472,6 +473,13 @@ begin
     if not RegValueExists(HKCU, StartupRun, Product) then
       if not RegWriteStringValue(HKCU, StartupRun, Product, '"' + ExpandConstant('{app}\CampusLink.exe') + '" --tray') then
         Log('Could not register CampusLink at Windows sign-in for this user.');
+  { Only the protected broker knows this role. Repackaged legacy releases
+    would otherwise start an elevated desktop for an unknown command. }
+  if IsAdminInstallMode and StrToVersion('{#ReleaseVersion}.0', PayloadVersion) and
+    StrToVersion('2.1.7.0', SyncVersion) and (ComparePackedVersion(PayloadVersion, SyncVersion) >= 0) then
+    if not Exec(AddBackslash(Broker) + 'CampusLink.exe', '--sync-installed-input',
+      Broker, SW_HIDE, ewWaitUntilTerminated, SyncExit) or (SyncExit <> 0) then
+      Log('Administrator input will retry on the next CampusLink launch.');
 end;
 
 procedure DeinitializeSetup;

@@ -142,30 +142,7 @@ internal sealed class RemoteAccessSettings
     internal void AddInputMaintenance(Panel panel)
     {
         if (profileRoot!=Profile.DefaultRoot || !TrustedInputSetup.Enabled) return;
-        if (TrustedInputSetup.NeedsUpdate)
-        {
-            Note(panel,"有新版键鼠助手，可减少管理员控制中断。更新会保留已授权的设备。");
-            var update=new Button { Content="更新键鼠助手",Margin=new(0,8,0,0),HorizontalAlignment=HorizontalAlignment.Left };
-            Glyph.SetIcon(update,"keyboard");
-            panel.Children.Add(update);
-            update.Click+=async (_,_) =>
-            {
-                if (desktop.SessionActive) { ShowTrustError("请先结束远程会话，再更新键鼠助手。"); return; }
-                trusted.IsEnabled=false;
-                try
-                {
-                    if (await TrustedInputSetup.UpdateWorkerAsync())
-                    {
-                        ShowTrust();
-                        Note(trusted,"键鼠助手已更新。");
-                    }
-                }
-                catch (Exception ex) when (TrustedInputSetup.Expected(ex))
-                { ShowTrustError("未能确认助手更新成功，请结束共享后重试。"); }
-                finally { trusted.IsEnabled=true; }
-            };
-        }
-        var remove=RevokeButton("撤销全部管理员授权并移除助手");
+        var remove=RevokeButton("撤销全部管理员授权");
         remove.Margin=new(0,8,0,0);
         remove.HorizontalAlignment=HorizontalAlignment.Left;
         panel.Children.Add(remove);
@@ -181,7 +158,7 @@ internal sealed class RemoteAccessSettings
             catch (Exception ex) when (TrustedInputSetup.Expected(ex))
             {
                 ShowTrust();
-                ShowTrustError("未能移除管理员键鼠助手，请检查 Windows 任务计划程序并重试。");
+                ShowTrustError("未能撤销全部管理员授权，请检查 Windows 任务计划程序并重试。");
             }
             finally
             {
@@ -240,7 +217,7 @@ internal sealed class RemoteAccessSettings
                     catch (Exception ex) when (TrustedInputSetup.Expected(ex))
                     {
                         ShowTrust();
-                        ShowTrustError("未能完全撤销信任。请移除管理员键鼠助手以清除授权，并检查设备列表。");
+                        ShowTrustError("未能完全撤销信任。请检查设备列表，必要时点「撤销全部管理员授权」。");
                     }
                     finally { trusted.IsEnabled=true; }
                 };

@@ -20,6 +20,7 @@ internal static class KnownSettingsProbe
     internal static async Task RunAsync(string? capture,CancellationToken ct)
     {
         await LoginReadiness(ct);
+        CheckInputUpgrade();
         var root=Directory.CreateTempSubdirectory("campuslink-known-desktop-");
         string receiver=Path.Combine(root.FullName,"receiver"), sender=Path.Combine(root.FullName,"sender");
         var fixture=new Window {Title="CampusLink historical-device fixture",Width=440,Height=240,
@@ -70,7 +71,7 @@ internal static class KnownSettingsProbe
                 throw new IOException("Default settings must show automatic discovery without manual fields or connection actions.");
             await Capture(capture);
             if (Find<CheckBox>(dialog).Any(box=>AutomationProperties.GetName(box).Contains("控制管理员应用")) ||
-                Find<Button>(dialog).Any(button=>button.Content is "撤销全部管理员授权并移除助手" or "更新键鼠助手"))
+                Find<Button>(dialog).Any(button=>button.Content is "撤销全部管理员授权" or "更新键鼠助手"))
                 throw new IOException("A secondary profile exposed Windows input policy controls.");
             var shortcuts=Find<CheckBox>(dialog).Single(box=>AutomationProperties.GetName(box)=="转发系统快捷键");
             if (!shortcuts.IsVisible || shortcuts.IsChecked!=true)
@@ -111,7 +112,7 @@ internal static class KnownSettingsProbe
             Find<Button>(dialog).Single(p=>p.IsVisible && Equals(p.Content,"查看已配对设备")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             await flow.Task.WaitAsync(ct);
             if (!openedDevices) throw new IOException("The overview did not navigate to saved devices.");
-            if (TrustedInputSetup.NeedsUpdate)
+            if (TrustedInputSetup.Enabled)
             {
                 // A read-only check: no task, policy, or UAC interaction.
                 var settings=new RemoteAccessSettings(fixture,Profile.DefaultRoot,desktop);
@@ -122,10 +123,10 @@ internal static class KnownSettingsProbe
                 preview.Show();
                 dialog=preview;
                 await Capture(capture is null ? null : Path.ChangeExtension(capture,"worker.png"));
-                if (!Find<Button>(panel).Any(b=>Equals(b.Content,"更新键鼠助手")))
-                    throw new IOException("An existing worker did not offer an in-place update.");
+                if (Find<Button>(panel).Single().Content is not "撤销全部管理员授权")
+                    throw new IOException("Input must not have a separate update action.");
                 preview.Close();
-                Console.WriteLine("PASS installed legacy worker offers an in-place update");
+                Console.WriteLine("PASS installed input retains revocation without manual upgrade controls");
             }
 
             void SetShortcuts(bool value)
@@ -164,6 +165,62 @@ internal static class KnownSettingsProbe
                 }
             root.Delete();
         }
+    }
+
+    private static void CheckInputUpgrade()
+    {
+        // Isolated fixture only. Exercise the embedded release bytes and atomic
+        // swap without touching the user's protected folder or scheduled task.
+        var root=Directory.CreateTempSubdirectory("campuslink-input-upgrade-");
+        string folder=root.FullName, worker=Path.Combine(folder,TrustedInputProtocol.Executable);
+        string policy=Path.Combine(folder,TrustedInputProtocol.Policy);
+        var assembly=typeof(TrustedInputSetup).Assembly;
+        var target=assembly.GetName().Version!;
+        void Stage(string path)
+        {
+            using var data=TrustedInputSetup.ReleaseWorker(assembly.Location);
+            using var output=File.Create(path);
+            data.CopyTo(output);
+        }
+        void Unexpected(string _) => throw new InvalidOperationException("Unexpected input replacement.");
+        try
+        {
+            var trust=new DesktopTrustedDevices(folder);
+            trust.TrustStream(new("first","主机",true));
+            trust.TrustStream(new("second","笔记本",false));
+            trust.TrustStream(new("ordinary","普通设备"));
+            trust.Trust(new("viewer","观看设备","主屏",false));
+            var identity=File.ReadAllBytes(Path.Combine(folder,"remote-identity.dat"));
+            TrustedInputSetup.UpgradeWorker(folder,target,Unexpected);
+            if (File.Exists(worker) || File.Exists(policy)) throw new IOException("Installed without consent.");
+            File.WriteAllLines(policy,["first","second"]);
+            byte[] grants=File.ReadAllBytes(policy);
+            File.WriteAllText(worker,"old");
+            try
+            {
+                TrustedInputSetup.UpgradeWorker(folder,target,path=>File.WriteAllText(path,"damaged"));
+                throw new InvalidOperationException("Accepted an invalid release.");
+            }
+            catch (IOException) { }
+            if (File.ReadAllText(worker)!="old" || root.GetFiles("*.new").Length!=0)
+                throw new IOException("A failed input upgrade damaged the existing instance.");
+            TrustedInputSetup.UpgradeWorker(folder,target,Stage);
+            using var expected=assembly.GetManifestResourceStream(TrustedInputProtocol.Executable)!;
+            using var bytes=new MemoryStream();
+            expected.CopyTo(bytes);
+            if (!File.ReadAllBytes(worker).SequenceEqual(bytes.ToArray())) throw new IOException("Wrong embedded version.");
+            TrustedInputSetup.UpgradeWorker(folder,target,Unexpected);
+            TrustedInputSetup.UpgradeWorker(folder,new Version(1,0,0,0),Unexpected);
+            File.Delete(worker);
+            TrustedInputSetup.UpgradeWorker(folder,target,Stage);
+            var reopened=new DesktopTrustedDevices(folder);
+            if (TrustedInputSetup.NeedsUpgrade(folder,target) || !File.ReadAllBytes(policy).SequenceEqual(grants) ||
+                !identity.SequenceEqual(File.ReadAllBytes(Path.Combine(folder,"remote-identity.dat"))) ||
+                !reopened.StreamGrants.SequenceEqual(trust.StreamGrants) || !reopened.Grants.SequenceEqual(trust.Grants))
+                throw new IOException("Upgrade lost or broadened an existing grant.");
+            Console.WriteLine("PASS embedded input upgrade, same-version skip, rollback, damage recovery and unchanged trust");
+        }
+        finally { root.Delete(true); }
     }
 
     private static async Task LoginReadiness(CancellationToken ct)

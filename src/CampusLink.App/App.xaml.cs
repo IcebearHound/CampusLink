@@ -23,6 +23,13 @@ public partial class App : Application
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        if (e.Args is ["--sync-installed-input"])
+        {
+            // Machine Setup has already obtained elevation. This role cannot
+            // enable input, change grants, or select an external payload.
+            Shutdown(TrustedInputSetup.UpdateWorker(TrustedInputProtocol.Sid));
+            return;
+        }
         if (e.Args.FirstOrDefault()==TrustedInputSetup.Switch)
         {
             Shutdown(e.Args switch
@@ -63,10 +70,11 @@ public partial class App : Application
                 supervisedOperation == "rollback", originalPid, originalStart, userProfile.Length == 0 ? null : userProfile), true);
             return;
         }
-        if (e.Args is ["--maintenance-privileged", var nonce, var adminVersion, var adminOperation] &&
+        if (e.Args is ["--maintenance-privileged", var nonce, var adminVersion, var adminOperation, ..] && e.Args.Length <= 5 &&
             Guid.TryParseExact(nonce, "N", out var pipeId) && ProtectedMaintenance.Valid(adminVersion, adminOperation, out var adminTarget))
         {
-            _ = RunProtectedHelperAsync(() => ProtectedMaintenance.ApplyAsync(pipeId, adminTarget, adminOperation == "rollback"), false);
+            _ = RunProtectedHelperAsync(() => ProtectedMaintenance.ApplyAsync(pipeId, adminTarget,
+                adminOperation == "rollback", e.Args.ElementAtOrDefault(4)), false);
             return;
         }
         if (e.Args is ["--maintenance", var install, var operation] && Guid.TryParseExact(operation, "N", out var job))
@@ -135,14 +143,16 @@ public partial class App : Application
             if (state.Options.WidgetShown && !startInTray) ShowWidget();
             workspace.StartCacheCleanup();
             workspace.BeginUpdateChecks();
+            Task maintenance = Task.CompletedTask;
+            if (e.Args.Length >= 3 && e.Args[0] is "--maintenance-probe" or "--maintenance-result" &&
+                Guid.TryParseExact(e.Args[1], "N", out Guid id) && int.TryParse(e.Args[2], out int helper))
+                maintenance = Dispatcher.InvokeAsync(() => FinishMaintenanceAsync(e.Args[0] == "--maintenance-probe", id, helper),
+                    System.Windows.Threading.DispatcherPriority.ApplicationIdle).Task.Unwrap();
+            if (sandbox is null) TrustedInputSetup.StartUpgrade(maintenance, message => state.Say(message));
             if (remoteDevice is not null)
                 _=Dispatcher.InvokeAsync(()=>Activate(remoteDevice),System.Windows.Threading.DispatcherPriority.ApplicationIdle);
             if (remoteApp is { } idToOpen)
                 _=Dispatcher.InvokeAsync(()=>ActivateApp(idToOpen),System.Windows.Threading.DispatcherPriority.ApplicationIdle);
-            if (e.Args.Length >= 3 && e.Args[0] is "--maintenance-probe" or "--maintenance-result" &&
-                Guid.TryParseExact(e.Args[1], "N", out Guid id) && int.TryParse(e.Args[2], out int helper))
-                Dispatcher.BeginInvoke(new Action(() => _ = FinishMaintenanceAsync(e.Args[0] == "--maintenance-probe", id, helper)),
-                    System.Windows.Threading.DispatcherPriority.ApplicationIdle);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException or System.Text.Json.JsonException)
         {

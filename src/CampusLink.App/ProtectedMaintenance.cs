@@ -82,6 +82,8 @@ internal static class ProtectedMaintenance
         // Attach to stdin before showing UAC; losing the desktop cancels the request.
         var consent = Task.Run(Console.ReadLine);
         var elevated = Command(executable, "--maintenance-privileged", id.ToString("N"), target.ToString(), rollback ? "rollback" : "update");
+        // Limit the optional component to this primary desktop's account.
+        if (!rollback && profile is null && TrustedInputSetup.Enabled) elevated.ArgumentList.Add(user.Value);
         elevated.UseShellExecute = true;
         elevated.Verb = "runas";
         using var broker = StartElevated(elevated);
@@ -151,7 +153,7 @@ internal static class ProtectedMaintenance
         finally { candidate?.Dispose(); }
     }
 
-    public static async Task ApplyAsync(Guid id, Version target, bool rollback)
+    public static async Task ApplyAsync(Guid id, Version target, bool rollback, string? inputAccount)
     {
         using var identity = WindowsIdentity.GetCurrent();
         if (!new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator)) return;
@@ -206,6 +208,17 @@ internal static class ProtectedMaintenance
                 using var probe = new CancellationTokenSource(TimeSpan.FromSeconds(65));
                 return await reader.ReadLineAsync(probe.Token) == "healthy";
             });
+            // Do not update an alternate account used to approve UAC.
+            if (success && !rollback && inputAccount == identity.User!.Value)
+            {
+                try { TrustedInputSetup.SyncMachineRelease(ws, target); }
+                catch (Exception ex) when (TrustedInputSetup.Expected(ex) || ex is BadImageFormatException or InvalidDataException)
+                {
+                    // The new desktop checks again after the journal clears.
+                    // Keep its working install and the old grants on failure.
+                    Trace.TraceWarning("Administrator input update: {0}", ex.Message);
+                }
+            }
             File.Delete(ws.Journal);
             journal = false;
             // The installed app doesn't need write permission to report success

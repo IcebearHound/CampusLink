@@ -185,7 +185,9 @@ public partial class MainWindow
         var form = (StackPanel)dialog.Content;
         Label(form, $"当前 v{Maintenance.Version}  →  v{offer.Version}   ·   {FileSize.Format(offer.Size)}");
         AddReleaseNotes(form, offer.Version, offer.Notes, 290);
-        Label(form, "更新准备就绪后，CampusLink 会结束远程桌面和设备连接，中断尚未完成的传输，然后自动重启。");
+        Label(form, "更新准备就绪后，CampusLink 会结束远程桌面和设备连接，中断尚未完成的传输，然后自动重启。"+
+            (Program.UpdateProfile is null && TrustedInputSetup.Enabled
+                ? "管理员键鼠会一起更新，已授权设备无需重新确认。" : ""));
         var actions = Actions(form);
         Action(actions, MaintenanceBusy ? "结束并更新" : "原地更新", () => dialog.DialogResult = true, true, "download");
         Action(actions, "跳过一次", dialog.Close, icon: "close").IsCancel = true;
